@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from fix_mate.domain import models as m
+from fix_mate.domain.settings import AppSettings
 
 TYPES_DIR = Path(__file__).parents[2] / "web" / "src" / "types"
 
@@ -28,7 +29,12 @@ def ts_interface(file: str, name: str) -> dict[str, bool]:
 
 
 def py_model(model: type[m.BaseModel]) -> dict[str, bool]:
-    return {(f.alias or n): not f.is_required() for n, f in model.model_fields.items()}
+    """Python 模型的字段:{JSON 字段名: 是否可选}。
+
+    「可选」指输出时字段可以不存在(默认值是 None,序列化时被去掉)。有非空默认值的字段总会输出,
+    在 TypeScript 里是必填的。
+    """
+    return {(f.alias or n): (not f.is_required() and f.default is None) for n, f in model.model_fields.items()}
 
 
 def ts_union(file: str, name: str) -> set[str]:
@@ -49,6 +55,7 @@ INTERFACES = [
     ("defect.ts", "AcceptError", m.AcceptError),
     ("list.ts", "DefectList", m.DefectList),
     ("events.ts", "AppNotification", m.AppNotification),
+    ("settings.ts", "AppSettings", AppSettings),
 ]
 
 

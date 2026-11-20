@@ -329,6 +329,9 @@ class TestAcceptFailure:
             def unfinished(self):
                 return {"BUG-2481": 4}
 
+            def unavailable_reason(self):
+                return None
+
         world.commands._accepter = Accepter()
         return Accepter
 

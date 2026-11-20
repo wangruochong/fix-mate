@@ -1,15 +1,22 @@
 """定时从飞书拉取分配给用户的缺陷。
 
 新缺陷默认不在任何清单里,并通知用户归类。已经存在的缺陷不会被覆盖(它的处理状态以本地为准)。
-拉取失败(网络、授权过期)会越来越慢地重试,不会刷屏,也不会让服务崩溃。
+拉取失败(网络、授权过期)会越来越慢地重试,不会刷屏,也不会让服务崩溃:
+连续失败时只在**第一次**失败时通知一次,恢复后再失败才会再通知。
+最近一次同步的时间和错误可以随时查询(`status()`),界面上会显示。
 """
 
 import asyncio
 import contextlib
 import logging
+from collections.abc import Callable
+from datetime import UTC, datetime
 
+from fix_mate.domain.settings import SyncStatus
 from fix_mate.engine.external import Feishu
 from fix_mate.services.commands import Commands
+from fix_mate.services.errors import DomainError
+from fix_mate.services.notifier import Notifier
 
 log = logging.getLogger(__name__)
 
@@ -18,15 +25,53 @@ MAX_BACKOFF_SECONDS = 15 * 60
 
 
 class FeishuPoller:
-    def __init__(self, feishu: Feishu, commands: Commands, interval: float):
+    def __init__(
+        self,
+        feishu: Feishu,
+        commands: Commands,
+        interval: float,
+        *,
+        notifier: Notifier | None = None,
+        on_status_change: Callable[[], None] | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ):
         self._feishu = feishu
         self._commands = commands
         self._interval = interval
+        self._notifier = notifier
+        self._on_status_change = on_status_change or (lambda: None)
+        self._clock = clock
         self._task: asyncio.Task | None = None
+        self._last_sync_at: datetime | None = None
+        self._last_error: str | None = None
+
+    def status(self) -> SyncStatus:
+        return SyncStatus(connected=True, last_sync_at=self._last_sync_at, last_error=self._last_error)
 
     async def poll_once(self) -> int:
-        """拉取一次,返回新增了几条缺陷。"""
-        return await self._commands.import_defects(await self._feishu.fetch_assigned())
+        """拉取一次,返回新增了几条缺陷。失败会抛出异常,并记下错误。"""
+        try:
+            added = await self._commands.import_defects(await self._feishu.fetch_assigned())
+        except Exception as e:
+            self._record_failure(str(e) or type(e).__name__)
+            raise
+        self._last_sync_at, self._last_error = self._clock(), None
+        self._on_status_change()
+        return added
+
+    async def sync_now(self) -> int:
+        """用户点「立即同步」。失败时给出明确的提示。"""
+        try:
+            return await self.poll_once()
+        except Exception as e:
+            raise DomainError(f"从飞书同步失败:{e}") from e
+
+    def _record_failure(self, message: str) -> None:
+        first_in_a_row = self._last_error is None
+        self._last_error = message
+        if first_in_a_row and self._notifier:  # 连续失败只通知第一次
+            self._notifier.notify("从飞书同步缺陷失败", message, "warn")
+        self._on_status_change()
 
     def start(self) -> None:
         self._task = asyncio.create_task(self._run())
@@ -43,7 +88,7 @@ class FeishuPoller:
             try:
                 await self.poll_once()
                 failures = 0
-            except Exception:  # 拉取失败只记日志并退避,不能让轮询任务死掉(取消不会被这里捕获)
+            except Exception:  # 失败已经记录;这里只退避,不能让轮询任务死掉(取消不会被这里捕获)
                 failures += 1
                 log.warning("从飞书拉取缺陷失败(第 %d 次),稍后重试", failures, exc_info=True)
             await asyncio.sleep(min(self._interval * 2**failures, MAX_BACKOFF_SECONDS) if failures else self._interval)

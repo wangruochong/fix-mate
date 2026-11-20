@@ -1,0 +1,65 @@
+/** 界面里可以修改的设置。密钥(如 Jenkins Token)不在这里,它们存在系统钥匙串里,只写不读。 */
+export interface AppSettings {
+  /** 项目的远端地址,用来克隆 FixMate 专用的仓库 */
+  repoRemote: string
+  /** FixMate 专用的仓库克隆所在目录 */
+  repoDir: string
+  mainBranch: string
+  /** 改代码用谁:claude 是真正的 Claude Code(会花钱);fake 是假的,只用于开发 */
+  fixer: 'claude' | 'fake'
+  /** 为空表示用 Claude Code 的默认模型 */
+  claudeModel: string
+  /** 判断、改代码各自的费用上限(美元) */
+  claudeAssessBudget: number
+  claudeFixBudget: number
+  /** 整体超时(秒) */
+  claudeTimeout: number
+  /** 从飞书拉取新缺陷的间隔(秒) */
+  pollSeconds: number
+  jenkinsUrl: string
+  jenkinsJob: string
+  jenkinsUser: string
+  notifyNewDefect: boolean
+  notifyListDone: boolean
+}
+
+/** 检查的结果:ok 通过;failed 没通过,需要处理;not_connected 还没有接入(飞书、Jenkins 目前都是这个) */
+export type CheckStatus = 'ok' | 'failed' | 'not_connected'
+
+export interface CheckResult {
+  status: CheckStatus
+  /** 一句话说明;没通过时会说清楚怎么处理 */
+  detail: string
+}
+
+export interface Checks {
+  git: CheckResult
+  claude: CheckResult
+  repo: CheckResult
+  feishu: CheckResult
+  jenkins: CheckResult
+}
+
+/** 从飞书同步缺陷的状态 */
+export interface SyncStatus {
+  /** 飞书是否已接入;没有接入时不会同步 */
+  connected: boolean
+  lastSyncAt?: string
+  lastError?: string
+}
+
+/** 首次设置和设置页需要的全部状态 */
+export interface SetupState {
+  /** 必要的检查都通过了,可以开始使用 */
+  ready: boolean
+  mode: 'dev' | 'prod'
+  checks: Checks
+  settings: AppSettings
+  /** Jenkins 的 Token 是否已保存到钥匙串。Token 本身永远不会返回 */
+  hasJenkinsToken: boolean
+  sync: SyncStatus
+  /** 仓库的名字,没有仓库时为空 */
+  repoName: string
+  /** 引擎已经在运行 */
+  engineRunning: boolean
+}

@@ -109,6 +109,9 @@ class Accepter(Protocol):
     async def accept(self, defect: Defect, on_progress: AcceptProgress) -> AcceptResult:
         """执行接受流程的 7 步。失败时抛出 AcceptFailed。"""
 
+    def unavailable_reason(self) -> str | None:
+        """现在能不能接受。不能(比如 Jenkins 还没接入)就返回原因。要在做任何事**之前**问,避免做到一半才发现不行。"""
+
     async def forget(self, defect_id: str) -> None:
         """接受成功、状态已保存之后调用,清掉这个缺陷的接受进度。"""
 

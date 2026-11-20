@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from fix_mate.domain.models import AcceptRecord, AppNotification, Defect, ListRecord
+from fix_mate.domain.settings import AppSettings
 
 
 class Repository:
@@ -129,6 +130,19 @@ class Repository:
         """做了一半的接受流程:defect_id -> 进度。"""
         rows = self._conn.execute("SELECT defect_id, data FROM accept_progress").fetchall()
         return {r["defect_id"]: AcceptRecord.model_validate_json(r["data"]) for r in rows}
+
+    # ---------------------------------------------------------------- 界面里可以修改的设置
+
+    def get_app_settings(self) -> AppSettings | None:
+        """还没保存过就返回 None,由调用方用环境变量给出的默认值。"""
+        row = self._conn.execute("SELECT data FROM settings WHERE key = 'app'").fetchone()
+        return AppSettings.model_validate_json(row["data"]) if row else None
+
+    def save_app_settings(self, settings: AppSettings) -> None:
+        self._conn.execute(
+            "INSERT INTO settings (key, data) VALUES ('app', ?) ON CONFLICT(key) DO UPDATE SET data = excluded.data",
+            (settings.model_dump_json(),),
+        )
 
     # ---------------------------------------------------------------- 计数器和杂项
 

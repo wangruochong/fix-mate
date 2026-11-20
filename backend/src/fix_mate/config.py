@@ -4,6 +4,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from fix_mate.domain.settings import AppSettings
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -22,8 +24,12 @@ class Settings:
     web_dir: Path | None = None
     #: graph 引擎用的仓库:FixMate 专用的克隆。dev 模式下不设置就用自动创建的沙盒仓库
     repo_dir: Path | None = None
-    #: 改代码用谁:fake 是假的(不花钱),claude 是真正的 Claude Code
-    fixer: str = "fake"
+    #: 改代码用谁:fake 是假的(不花钱),claude 是真正的 Claude Code。不设置时开发模式用 fake,否则用 claude
+    fixer: str | None = None
+    #: 开发模式下没有配置仓库时,是否自动创建沙盒仓库。设为 0 可以体验「首次设置」的流程
+    sandbox: bool = True
+    #: 从飞书拉取新缺陷的间隔(秒)。不设置时开发模式 3 秒,否则 60 秒
+    poll_seconds: int | None = None
     #: 真正的 Claude Code 的参数:模型(为空用默认)、判断和改代码各自的费用上限(美元)、整体超时(秒)
     claude_model: str | None = None
     claude_assess_budget: float = 0.5
@@ -31,6 +37,18 @@ class Settings:
     claude_timeout: float = 1200
     #: 模拟执行器和假改代码的速度倍数,测试里调大让它瞬间完成
     stub_speed: float = 1.0
+
+    def initial_app_settings(self) -> AppSettings:
+        """界面里还没保存过设置时的默认值:来自环境变量,没有就用内置的默认。"""
+        return AppSettings(
+            repo_dir=str(self.repo_dir) if self.repo_dir else "",
+            fixer=self.fixer if self.fixer in ("claude", "fake") else ("fake" if self.dev else "claude"),  # type: ignore[arg-type]
+            claude_model=self.claude_model or "",
+            claude_assess_budget=self.claude_assess_budget,
+            claude_fix_budget=self.claude_fix_budget,
+            claude_timeout=int(self.claude_timeout),
+            poll_seconds=self.poll_seconds or (3 if self.dev else 60),
+        )
 
     @property
     def worktrees_dir(self) -> Path:
@@ -55,7 +73,9 @@ class Settings:
             engine=env.get("FIXMATE_ENGINE", cls.engine),
             web_dir=Path(env["FIXMATE_WEB_DIR"]) if "FIXMATE_WEB_DIR" in env else None,
             repo_dir=Path(env["FIXMATE_REPO"]) if "FIXMATE_REPO" in env else None,
-            fixer=env.get("FIXMATE_FIXER", "fake"),
+            fixer=env.get("FIXMATE_FIXER") or None,
+            sandbox=env.get("FIXMATE_SANDBOX", "1") == "1",
+            poll_seconds=int(env["FIXMATE_POLL_SECONDS"]) if "FIXMATE_POLL_SECONDS" in env else None,
             claude_model=env.get("FIXMATE_CLAUDE_MODEL") or None,
             claude_assess_budget=float(env.get("FIXMATE_CLAUDE_ASSESS_BUDGET", cls.claude_assess_budget)),
             claude_fix_budget=float(env.get("FIXMATE_CLAUDE_FIX_BUDGET", cls.claude_fix_budget)),

@@ -48,6 +48,13 @@ MIGRATIONS = [
         data      TEXT NOT NULL
     );
     """,
+    # 版本 3 -> 4:界面里可以修改的设置(整个设置对象存成一行 JSON)
+    """
+    CREATE TABLE settings (
+        key  TEXT PRIMARY KEY,
+        data TEXT NOT NULL
+    );
+    """,
 ]
 
 

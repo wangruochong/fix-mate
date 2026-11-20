@@ -1,125 +1,220 @@
-import { Bell, FolderOpen, MessageSquare, PartyPopper, Rocket, User, type LucideIcon } from 'lucide-react'
+import { Bell, Bot, MessageSquare, PartyPopper, RefreshCw, Rocket, User } from 'lucide-react'
+import { useState } from 'react'
+import { toast } from 'sonner'
+import { actions } from '@/api/actions'
+import { useSetup } from '@/api/queries'
+import { Spinner } from '@/components/common/feedback'
 import { Switch } from '@/components/common/switch'
-import { Tag } from '@/components/common/tag'
+import { PageContainer, PageHeader } from '@/components/page'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { PageContainer, PageHeader } from '@/components/page'
+import { timeAgo } from '@/lib/format'
 import { useUi } from '@/store/ui'
+import type { AppSettings, SetupState } from '@/types/settings'
+import { CheckRow, fieldClass, Section, SectionTitle, SettingRow, StatusTag } from './settings/parts'
+import { RepoSection } from './settings/repo-section'
 
-/** 设置项左侧的图标方块。 */
-function SettingIcon({ icon: Icon }: { icon: LucideIcon }) {
-  return (
-    <div className="grid size-[38px] shrink-0 place-items-center rounded-lg bg-primary-soft text-primary">
-      <Icon className="size-[18px]" />
-    </div>
-  )
-}
+const selectClass = `${fieldClass} rounded-md border border-input`
 
-function SettingRow({
-  icon,
-  title,
-  desc,
-  children,
-  below,
-}: {
-  icon: LucideIcon
-  title: string
-  desc: string
-  children?: React.ReactNode
-  below?: React.ReactNode
-}) {
+function LabeledField({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="flex flex-wrap items-center gap-3.5 border-b py-4 last:border-b-0">
-      <SettingIcon icon={icon} />
-      <div className="min-w-0 flex-1">
-        <b className="block font-semibold">{title}</b>
-        <span className="text-[12.5px] text-muted-foreground">{desc}</span>
-      </div>
+    <label className="flex flex-col gap-1.5 text-xs text-muted-foreground">
+      {label}
       {children}
-      {below && <div className="mt-2.5 grid w-full grid-cols-2 gap-2.5">{below}</div>}
-    </div>
+    </label>
   )
 }
 
-const field = 'h-9 rounded-md bg-card px-3 text-sm md:text-sm dark:bg-card'
-
-/** 账号、仓库与打包配置。首次启动页和设置页共用。目前只是静态展示,不接后端。 */
-function ConfigRows() {
-  return (
-    <>
-      <SettingRow icon={MessageSquare} title="飞书账号" desc="已授权 · 用于拉取分配给你的缺陷、回写状态与评论">
-        <Tag tone="good">已连接</Tag>
-        <Button size="sm" variant="outline">
-          重新授权
-        </Button>
-      </SettingRow>
-      <SettingRow icon={User} title="Git 身份" desc="使用本机 git 配置 · user.name / user.email 已检测">
-        <Tag tone="good">已检测</Tag>
-      </SettingRow>
-      <SettingRow
-        icon={FolderOpen}
-        title="工作仓库"
-        desc="FixMate 只会在这个仓库里创建临时分支和提交"
-        below={
-          <>
-            <Input className={field} readOnly defaultValue="~/Documents/MBO/mbo-android" aria-label="工作仓库路径" />
-            <select className={`${field} rounded-md border border-input`} aria-label="主分支" defaultValue="main">
-              <option value="main">主分支:main</option>
-              <option value="develop">develop</option>
-            </select>
-          </>
-        }
-      >
-        <Button size="sm" variant="outline">
-          选择文件夹…
-        </Button>
-      </SettingRow>
-      <SettingRow
-        icon={Rocket}
-        title="Jenkins 打包"
-        desc="接受方案并 push 后,通过 REST API 触发 OTA 并记录版本号"
-        below={
-          <>
-            <Input className={field} placeholder="Jenkins 地址" defaultValue="https://jenkins.mbo.local" aria-label="Jenkins 地址" />
-            <Input className={field} placeholder="Job 名称" defaultValue="android-ota" aria-label="Job 名称" />
-            <Input className={field} placeholder="用户名" defaultValue="ci-bot" aria-label="用户名" />
-            <Input className={field} type="password" placeholder="API Token" defaultValue="••••••••••" aria-label="API Token" />
-          </>
-        }
-      >
-        <Button size="sm" variant="outline">
-          测试连接
-        </Button>
-      </SettingRow>
-    </>
-  )
-}
-
-const Section = ({ children }: { children: React.ReactNode }) => (
-  <div className="mb-4 rounded-xl border bg-card px-5 py-1.5">{children}</div>
-)
-
+/** 设置页。普通设置先改在草稿里,点「保存」才生效;通知开关是即时生效的。 */
 export function SettingsPage() {
+  const setup = useSetup().data
+  if (!setup) return null
+  return <SettingsForm setup={setup} />
+}
+
+function SettingsForm({ setup }: { setup: SetupState }) {
+  const [edits, setEdits] = useState<Partial<AppSettings>>({})
+  const [token, setToken] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [syncing, setSyncing] = useState(false)
+
+  const draft: AppSettings = { ...setup.settings, ...edits }
+  const set = (patch: Partial<AppSettings>) => setEdits((e) => ({ ...e, ...patch }))
+  const dirty = Object.keys(edits).length > 0 || token !== ''
+  const num = (value: string) => (value === '' || Number.isNaN(Number(value)) ? 0 : Number(value))
+
+  const save = async () => {
+    setSaving(true)
+    try {
+      await actions.saveSettings(draft, { jenkinsToken: token || undefined })
+      setEdits({})
+      setToken('')
+      toast.success('设置已保存')
+    } catch {
+      // 失败原因已经由 actions 弹出提示
+    } finally {
+      setSaving(false)
+    }
+  }
+  const sync = async () => {
+    setSyncing(true)
+    try {
+      const { added } = await actions.syncNow()
+      toast.success(added ? `同步到 ${added} 个新缺陷` : '已是最新,没有新缺陷')
+    } catch {
+      // 失败原因已经由 actions 弹出提示
+    } finally {
+      setSyncing(false)
+    }
+  }
+  const toggle = (patch: Partial<AppSettings>) => void actions.saveSettings({ ...setup.settings, ...patch })
+
+  const dev = setup.mode === 'dev'
+  const { checks, sync: syncStatus } = setup
+
   return (
     <PageContainer className="max-w-[760px]">
-      <PageHeader title="设置" desc="账号、仓库与打包配置" />
+      <PageHeader title="设置" desc="环境检查、仓库、改代码、飞书和 Jenkins" />
+
+      <SectionTitle>环境</SectionTitle>
       <Section>
-        <ConfigRows />
+        <CheckRow icon={User} title="Git 身份" check={checks.git} onRecheck={() => actions.runCheck('git')} />
+        <CheckRow icon={Bot} title="Claude Code" check={checks.claude} onRecheck={() => actions.runCheck('claude')} />
+        <RepoSection setup={setup} />
       </Section>
+
+      <SectionTitle>改代码</SectionTitle>
       <Section>
-        <SettingRow icon={Bell} title="收到新缺陷时通知" desc="应用内弹窗 + 系统通知">
-          <Switch defaultChecked label="收到新缺陷时通知" />
+        <SettingRow
+          icon={Bot}
+          title="Claude Code 参数"
+          desc="每个缺陷都有费用和时间上限,超过就停止。不填模型就用 Claude Code 的默认模型。"
+          below={
+            <div className="grid grid-cols-2 gap-3">
+              {dev && (
+                <LabeledField label="改代码用谁">
+                  <select className={selectClass} value={draft.fixer} onChange={(e) => set({ fixer: e.target.value as AppSettings['fixer'] })}>
+                    <option value="claude">真正的 Claude Code(会花钱)</option>
+                    <option value="fake">假的(只用于开发)</option>
+                  </select>
+                </LabeledField>
+              )}
+              <LabeledField label="模型(可选)">
+                <Input className={fieldClass} value={draft.claudeModel} onChange={(e) => set({ claudeModel: e.target.value })} placeholder="默认" />
+              </LabeledField>
+              <LabeledField label="判断费用上限(美元)">
+                <Input className={fieldClass} type="number" min="0" step="0.1" value={draft.claudeAssessBudget} onChange={(e) => set({ claudeAssessBudget: num(e.target.value) })} />
+              </LabeledField>
+              <LabeledField label="改代码费用上限(美元)">
+                <Input className={fieldClass} type="number" min="0" step="0.5" value={draft.claudeFixBudget} onChange={(e) => set({ claudeFixBudget: num(e.target.value) })} />
+              </LabeledField>
+              <LabeledField label="整体超时(秒)">
+                <Input className={fieldClass} type="number" min="60" step="60" value={draft.claudeTimeout} onChange={(e) => set({ claudeTimeout: num(e.target.value) })} />
+              </LabeledField>
+            </div>
+          }
+        />
+      </Section>
+
+      <SectionTitle>飞书和 Jenkins</SectionTitle>
+      <Section>
+        <SettingRow
+          icon={MessageSquare}
+          title="飞书"
+          desc={
+            syncStatus.connected
+              ? syncStatus.lastError
+                ? `上次同步失败:${syncStatus.lastError}`
+                : syncStatus.lastSyncAt
+                  ? `上次同步:${timeAgo(syncStatus.lastSyncAt)}`
+                  : '还没有同步过'
+              : '拉取分配给你的缺陷、回写状态与评论。目前还没有接入,新缺陷暂时进不来。'
+          }
+          tone={syncStatus.lastError ? 'bad' : undefined}
+          below={
+            <LabeledField label="同步间隔(秒)">
+              <Input className={`${fieldClass} w-40`} type="number" min="1" value={draft.pollSeconds} onChange={(e) => set({ pollSeconds: num(e.target.value) })} />
+            </LabeledField>
+          }
+        >
+          <StatusTag status={checks.feishu.status} />
+          <Button size="sm" variant="outline" disabled={!syncStatus.connected || syncing} onClick={() => void sync()}>
+            {syncing ? <Spinner className="size-3.5" /> : <RefreshCw />}
+            立即同步
+          </Button>
+        </SettingRow>
+        <SettingRow
+          icon={Rocket}
+          title="Jenkins 打包"
+          desc="接受方案并 push 后,通过 REST API 触发 OTA 并记录版本号。目前还没有接入,所以暂时不能接受方案。"
+          below={
+            <div className="grid grid-cols-2 gap-3">
+              <LabeledField label="Jenkins 地址">
+                <Input className={fieldClass} value={draft.jenkinsUrl} onChange={(e) => set({ jenkinsUrl: e.target.value })} placeholder="https://jenkins.example.com" />
+              </LabeledField>
+              <LabeledField label="Job 名称">
+                <Input className={fieldClass} value={draft.jenkinsJob} onChange={(e) => set({ jenkinsJob: e.target.value })} />
+              </LabeledField>
+              <LabeledField label="用户名">
+                <Input className={fieldClass} value={draft.jenkinsUser} onChange={(e) => set({ jenkinsUser: e.target.value })} />
+              </LabeledField>
+              <LabeledField label={setup.hasJenkinsToken ? 'API Token(已保存到系统钥匙串,留空表示不改)' : 'API Token(会保存到系统钥匙串)'}>
+                <Input className={fieldClass} type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder={setup.hasJenkinsToken ? '••••••••' : ''} autoComplete="off" />
+              </LabeledField>
+              {setup.hasJenkinsToken && (
+                <div>
+                  <Button size="sm" variant="ghost" onClick={() => void actions.saveSettings(setup.settings, { clearJenkinsToken: true })}>
+                    删除已保存的 Token
+                  </Button>
+                </div>
+              )}
+            </div>
+          }
+        >
+          <StatusTag status={checks.jenkins.status} />
+        </SettingRow>
+      </Section>
+
+      <SectionTitle>通知</SectionTitle>
+      <Section>
+        <SettingRow icon={Bell} title="收到新缺陷时通知" desc="应用内弹窗和通知列表">
+          <Switch label="收到新缺陷时通知" checked={setup.settings.notifyNewDefect} onCheckedChange={(v) => toggle({ notifyNewDefect: v })} />
         </SettingRow>
         <SettingRow icon={PartyPopper} title="清单处理完成时通知" desc="当前清单里的缺陷都处理完后提醒你">
-          <Switch defaultChecked label="清单处理完成时通知" />
+          <Switch label="清单处理完成时通知" checked={setup.settings.notifyListDone} onCheckedChange={(v) => toggle({ notifyListDone: v })} />
         </SettingRow>
       </Section>
+
+      {dirty && (
+        <div className="sticky bottom-4 mt-2 flex items-center gap-3 rounded-xl border bg-card px-4 py-3 shadow-pop">
+          <span className="flex-1 text-[13px] text-muted-foreground">有尚未保存的修改</span>
+          <Button
+            variant="outline"
+            onClick={() => {
+              setEdits({})
+              setToken('')
+            }}
+          >
+            放弃
+          </Button>
+          <Button disabled={saving} onClick={() => void save()}>
+            {saving && <Spinner className="size-3.5" />}
+            保存设置
+          </Button>
+        </div>
+      )}
     </PageContainer>
   )
 }
 
+/** 首次启动页:把必要的环境检查列成清单,全部通过才能开始使用。 */
 export function OnboardPage() {
+  const setup = useSetup().data
   const go = useUi((s) => s.go)
+  if (!setup) return null
+  const { checks } = setup
+  const needClaude = setup.settings.fixer === 'claude'
+
   return (
     <PageContainer className="max-w-[760px]">
       <div className="mt-[30px] mb-5 text-center">
@@ -127,15 +222,21 @@ export function OnboardPage() {
           F
         </div>
         <h1 className="text-[28px] font-bold">欢迎使用 FixMate</h1>
-        <p className="mt-1.5 text-muted-foreground">自动拉取飞书缺陷,让 AI 帮你修,你只负责审核。</p>
+        <p className="mt-1.5 text-muted-foreground">自动拉取飞书缺陷,让 AI 帮你修,你只负责审核。先把下面几项准备好。</p>
       </div>
       <Section>
-        <ConfigRows />
+        <CheckRow icon={User} title="1. Git 身份" check={checks.git} onRecheck={() => actions.runCheck('git')} />
+        {needClaude && <CheckRow icon={Bot} title="2. Claude Code" check={checks.claude} onRecheck={() => actions.runCheck('claude')} />}
+        <RepoSection setup={setup} />
+        <SettingRow icon={MessageSquare} title="飞书和 Jenkins" desc="还没有接入,可以先使用。接入前能让 AI 修复并审核,暂时不能接受方案。">
+          <StatusTag status="not_connected" />
+        </SettingRow>
       </Section>
       <div className="text-center">
-        <Button size="lg" onClick={() => go('work')}>
+        <Button size="lg" disabled={!setup.ready} onClick={() => go('work')}>
           开始使用
         </Button>
+        {!setup.ready && <p className="mt-2 text-xs text-muted-foreground">需要先通过上面的检查</p>}
       </div>
     </PageContainer>
   )

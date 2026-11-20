@@ -35,6 +35,14 @@ test('三个主页面可以切换,清单卡片点击跳到缺陷页', async ({ p
   await expect(page.getByText('搜索任意缺陷')).toBeVisible()
 })
 
+test('设置页显示环境检查,飞书和 Jenkins 标为未接入', async ({ page }) => {
+  await nav(page, '设置').click()
+  await expect(page.getByRole('heading', { name: '设置' })).toBeVisible()
+  for (const title of ['Git 身份', 'Claude Code', '工作仓库', 'Jenkins 打包']) await expect(page.getByText(title, { exact: true })).toBeVisible()
+  await expect(page.getByText('未接入')).toHaveCount(2) // 飞书和 Jenkins 都还没有真实实现
+  await expect(page.getByRole('switch', { name: '收到新缺陷时通知' })).toHaveAttribute('aria-checked', 'true')
+})
+
 test('搜索支持模糊匹配和无结果', async ({ page }) => {
   await nav(page, '搜索').click()
   await page.getByPlaceholder(/关键词/).fill('登录')

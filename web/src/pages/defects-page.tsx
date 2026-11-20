@@ -2,7 +2,7 @@ import { Check, ChevronDown, Clock, Flame, FolderOpen, GitBranch, Info, Layers, 
 import { useEffect, useState } from 'react'
 import { cn } from 'cn'
 import { actions } from '@/api/actions'
-import { useAppData } from '@/api/queries'
+import { useAppData, useSetup } from '@/api/queries'
 import { Banner, EmptyBlock, ProgressBar } from '@/components/common/feedback'
 import { ListBadge, PriorityDot, StateBadge, StateIcon, UrgentTag } from '@/components/common/defect-bits'
 import { Tag } from '@/components/common/tag'
@@ -115,6 +115,7 @@ function ListSwitcher({ list, lists }: { list: DefectList; lists: DefectList[] }
 /** 缺陷页:显示一个清单里的缺陷,按清单顺序平铺并带序号。 */
 export function DefectsPage() {
   const { lists, defectMap } = useAppData()
+  const setup = useSetup().data
   const viewListId = useUi((s) => s.viewListId)
   const ghosts = useUi((s) => s.ghosts)
   const clearGhosts = useUi((s) => s.clearGhosts)
@@ -205,7 +206,7 @@ export function DefectsPage() {
           <div className="flex-1" />
           {!detailOpen && (
             <span className="inline-flex h-7 items-center gap-1.5 rounded-md bg-subtle px-2.5 text-[12.5px] text-muted-foreground">
-              <FolderOpen className="size-3.5" /> mbo-android <GitBranch className="size-3.5" /> main
+              <FolderOpen className="size-3.5" /> {setup?.repoName || '未设置仓库'} <GitBranch className="size-3.5" /> {setup?.settings.mainBranch ?? 'main'}
             </span>
           )}
         </div>

@@ -1,0 +1,280 @@
+"""运行时:装配引擎,并且能在设置改变后重新装配。
+
+后端启动时不一定能马上工作:第一次用时还没有配置仓库,Claude Code 可能还没登录。所以服务本身(接口、事件流、
+设置)始终在线,而**引擎**(调度器、AI 执行器、轮询器)是可选的:
+
+    设置齐全且检查通过 ──▶ 引擎运行中,可以处理缺陷
+    否则              ──▶ 没有引擎,工作类的接口返回 503「请先完成首次设置」
+
+用户在界面里保存设置后,如果影响引擎(仓库、改代码方式、同步间隔等),这里会**重新装配**:
+让正在处理的缺陷安全地暂停并保存进度,停掉旧引擎,按新设置建一个新的,再让调度自动恢复。
+"""
+
+import asyncio
+import logging
+from collections.abc import Callable
+from contextlib import AsyncExitStack
+from dataclasses import dataclass
+from datetime import datetime
+
+from fix_mate.adapters.claude import ClaudeCodeFixer
+from fix_mate.adapters.fakes import DevFakes, FakeCodeFixer, FakeFeishu, FakeJenkins
+from fix_mate.adapters.git import GitWorkspace
+from fix_mate.adapters.not_connected import ACCEPT_UNAVAILABLE, NotConnectedFeishu, NotConnectedJenkins
+from fix_mate.adapters.secrets import KeychainSecrets, MemorySecrets, SecretStore
+from fix_mate.builtin import ensure_builtin_lists
+from fix_mate.config import Settings
+from fix_mate.domain.models import Defect
+from fix_mate.domain.settings import AppSettings, SetupState, SyncStatus
+from fix_mate.engine.accepter import GraphAccepter
+from fix_mate.engine.checkpoints import open_checkpointer
+from fix_mate.engine.external import CodeFixer
+from fix_mate.engine.ports import Accepter, Rechecker, Runner
+from fix_mate.engine.runner import GraphRunner
+from fix_mate.engine.stub import PlaceholderRechecker, StubExecutor
+from fix_mate.services.commands import Commands
+from fix_mate.services.errors import DomainError
+from fix_mate.services.events import EventBus
+from fix_mate.services.notifier import Notifier
+from fix_mate.services.poller import FeishuPoller
+from fix_mate.services.scheduler import Scheduler
+from fix_mate.services.setup import SetupService
+from fix_mate.store.repository import Repository, RepositoryAcceptProgress, RepositorySessions
+
+log = logging.getLogger(__name__)
+
+#: 这些设置只影响通知偏好,保存后不需要重新装配引擎
+_NO_RELOAD_FIELDS = {"notify_new_defect", "notify_list_done"}
+#: 这些缺陷状态说明旧仓库里还有进行中的工作(分支、临时提交),此时不能换仓库
+_IN_FLIGHT_STATES = ("analyzing", "paused", "review")
+
+
+class ServiceNotReady(DomainError):
+    """引擎还没有运行:首次设置没有完成,或者正在应用新的设置。"""
+
+    status_code = 503
+
+
+@dataclass
+class Overrides:
+    """测试用:直接指定执行器,跳过首次设置的检查。"""
+
+    runner: Runner | None = None
+    accepter: Accepter | None = None
+    rechecker: Rechecker | None = None
+    secrets: SecretStore | None = None
+
+
+@dataclass
+class Engine:
+    """一次装配出来的引擎。重新装配时整体换掉。"""
+
+    scheduler: Scheduler
+    commands: Commands
+    poller: FeishuPoller | None
+    stack: AsyncExitStack
+
+    async def stop(self) -> None:
+        if self.poller:
+            await self.poller.stop()
+        await self.commands.shutdown()
+        await self.scheduler.stop()  # 让正在处理的缺陷保存进度
+        await self.stack.aclose()
+
+
+class Runtime:
+    def __init__(
+        self,
+        startup: Settings,
+        repo: Repository,
+        bus: EventBus,
+        clock: Callable[[], datetime],
+        overrides: Overrides | None = None,
+    ):
+        self._startup = startup
+        self._repo = repo
+        self._bus = bus
+        self._clock = clock
+        self._overrides = overrides or Overrides()
+        self._reload_lock = asyncio.Lock()
+        self.engine: Engine | None = None
+        # 开发模式下的假飞书和假 Jenkins:重新装配时保持同一份,收件箱里的缺陷和注入的故障不丢
+        self._dev_jenkins = FakeJenkins(delay=1.0 / startup.stub_speed)
+        self._dev_feishu = FakeFeishu()
+        self.dev_fakes = DevFakes(self._dev_jenkins, self._dev_feishu)
+
+        secrets = self._overrides.secrets or (MemorySecrets() if startup.dev else KeychainSecrets())
+        self.setup = SetupService(
+            repo, secrets, startup, sync_status=self.sync_status, engine_running=lambda: self.engine is not None
+        )
+
+    # ------------------------------------------------------------ 生命周期
+
+    async def start(self) -> None:
+        async with self._reload_lock:
+            ensure_builtin_lists(self._repo, self._clock())
+            if await self._ready():
+                self.engine = await self._build_engine()
+
+    async def reload(self) -> None:
+        """按最新的设置重新装配引擎。进行中的缺陷会先安全地暂停,装配好后由调度自动恢复。"""
+        async with self._reload_lock:
+            await self._stop_engine()
+            if await self._ready():
+                self.engine = await self._build_engine()
+
+    async def stop(self) -> None:
+        async with self._reload_lock:
+            await self._stop_engine()
+
+    async def _stop_engine(self) -> None:
+        engine, self.engine = self.engine, None  # 先置空:重新装配期间进来的请求得到 503,而不是用到一半停掉的引擎
+        if engine:
+            await engine.stop()
+
+    async def _ready(self) -> bool:
+        if self._overrides.runner is not None:  # 测试直接指定了执行器,不需要首次设置
+            return True
+        checks = await self.setup.refresh()
+        return SetupService.is_ready(checks, self.setup.settings())
+
+    # ------------------------------------------------------------ 装配引擎
+
+    async def _build_engine(self) -> Engine:
+        settings = self.setup.settings()
+        notifier = Notifier(self._repo, self._bus, self._clock, preferences=self.setup.settings)
+        stack = AsyncExitStack()
+        stub = StubExecutor(speed=self._startup.stub_speed)  # 没有换成真实引擎的部分,用定时器模拟
+        ov = self._overrides
+        runner, accepter, rechecker, feishu = ov.runner, ov.accepter, ov.rechecker, None
+
+        if runner is None and self._startup.engine == "graph":
+            try:
+                runner, graph_accepter, feishu = await self._build_graph_engine(settings, stack)
+            except BaseException:
+                await stack.aclose()
+                raise
+            accepter = accepter or graph_accepter
+            # 复核的真实做法还没做,先用占位实现:它不能改动真实的提交号(见 PlaceholderRechecker)
+            rechecker = rechecker or PlaceholderRechecker(speed=self._startup.stub_speed)
+
+        scheduler = Scheduler(self._repo, runner or stub, self._bus, notifier, self._clock)
+        commands = Commands(
+            self._repo, scheduler, accepter or stub, rechecker or stub, self._bus, notifier, self._clock
+        )
+        await scheduler.start()
+        await commands.recover_accepts()
+
+        poller = None
+        if feishu is not None and not isinstance(feishu, NotConnectedFeishu):  # 飞书没接入就不启动轮询
+            poller = FeishuPoller(
+                feishu,
+                commands,
+                settings.poll_seconds,
+                notifier=notifier,
+                on_status_change=self._bus.changed,
+                clock=self._clock,
+            )
+            poller.start()
+        return Engine(scheduler, commands, poller, stack)
+
+    async def _build_graph_engine(
+        self, settings: AppSettings, stack: AsyncExitStack
+    ) -> tuple[GraphRunner, GraphAccepter, FakeFeishu | NotConnectedFeishu]:
+        """装配真正的 AI 引擎:修复(git 工作区 + 改代码 + LangGraph 检查点)和接受(git + Jenkins + 飞书)。"""
+        saver = await stack.enter_async_context(open_checkpointer(self._startup.data_dir / "checkpoints.db"))
+        repo_dir = self.setup.effective_repo_dir()
+        if repo_dir is None:
+            raise RuntimeError("没有可用的工作仓库")
+        workspace = GitWorkspace(
+            repo_dir, self._startup.worktrees_dir, main_branch=settings.main_branch
+        )  # 修复和接受共用
+
+        def load_defect(defect_id: str) -> Defect:
+            defect = self._repo.get_defect(defect_id)
+            if defect is None:
+                raise LookupError(f"缺陷不存在:{defect_id}")
+            return defect
+
+        runner = GraphRunner(
+            fixer=self._build_fixer(settings),
+            workspace=workspace,
+            sessions=RepositorySessions(self._repo),
+            checkpointer=saver,
+            load_defect=load_defect,
+            repo_dir=repo_dir,
+        )
+
+        # 飞书和 Jenkins 还没有真实实现:开发模式用假的;其它模式明确标为未接入,接受前会被拦下
+        if self._startup.dev:
+            jenkins, feishu, unavailable = self._dev_jenkins, self._dev_feishu, None
+        else:
+            jenkins, feishu, unavailable = NotConnectedJenkins(), NotConnectedFeishu(), ACCEPT_UNAVAILABLE
+        accepter = GraphAccepter(
+            workspace=workspace,
+            jenkins=jenkins,
+            feishu=feishu,
+            progress=RepositoryAcceptProgress(self._repo),
+            unavailable_reason=unavailable,
+        )
+        return runner, accepter, feishu
+
+    def _build_fixer(self, settings: AppSettings) -> CodeFixer:
+        if settings.fixer == "fake":
+            return FakeCodeFixer(speed=self._startup.stub_speed)
+        return ClaudeCodeFixer(
+            model=settings.claude_model or None,
+            assess_budget_usd=settings.claude_assess_budget,
+            fix_budget_usd=settings.claude_fix_budget,
+            timeout_seconds=settings.claude_timeout,
+        )
+
+    # ------------------------------------------------------------ 给接口用的入口
+
+    def commands(self) -> Commands:
+        if self.engine is None:
+            raise ServiceNotReady("请先完成首次设置(或者设置正在应用中,请稍后重试)。")
+        return self.engine.commands
+
+    def sync_status(self) -> SyncStatus:
+        if self.engine and self.engine.poller:
+            return self.engine.poller.status()
+        return SyncStatus(connected=False)
+
+    async def state(self) -> SetupState:
+        return await self.setup.state()
+
+    async def save_settings(
+        self, new: AppSettings, *, jenkins_token: str | None = None, clear_jenkins_token: bool = False
+    ) -> SetupState:
+        old = self.setup.settings()
+        self._guard_repository_change(old, new)
+        saved = await self.setup.save(new, jenkins_token=jenkins_token, clear_jenkins_token=clear_jenkins_token)
+        changed = {k for k, v in saved.model_dump().items() if v != old.model_dump()[k]}
+        if self.engine is None or changed - _NO_RELOAD_FIELDS:
+            await self.reload()
+        return await self.setup.state()
+
+    async def clone_repository(self, remote: str, branch: str) -> SetupState:
+        """克隆专用仓库,并以它作为工作仓库重新装配引擎。"""
+        old = self.setup.settings()
+        self._guard_repository_change(old, old.model_copy(update={"repo_dir": str(self._startup.data_dir / "repo")}))
+        await self.setup.clone(remote, branch)
+        await self.reload()
+        return await self.setup.state()
+
+    async def sync_now(self) -> int:
+        if self.engine is None or self.engine.poller is None:
+            raise DomainError("飞书还没有接入,没有可同步的内容。")
+        return await self.engine.poller.sync_now()
+
+    def _guard_repository_change(self, old: AppSettings, new: AppSettings) -> None:
+        """换仓库时,旧仓库里进行中的缺陷(分支、临时提交)会失联,所以有进行中的工作就不允许换。"""
+        if self.engine is None or (old.repo_dir, old.main_branch) == (new.repo_dir, new.main_branch):
+            return  # 引擎没有在旧仓库上运行过(比如首次设置),没有什么会失联
+        busy = [d for d in self._repo.all_defects() if d.state in _IN_FLIGHT_STATES]
+        if busy:
+            raise DomainError(
+                f"还有 {len(busy)} 个缺陷在处理中、已暂停或待审核。"
+                "请先处理完它们再更换仓库,否则它们在旧仓库里的修改会找不到。"
+            )

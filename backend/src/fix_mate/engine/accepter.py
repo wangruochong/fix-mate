@@ -9,8 +9,17 @@ _STEP_OF_NODE = {name: index for index, name in enumerate(NODE_NAMES)}
 
 
 class GraphAccepter:
-    def __init__(self, *, workspace: Workspace, jenkins: Jenkins, feishu: Feishu, progress: AcceptProgressStore):
+    def __init__(
+        self,
+        *,
+        workspace: Workspace,
+        jenkins: Jenkins,
+        feishu: Feishu,
+        progress: AcceptProgressStore,
+        unavailable_reason: str | None = None,
+    ):
         self._progress = progress
+        self._unavailable_reason = unavailable_reason
         self._graph = build_accept_graph(
             AcceptNodes(workspace=workspace, jenkins=jenkins, feishu=feishu, progress=progress)
         )
@@ -39,6 +48,9 @@ class GraphAccepter:
         record = self._progress.get(defect.id)
         assert record.ota and record.pushed_commit
         return AcceptResult(ota=record.ota, commit=record.pushed_commit)
+
+    def unavailable_reason(self) -> str | None:
+        return self._unavailable_reason
 
     async def forget(self, defect_id: str) -> None:
         """接受成功、状态已保存之后,清掉这个缺陷的接受进度。"""

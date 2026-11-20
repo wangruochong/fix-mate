@@ -1,0 +1,274 @@
+"""运行时和设置接口:首次设置、重新装配、飞书轮询、未接入时的保护。用真实的 git 仓库和假的改代码。"""
+
+import asyncio
+from contextlib import asynccontextmanager
+
+import httpx
+import pytest
+
+from fix_mate.adapters.secrets import JENKINS_TOKEN, MemorySecrets
+from fix_mate.api.app import create_app
+from fix_mate.config import Settings
+from tests.git_helpers import Repos
+
+
+@pytest.fixture
+def repos(tmp_path):
+    (tmp_path / "git").mkdir()
+    return Repos(tmp_path / "git")
+
+
+@asynccontextmanager
+async def running(tmp_path, *, dev=True, sandbox=False, seed=False, **kw):
+    """启动一个真实装配的后端(不传 runner,所以走首次设置)。"""
+    secrets = MemorySecrets()
+    app = create_app(Settings(data_dir=tmp_path / "data", dev=dev, sandbox=sandbox, seed=seed, **kw), secrets=secrets)
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
+            client.runtime = app.state.runtime  # type: ignore[attr-defined]
+            client.secrets = secrets  # type: ignore[attr-defined]
+            yield client
+
+
+def put(client, **settings):
+    return client.put("/api/settings", json={"settings": {"fixer": "fake", **settings}})
+
+
+class TestFirstTimeSetup:
+    async def test_not_ready_until_a_repository_is_configured(self, tmp_path):
+        async with running(tmp_path) as client:
+            state = (await client.get("/api/setup")).json()
+            assert state["ready"] is False and state["engineRunning"] is False
+            assert state["checks"]["repo"]["status"] == "failed"
+            assert state["checks"]["feishu"]["status"] == "not_connected"
+            # 工作类的接口要等引擎运行
+            blocked = await client.get("/api/defects")
+            assert blocked.status_code == 503 and "首次设置" in blocked.json()["message"]
+            assert (await client.get("/api/lists")).status_code == 503
+
+    async def test_saving_a_working_repository_starts_the_engine(self, tmp_path, repos):
+        async with running(tmp_path) as client:
+            response = await put(client, repoDir=str(repos.clone))
+            state = response.json()
+            assert response.status_code == 200 and state["ready"] and state["engineRunning"]
+            assert (await client.get("/api/defects")).status_code == 200  # 现在可以用了
+
+    async def test_a_broken_repository_keeps_it_not_ready_and_says_why(self, tmp_path, repos):
+        (repos.clone / "a.txt").write_text("未提交的修改\n")
+        async with running(tmp_path) as client:
+            state = (await put(client, repoDir=str(repos.clone))).json()
+            assert not state["ready"] and "未提交的修改" in state["checks"]["repo"]["detail"]
+            assert (await client.get("/api/defects")).status_code == 503
+
+    async def test_cloning_sets_everything_up(self, tmp_path, repos):
+        async with running(tmp_path) as client:
+            await put(client)  # 先选假的改代码,这样不需要 Claude
+            state = (await client.post("/api/setup/clone", json={"remote": str(repos.origin), "branch": "main"})).json()
+            assert state["ready"] and state["engineRunning"] and state["repoName"] == "repo"
+            assert state["settings"]["repoRemote"] == str(repos.origin)
+
+    async def test_a_bad_clone_reports_the_reason_and_changes_nothing(self, tmp_path):
+        async with running(tmp_path) as client:
+            response = await client.post("/api/setup/clone", json={"remote": "--upload-pack=evil", "branch": "main"})
+            assert response.status_code == 400 and "不合法" in response.json()["message"]
+            assert not (await client.get("/api/setup")).json()["ready"]
+
+    async def test_a_single_check_can_be_rerun(self, tmp_path, repos):
+        async with running(tmp_path) as client:
+            assert (await client.post("/api/setup/check", json={"name": "repo"})).json()["status"] == "failed"
+            await put(client, repoDir=str(repos.clone))
+            assert (await client.post("/api/setup/check", json={"name": "repo"})).json()["status"] == "ok"
+            assert (await client.post("/api/setup/check", json={"name": "bogus"})).status_code == 400
+
+    async def test_the_sandbox_makes_development_ready_out_of_the_box(self, tmp_path):
+        async with running(tmp_path, sandbox=True) as client:
+            state = (await client.get("/api/setup")).json()
+            assert state["ready"] and state["engineRunning"]
+            assert "沙盒" in state["checks"]["repo"]["detail"]
+
+
+class TestSettings:
+    async def test_invalid_settings_are_rejected_with_a_message(self, tmp_path):
+        async with running(tmp_path) as client:
+            response = await put(client, pollSeconds=0)
+            assert response.status_code == 400 and "同步间隔" in response.json()["message"]
+
+    async def test_the_jenkins_token_is_stored_in_the_keychain_and_never_returned(self, tmp_path, repos):
+        async with running(tmp_path) as client:
+            body = {
+                "settings": {"fixer": "fake", "repoDir": str(repos.clone), "jenkinsUrl": "https://ci.example.com"},
+                "jenkinsToken": "very-secret",
+            }
+            response = await client.put("/api/settings", json=body)
+            assert client.secrets.get(JENKINS_TOKEN) == "very-secret"
+            assert response.json()["hasJenkinsToken"] is True
+            assert "very-secret" not in response.text and "very-secret" not in (await client.get("/api/setup")).text
+
+            await client.put("/api/settings", json={"settings": body["settings"], "clearJenkinsToken": True})
+            assert (await client.get("/api/setup")).json()["hasJenkinsToken"] is False
+
+    async def test_changing_only_notification_preferences_does_not_restart_the_engine(self, tmp_path, repos):
+        async with running(tmp_path) as client:
+            await put(client, repoDir=str(repos.clone))
+            engine = client.runtime.engine
+            await put(client, repoDir=str(repos.clone), notifyNewDefect=False)
+            assert client.runtime.engine is engine
+
+    async def test_changing_an_engine_setting_rebuilds_the_engine(self, tmp_path, repos):
+        async with running(tmp_path) as client:
+            await put(client, repoDir=str(repos.clone))
+            engine = client.runtime.engine
+            await put(client, repoDir=str(repos.clone), pollSeconds=30)
+            assert client.runtime.engine is not engine and client.runtime.engine is not None
+
+    async def test_data_survives_a_reload(self, tmp_path, repos):
+        async with running(tmp_path, seed=True) as client:
+            await put(client, repoDir=str(repos.clone))
+            before = (await client.get("/api/defects")).json()
+            await put(client, repoDir=str(repos.clone), pollSeconds=30)
+            assert (await client.get("/api/defects")).json() == before or len(
+                (await client.get("/api/defects")).json()
+            ) == len(before)
+
+    async def test_reloading_pauses_the_running_defect_and_the_new_engine_finishes_it(self, tmp_path):
+        """设置改变时,正在处理的缺陷安全暂停、保存进度;新引擎启动后自动恢复,最终修完。"""
+        async with running(tmp_path, sandbox=True, seed=True) as client:
+            for _ in range(100):  # 等 BUG-2476 真的开始处理
+                defect = (await client.get("/api/defects/BUG-2476")).json()
+                if defect["state"] == "analyzing":
+                    break
+                await asyncio.sleep(0.05)
+            old_engine = client.runtime.engine
+
+            await put(client, pollSeconds=30)  # 影响引擎的设置:会重新装配
+            assert client.runtime.engine is not old_engine
+
+            for _ in range(300):  # 新引擎接着处理,最后进入待审核
+                defect = (await client.get("/api/defects/BUG-2476")).json()
+                if defect["state"] == "review":
+                    break
+                await asyncio.sleep(0.1)
+            assert defect["state"] == "review" and defect["fix"]["files"]
+
+    async def test_the_repository_cannot_be_changed_while_work_is_in_flight(self, tmp_path, repos):
+        async with running(tmp_path, seed=True) as client:  # 演示数据里有待审核的缺陷
+            await put(client, repoDir=str(repos.clone))
+            other = repos.clone.parent / "other"
+            response = await put(client, repoDir=str(other))
+            assert response.status_code == 400 and "请先处理完" in response.json()["message"]
+            assert (await client.get("/api/setup")).json()["settings"]["repoDir"] == str(repos.clone)  # 没有被改
+
+    async def test_the_repository_can_be_changed_when_nothing_is_in_flight(self, tmp_path, repos):
+        async with running(tmp_path) as client:
+            await put(client, repoDir=str(repos.clone))
+            second = repos.clone.parent / "second"
+            second.mkdir()
+            from tests.git_helpers import run
+
+            run(repos.clone.parent, "clone", str(repos.origin), str(second))
+            assert (await put(client, repoDir=str(second))).json()["settings"]["repoDir"] == str(second)
+
+
+class TestNotConnectedServices:
+    """生产模式下飞书和 Jenkins 还没有真实实现:能用到审核,接受前被拦下。"""
+
+    async def test_accepting_is_blocked_up_front_and_nothing_is_pushed(self, tmp_path, repos):
+        async with running(tmp_path, dev=False, seed=True) as client:
+            await put(client, repoDir=str(repos.clone))
+            origin_before = repos.origin_main()
+            response = await client.post("/api/defects/BUG-2481/accept")
+            assert response.status_code == 400 and "还没有接入" in response.json()["message"]
+            assert repos.origin_main() == origin_before  # 没有 push
+            assert (await client.get("/api/defects/BUG-2481")).json()["state"] == "review"  # 缺陷状态没变
+
+    async def test_no_polling_when_feishu_is_not_connected(self, tmp_path, repos):
+        async with running(tmp_path, dev=False) as client:
+            await put(client, repoDir=str(repos.clone))
+            state = (await client.get("/api/setup")).json()
+            assert state["sync"]["connected"] is False
+            response = await client.post("/api/sync")
+            assert response.status_code == 400 and "飞书还没有接入" in response.json()["message"]
+
+    async def test_reviewing_still_works(self, tmp_path, repos):
+        async with running(tmp_path, dev=False, seed=True) as client:
+            await put(client, repoDir=str(repos.clone))
+            response = await client.post(
+                "/api/defects/BUG-2481/reject", json={"keepChanges": False, "reason": "试一下"}
+            )
+            assert response.status_code == 200
+
+
+class TestFeishuPolling:
+    async def test_new_feishu_defects_arrive_through_the_poller(self, tmp_path, repos):
+        async with running(tmp_path, poll_seconds=1) as client:
+            await put(client, repoDir=str(repos.clone), pollSeconds=1)
+            incoming = (await client.post("/api/dev/feishu-new-defect")).json()
+            for _ in range(60):  # 轮询器每秒拉取一次
+                ids = [d["id"] for d in (await client.get("/api/defects")).json()]
+                if incoming["id"] in ids:
+                    break
+                await asyncio.sleep(0.1)
+            assert incoming["id"] in ids
+            notes = (await client.get("/api/notifications")).json()
+            assert any(incoming["id"] in n["body"] for n in notes)
+            assert (await client.get("/api/setup")).json()["sync"]["lastSyncAt"]
+
+    async def test_sync_now_pulls_immediately_and_reports_how_many(self, tmp_path, repos):
+        async with running(tmp_path, poll_seconds=60) as client:
+            await put(client, repoDir=str(repos.clone), pollSeconds=60)
+            await client.post("/api/dev/feishu-new-defect")
+            await client.post("/api/dev/feishu-new-defect")
+            assert (await client.post("/api/sync")).json()["added"] >= 1
+            assert (await client.post("/api/sync")).json()["added"] == 0  # 再同步不会重复
+
+    async def test_a_failure_is_recorded_notified_once_and_recovers(self, tmp_path, repos):
+        async with running(tmp_path, poll_seconds=60) as client:
+            await put(client, repoDir=str(repos.clone), pollSeconds=60)
+            feishu = client.runtime._dev_feishu
+            feishu.failures["fetch_assigned"] = RuntimeError("网络不通")
+            for _ in range(3):
+                assert (await client.post("/api/sync")).status_code == 400
+            sync = (await client.get("/api/setup")).json()["sync"]
+            assert sync["lastError"] == "网络不通"
+            failures = [
+                n for n in (await client.get("/api/notifications")).json() if n["title"] == "从飞书同步缺陷失败"
+            ]
+            assert len(failures) == 1  # 连续失败只通知一次
+
+            feishu.failures.clear()
+            assert (await client.post("/api/sync")).status_code == 200
+            assert "lastError" not in (await client.get("/api/setup")).json()["sync"]
+
+    async def test_notification_preferences_are_respected(self, tmp_path, repos):
+        async with running(tmp_path, poll_seconds=60) as client:
+            await put(client, repoDir=str(repos.clone), pollSeconds=60, notifyNewDefect=False)
+            await client.post("/api/dev/feishu-new-defect")
+            await client.post("/api/sync")
+            titles = [n["title"] for n in (await client.get("/api/notifications")).json()]
+            assert "收到新缺陷 · 尚未加入清单" not in titles  # 关掉了就不发
+            assert len((await client.get("/api/defects")).json()) == 1  # 缺陷本身还是导入了
+
+
+class TestBuiltinData:
+    async def test_a_brand_new_database_still_has_the_urgent_list(self, tmp_path, repos):
+        """全新的数据库没有演示数据,但「立即处理」要靠内置的紧急清单插队,它必须存在。"""
+        async with running(tmp_path, seed=False) as client:
+            await put(client, repoDir=str(repos.clone))
+            lists = (await client.get("/api/lists")).json()
+            assert [x["id"] for x in lists] == ["L-URGENT"] and lists[0]["urgent"] is True
+
+    async def test_urgent_processing_works_on_a_brand_new_database(self, tmp_path, repos):
+        async with running(tmp_path, seed=False) as client:
+            await put(client, repoDir=str(repos.clone))
+            await client.post("/api/dev/feishu-new-defect")
+            await client.post("/api/sync")
+            defect_id = (await client.get("/api/defects")).json()[0]["id"]
+            response = await client.post(f"/api/defects/{defect_id}/urgent", json={"position": "front"})
+            assert response.status_code == 200
+
+    async def test_it_is_not_duplicated_on_restart(self, tmp_path, repos):
+        async with running(tmp_path, seed=False) as client:
+            await put(client, repoDir=str(repos.clone))
+        async with running(tmp_path, seed=False) as client:
+            assert [x["id"] for x in (await client.get("/api/lists")).json()] == ["L-URGENT"]

@@ -13,7 +13,12 @@ uv run pytest                # 测试(不调用 AI,不花钱)
 uv run ruff check .          # 代码检查
 ```
 
-**开发模式**(假的飞书和 Jenkins,AI 改代码默认也是假的;自动创建一个沙盒 git 仓库,不碰任何真实项目):
+**第一次打开**:后端启动后,浏览器里会出现首次启动页,逐项检查 Git 身份、Claude Code 是否已登录、专用仓库是否合格。
+仓库一栏填项目的远端地址,点「克隆专用仓库」,FixMate 会用你自己的 Git 凭据把它克隆到 `~/.fixmate/repo`(也可以直接指定一个已经准备好的专用克隆目录)。
+都通过之后点「开始使用」。以后可以在设置页改这些(仓库、Claude 参数、Jenkins、通知),保存后立即生效,不需要重启。
+Jenkins 的 Token 保存在系统钥匙串里,不进业务库,也不会出现在任何接口返回里。
+
+**开发模式**(假的飞书和 Jenkins,AI 改代码默认也是假的;自动创建一个沙盒 git 仓库,不碰任何真实项目,所以不需要首次设置):
 
 ```bash
 FIXMATE_ENV=dev uv run fix-mate          # http://127.0.0.1:8000
@@ -23,16 +28,15 @@ cd ../web && VITE_USE_MOCK=false npm run dev
 
 先在 `web/` 里 `npm run build` 的话,后端会直接提供页面,**一个进程就够了**:打开 http://127.0.0.1:8000。
 
-**让真正的 Claude Code 改代码**(会花钱,每个缺陷有费用上限;需要本机已安装并登录 Claude Code):
+**用真正的 Claude Code 在真实项目上试用**(会花钱,每个缺陷有费用上限):不加 `FIXMATE_ENV=dev` 直接启动,按首次启动页的引导完成设置即可。
 
 ```bash
-FIXMATE_ENV=dev FIXMATE_FIXER=claude FIXMATE_REPO=/path/to/一个专用的克隆 uv run fix-mate
+uv run fix-mate
 ```
 
-> `FIXMATE_REPO` 必须是 **FixMate 专用的克隆**(不是你日常开发的目录)。接受方案时会在里面切 main、
-> cherry-pick 并 **push 到它的 origin**。用一个一次性的克隆试用,别指向真实项目的主仓库。
-
-真实的飞书和 Jenkins 还没有实现,所以目前非开发模式的 graph 引擎会拒绝启动(见下面「还没做的」)。
+> 专用克隆**不是**你日常开发的目录。接受方案时会在里面切 main、cherry-pick 并 **push 到它的 origin**。
+> 但飞书和 Jenkins 还没有真实实现:非开发模式下点「接受」会在做任何事之前被拦下,不会 push。
+> 所以现在可以安全地让 AI 修复真实项目的缺陷、看 diff、审核,只是还不能接受。
 
 ## 环境变量
 
@@ -41,8 +45,10 @@ FIXMATE_ENV=dev FIXMATE_FIXER=claude FIXMATE_REPO=/path/to/一个专用的克隆
 | `FIXMATE_ENV` | `prod` | `dev` 时提供 `/api/dev/*` 调试接口、使用假的飞书和 Jenkins、可自动创建沙盒仓库 |
 | `FIXMATE_DATA_DIR` | `~/.fixmate` | 数据目录:业务库 `fixmate.db`、检查点库 `checkpoints.db`、工作目录 `worktrees/` |
 | `FIXMATE_ENGINE` | `graph` | `graph` 是真正的引擎;`stub` 是定时器模拟(只用于早期演示和测试) |
-| `FIXMATE_FIXER` | `fake` | `fake` 假的改代码(不花钱);`claude` 真正的 Claude Code |
-| `FIXMATE_REPO` | 无 | graph 引擎用的专用仓库克隆。dev 模式不设置就用自动创建的沙盒仓库 |
+| `FIXMATE_FIXER` | dev 下 `fake`,否则 `claude` | `fake` 假的改代码(不花钱);`claude` 真正的 Claude Code |
+| `FIXMATE_REPO` | 无 | 专用仓库克隆。dev 模式不设置就用自动创建的沙盒仓库 |
+| `FIXMATE_SANDBOX` | `1` | 设为 `0` 时开发模式也不用沙盒,可以体验首次设置的流程 |
+| `FIXMATE_POLL_SECONDS` | dev 下 3,否则 60 | 从飞书拉取新缺陷的间隔(秒) |
 | `FIXMATE_SEED` | dev 下为 1 | 数据库为空时是否灌入演示数据 |
 | `FIXMATE_HOST` / `FIXMATE_PORT` | `127.0.0.1` / `8000` | 监听地址。**只监听本机,不要改成 0.0.0.0** |
 | `FIXMATE_WEB_DIR` | `../web/dist` | 前端构建产物目录 |
@@ -50,6 +56,9 @@ FIXMATE_ENV=dev FIXMATE_FIXER=claude FIXMATE_REPO=/path/to/一个专用的克隆
 | `FIXMATE_CLAUDE_ASSESS_BUDGET` / `_FIX_BUDGET` | `0.5` / `3.0` | 判断、改代码各自的费用上限(美元) |
 | `FIXMATE_CLAUDE_TIMEOUT` | `1200` | 单次改代码的整体超时(秒) |
 | `FIXMATE_STUB_SPEED` | `1` | 假执行器的速度倍数,测试里调大 |
+
+> 仓库、改代码方式、Claude 参数、同步间隔、Jenkins、通知偏好这些**使用中的设置**现在在界面里改,存在业务库里
+> (密钥存系统钥匙串),保存后立即生效。上面带这些名字的环境变量只提供**初始默认值**。
 
 ## 代码地图
 
@@ -59,7 +68,8 @@ src/fix_mate/
               schedule.py 回答「现在该暂停谁、该开始谁」
   engine/     ★ AI 引擎(LangGraph)。逐行 review 建议按下面的顺序读
   adapters/   外部系统的具体实现:git、Claude Code、假的飞书/Jenkins、开发用沙盒仓库
-  services/   调度器和用户操作的入口(锁、消息队列在这里)
+  runtime.py  装配引擎,并能在设置改变后重新装配;首次设置没完成时没有引擎
+  services/   调度器和用户操作的入口(锁、消息队列在这里);setup.py 是环境检查、克隆、设置的保存;poller.py 是飞书轮询
   store/      SQLite 仓储,所有 SQL 都在这里
   api/        FastAPI 路由、事件流、本地访问保护
 ```
@@ -87,6 +97,7 @@ src/fix_mate/
 
 ## 还没做的
 
-- 真实的飞书(拉取缺陷、标记已解决、评论)和 Jenkins(打 OTA)。接口已定(`engine/external.py`),只缺实现。
+- 真实的飞书(拉取缺陷、标记已解决、评论)和 Jenkins(打 OTA)。接口已定(`engine/external.py`),只缺实现;
+  在此之前,飞书轮询只在开发模式(假飞书)下运行,非开发模式点「接受」会被前置拦下。
 - 「拒绝并保留修改」:把改动放进你日常的工作区(目前保留分支,没有写进工作区)。
 - 复核的真实做法(目前是占位实现,不改动方案)、失败状态的完整设计(目前接受失败保持待审核并显示卡在哪一步)。

@@ -10,6 +10,7 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
+from fix_mate.dev_data import make_incoming_defect
 from fix_mate.domain.models import Defect
 from fix_mate.engine.external import Assessment, FixReport
 
@@ -108,6 +109,14 @@ class DevFakes:
     def __init__(self, jenkins: FakeJenkins, feishu: FakeFeishu):
         self._jenkins = jenkins
         self._feishu = feishu
+        self._incoming = 0
+
+    def feishu_new_defect(self) -> Defect:
+        """假装飞书上来了一条分配给你的新缺陷:放进假飞书的收件箱,等轮询器去拉取。"""
+        self._incoming += 1
+        defect = make_incoming_defect(self._incoming)
+        self._feishu.inbox.append(defect)
+        return defect
 
     def fail_step(self, step: int | None) -> None:
         """让接受流程的第 step 步(0 起,只支持 4、5、6)失败;传 None 恢复正常。"""

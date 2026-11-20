@@ -310,4 +310,6 @@ class Scheduler:
     def _notify_list_done(self, record: ListRecord, defects: dict[str, Defect]) -> None:
         waiting = sum(1 for i in record.defect_ids if i in defects and defects[i].state == "review")
         title = "紧急缺陷已处理完" if record.urgent else f"「{record.name}」处理完成"
-        self._notifier.notify(title, f"还有 {waiting} 个缺陷等你审核" if waiting else "都已处理完毕", "done")
+        self._notifier.notify(
+            title, f"还有 {waiting} 个缺陷等你审核" if waiting else "都已处理完毕", "done", category="list_done"
+        )

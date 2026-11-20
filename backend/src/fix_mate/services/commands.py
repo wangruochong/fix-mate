@@ -305,6 +305,9 @@ class Commands:
 
     async def accept(self, defect_id: str) -> None:
         """接受方案。接受流程耗时较长,在后台执行,进度通过事件流汇报。"""
+        reason = self._accepter.unavailable_reason()
+        if reason:  # 在做任何事之前拦下:接受包含 push,不能做到一半才发现打不了包
+            raise DomainError(reason)
         async with self._scheduler.lock:
             defect = self._get_review_defect(defect_id)
             if defect_id in self._accepting:
@@ -446,9 +449,17 @@ class Commands:
                     self._repo.save_defect(d)
             if len(new) == 1:
                 d = new[0]
-                self._notifier.notify("收到新缺陷 · 尚未加入清单", f"{d.id} · {d.priority} · {d.title}", "warn", d.id)
+                self._notifier.notify(
+                    "收到新缺陷 · 尚未加入清单",
+                    f"{d.id} · {d.priority} · {d.title}",
+                    "warn",
+                    d.id,
+                    category="new_defect",
+                )
             else:  # 第一次同步可能一下子来很多,合并成一条,不刷屏
-                self._notifier.notify("收到新缺陷 · 尚未加入清单", f"共 {len(new)} 条,请到清单页归类", "warn")
+                self._notifier.notify(
+                    "收到新缺陷 · 尚未加入清单", f"共 {len(new)} 条,请到清单页归类", "warn", category="new_defect"
+                )
             self._bus.changed()
             return len(new)
 

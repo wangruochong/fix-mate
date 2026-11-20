@@ -1,9 +1,10 @@
 import { toast } from 'sonner'
+import type { AppSettings, CheckResult, SetupState } from '@/types/settings'
 import { api } from './client'
 import { queryClient } from './queryClient'
 
 /** 发出请求并刷新数据;失败时弹出错误提示。 */
-async function call<T = unknown>(path: string, method: 'POST' | 'PATCH' | 'DELETE' = 'POST', body?: unknown) {
+async function call<T = unknown>(path: string, method: 'POST' | 'PUT' | 'PATCH' | 'DELETE' = 'POST', body?: unknown) {
   try {
     const res = await api<T>(path, { method, body: body === undefined ? undefined : JSON.stringify(body) })
     void queryClient.invalidateQueries()
@@ -39,6 +40,14 @@ export const actions = {
   pass: (id: string, reason: string) => call(`/defects/${id}/pass`, 'POST', { reason }),
 
   markNotificationsRead: () => call('/notifications/read'),
+
+  /** 保存设置。jenkinsToken 为空表示不改;它会写进系统钥匙串,不会出现在任何返回里 */
+  saveSettings: (settings: AppSettings, opts: { jenkinsToken?: string; clearJenkinsToken?: boolean } = {}) =>
+    call<SetupState>('/settings', 'PUT', { settings, ...opts }),
+  /** 克隆 FixMate 专用的仓库。大仓库可能要几分钟 */
+  cloneRepo: (remote: string, branch: string) => call<SetupState>('/setup/clone', 'POST', { remote, branch }),
+  runCheck: (name: 'git' | 'claude' | 'repo') => call<CheckResult>('/setup/check', 'POST', { name }),
+  syncNow: () => call<{ added: number }>('/sync'),
 
   /** 开发调试,只在假接口下可用 */
   dev: {

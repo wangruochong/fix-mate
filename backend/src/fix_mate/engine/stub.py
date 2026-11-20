@@ -89,6 +89,9 @@ class StubExecutor:
         self.main_rev += 1
         return AcceptResult(ota=ota, commit=defect.fix.commit)
 
+    def unavailable_reason(self) -> str | None:
+        return None
+
     async def forget(self, defect_id: str) -> None:
         pass
 

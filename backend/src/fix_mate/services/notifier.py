@@ -2,17 +2,29 @@
 
 from collections.abc import Callable
 from datetime import datetime
+from typing import Literal
 
 from fix_mate.domain.models import AppNotification, NotificationKind, ToastEvent
+from fix_mate.domain.settings import AppSettings
 from fix_mate.services.events import EventBus
 from fix_mate.store.repository import Repository
 
+#: 用户可以在设置里单独关闭的通知类别
+Category = Literal["new_defect", "list_done"]
+
 
 class Notifier:
-    def __init__(self, repo: Repository, bus: EventBus, clock: Callable[[], datetime]):
+    def __init__(
+        self,
+        repo: Repository,
+        bus: EventBus,
+        clock: Callable[[], datetime],
+        preferences: Callable[[], AppSettings] | None = None,
+    ):
         self._repo = repo
         self._bus = bus
         self._clock = clock
+        self._preferences = preferences
 
     def notify(
         self,
@@ -22,8 +34,12 @@ class Notifier:
         defect_id: str | None = None,
         *,
         quiet: bool = False,
+        category: Category | None = None,
     ) -> None:
-        """quiet 为真时只弹提示,不进入通知列表(用于用户自己操作的确认反馈)。"""
+        """quiet 为真时只弹提示,不进入通知列表(用于用户自己操作的确认反馈)。
+        category 不为空时,用户在设置里关闭了这一类就完全不发(不存、不弹)。"""
+        if category and self._preferences and not getattr(self._preferences(), f"notify_{category}"):
+            return
         if not quiet:
             n = self._repo.next_counter("notification")
             self._repo.add_notification(

@@ -70,3 +70,28 @@ def fake_defects(n: int, start_id: int = 5000, rng: random.Random | None = None)
             d.pause = PauseInfo(cause="user", at=now)
         result.append(d)
     return result
+
+
+_INCOMING_TITLES = [
+    "图片上传后偶现旋转 90 度",
+    "夜间模式下弹窗按钮看不清",
+    "切换账号后消息红点没有清除",
+    "订单详情页金额显示被截断",
+]
+
+
+def make_incoming_defect(n: int) -> Defect:
+    """假装从飞书拉取到的第 n 条新缺陷。"""
+    title = _INCOMING_TITLES[(n - 1) % len(_INCOMING_TITLES)]
+    return Defect(
+        id=f"BUG-{3000 + n}",
+        title=title,
+        type="Bug",
+        priority="Major",
+        requirement="设置页重构",
+        version="v3.8.0",
+        reporter="飞书同学",
+        created_at=datetime.now(UTC),
+        description=f"(来自假飞书){title}。",
+        state="queued",
+    )

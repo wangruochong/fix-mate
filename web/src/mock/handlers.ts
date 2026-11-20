@@ -1,6 +1,8 @@
 import { delay, http, HttpResponse, sse } from 'msw'
 import { fakeDefects } from './bulk'
 import { engine } from './engine'
+import * as setup from './setup'
+import type { AppSettings } from '@/types/settings'
 
 /** 模拟网络延迟,让加载状态也能被看到。 */
 const LATENCY = 120
@@ -20,6 +22,25 @@ async function run(fn: () => unknown) {
 }
 
 export const handlers = [
+  /* 首次设置和设置 */
+  http.get('*/api/setup', async () => {
+    await delay(LATENCY)
+    return HttpResponse.json(setup.setupState())
+  }),
+  http.put('*/api/settings', async ({ request }) => {
+    const body = (await request.json()) as { settings: AppSettings; jenkinsToken?: string; clearJenkinsToken?: boolean }
+    return run(() => setup.saveSettings(body.settings, body))
+  }),
+  http.post('*/api/setup/check', async ({ request }) => {
+    const { name } = (await request.json()) as { name: 'git' | 'claude' | 'repo' }
+    return run(() => setup.setupState().checks[name])
+  }),
+  http.post('*/api/setup/clone', async ({ request }) => {
+    const body = (await request.json()) as { remote: string; branch: string }
+    return run(() => setup.cloneRepo(body.remote, body.branch))
+  }),
+  http.post('*/api/sync', () => run(() => ({ added: 0 }))),
+
   /* 查询 */
   http.get('*/api/defects', async () => {
     await delay(LATENCY)
@@ -85,7 +106,12 @@ export const handlers = [
     const { count } = (await request.json()) as { count: number }
     return run(() => engine.addDefects(fakeDefects(count)))
   }),
-  http.post('*/api/dev/reset', () => run(() => engine.reset())),
+  http.post('*/api/dev/reset', () =>
+    run(() => {
+      engine.reset()
+      setup.resetSetup()
+    }),
+  ),
 
   /* 事件流:数据变化、提示和接受进度 */
   sse('*/api/events', ({ client }) => {

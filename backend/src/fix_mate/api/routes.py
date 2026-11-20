@@ -13,13 +13,19 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from fix_mate.domain.models import ApiModel
+from fix_mate.domain.settings import AppSettings, CheckResult, SetupState
+from fix_mate.runtime import Runtime
 from fix_mate.services.commands import Commands
-from fix_mate.services.errors import DomainError
 from fix_mate.services.events import EventBus
 
 
+def get_runtime(request: Request) -> Runtime:
+    return request.app.state.runtime
+
+
 def get_commands(request: Request) -> Commands:
-    return request.app.state.commands
+    """工作类接口都要引擎在运行;首次设置没完成时返回 503。"""
+    return get_runtime(request).commands()
 
 
 def get_bus(request: Request) -> EventBus:
@@ -27,6 +33,7 @@ def get_bus(request: Request) -> EventBus:
 
 
 CommandsDep = Annotated[Commands, Depends(get_commands)]
+RuntimeDep = Annotated[Runtime, Depends(get_runtime)]
 BusDep = Annotated[EventBus, Depends(get_bus)]
 
 router = APIRouter(prefix="/api")
@@ -56,6 +63,22 @@ class RejectInput(ApiModel):
 
 class PassInput(ApiModel):
     reason: str
+
+
+class SettingsInput(ApiModel):
+    settings: AppSettings
+    #: 新的 Jenkins Token;为空表示不改。它会写进系统钥匙串,不会出现在任何返回里
+    jenkins_token: str | None = None
+    clear_jenkins_token: bool = False
+
+
+class CheckInput(BaseModel):
+    name: str
+
+
+class CloneInput(ApiModel):
+    remote: str
+    branch: str = "main"
 
 
 class BulkInput(BaseModel):
@@ -218,6 +241,42 @@ async def events(request: Request, bus: BusDep):
     )
 
 
+# ---------------------------------------------------------------- 首次设置和设置
+# 这些接口在引擎没有运行时也能用(首次设置就是靠它们完成的)
+
+setup_router = APIRouter(prefix="/api")
+
+
+@setup_router.get("/setup")
+async def get_setup(runtime: RuntimeDep):
+    return (await runtime.state()).to_json()
+
+
+@setup_router.put("/settings")
+async def put_settings(body: SettingsInput, runtime: RuntimeDep):
+    state = await runtime.save_settings(
+        body.settings, jenkins_token=body.jenkins_token, clear_jenkins_token=body.clear_jenkins_token
+    )
+    return state.to_json()
+
+
+@setup_router.post("/setup/check")
+async def check_setup(body: CheckInput, runtime: RuntimeDep):
+    result: CheckResult = await runtime.setup.check(body.name)
+    return result.to_json()
+
+
+@setup_router.post("/setup/clone")
+async def clone_repository(body: CloneInput, runtime: RuntimeDep):
+    state: SetupState = await runtime.clone_repository(body.remote, body.branch)
+    return state.to_json()
+
+
+@setup_router.post("/sync")
+async def sync_now(runtime: RuntimeDep):
+    return {"added": await runtime.sync_now()}
+
+
 # ---------------------------------------------------------------- 开发调试(仅 dev 模式挂载)
 
 dev_router = APIRouter(prefix="/api/dev")
@@ -237,13 +296,16 @@ async def dev_bulk(body: BulkInput, commands: CommandsDep):
 
 
 @dev_router.post("/accept-failure")
-async def dev_accept_failure(body: FailStepInput, request: Request):
+async def dev_accept_failure(body: FailStepInput, runtime: RuntimeDep):
     """让接受流程的某一步失败(只有 graph 引擎的开发模式支持)。step 为空表示恢复正常。"""
-    fakes = getattr(request.app.state, "dev_fakes", None)
-    if fakes is None:
-        raise DomainError("只有使用 graph 引擎的开发模式才能注入故障")
-    fakes.fail_step(body.step)
+    runtime.dev_fakes.fail_step(body.step)
     return OK
+
+
+@dev_router.post("/feishu-new-defect")
+async def dev_feishu_new_defect(runtime: RuntimeDep):
+    """假装飞书上来了一条新缺陷,等轮询器拉取(用来验证轮询这条路径)。"""
+    return runtime.dev_fakes.feishu_new_defect().to_json()
 
 
 @dev_router.post("/reset")
