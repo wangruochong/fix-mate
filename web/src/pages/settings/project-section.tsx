@@ -1,10 +1,11 @@
-import { FolderOpen } from 'lucide-react'
+import { FolderOpen, Info } from 'lucide-react'
 import { useState } from 'react'
 import { actions } from '@/api/actions'
 import { Spinner } from '@/components/common/feedback'
 import { Tag } from '@/components/common/tag'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import type { SetupState, WorkspaceStatus } from '@/types/settings'
 import { SettingRow, fieldClass } from './parts'
 
@@ -13,6 +14,25 @@ const WORKSPACE_TAG: Record<WorkspaceStatus, { label: string; tone: 'good' | 'ba
   initializing: { label: '准备中…', tone: 'warn' },
   ready: { label: '已就绪', tone: 'good' },
   failed: { label: '准备失败', tone: 'bad' },
+}
+
+/** 信息按钮:想了解 FixMate 怎么处理项目的人点开看,不打扰其他人。 */
+function ProjectInfo() {
+  return (
+    <Popover>
+      <PopoverTrigger
+        aria-label="了解 FixMate 如何使用项目"
+        className="grid size-5 place-items-center rounded-full text-muted-foreground hover:bg-subtle hover:text-foreground"
+      >
+        <Info className="size-3.5" />
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-[300px] gap-1.5 p-3 text-xs leading-relaxed font-normal">
+        <p>FixMate 只会读取你的项目,不会修改它。</p>
+        <p>修复缺陷用的是 FixMate 自己准备的一份工作仓库,放在数据目录里,分支、改动和提交都在里面进行。</p>
+        <p>准备过程在后台进行,第一次可能要几分钟。</p>
+      </PopoverContent>
+    </Popover>
+  )
 }
 
 /**
@@ -54,8 +74,13 @@ export function ProjectSection({ setup }: { setup: SetupState }) {
   return (
     <SettingRow
       icon={FolderOpen}
-      title="项目"
-      desc="你日常开发用的项目根目录(FixMate 只读取它)和主分支。修复用的专属仓库由 FixMate 自己准备。"
+      title={
+        <span className="inline-flex items-center gap-1.5">
+          项目
+          <ProjectInfo />
+        </span>
+      }
+      desc="你日常开发用的项目根目录和主分支。"
       below={
         <div className="flex flex-col gap-2.5">
           <div className="grid grid-cols-[1fr_140px_auto] gap-2.5">

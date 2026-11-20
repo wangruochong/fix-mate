@@ -25,7 +25,7 @@ export function SettingRow({
   tone,
 }: {
   icon: LucideIcon
-  title: string
+  title: React.ReactNode
   /** 说明。tone 为 bad 时显示成红色,用来提示没通过的原因 */
   desc: React.ReactNode
   children?: React.ReactNode
