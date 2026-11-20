@@ -132,6 +132,10 @@ class GitWorkspace:
 
     async def push_main(self, commit: str) -> str:
         async with self._lock:
+            # 推送前再确认修复确实在 main 里。专属仓库可能在两步之间被整理过(重置到远端),
+            # 此时之前「已放进 main」的记录就不成立了,推送一个没有修复的 main 会让后面的打包白做
+            if not await self._already_applied(commit):
+                await self._cherry_pick(commit)
             try:
                 await self._push()
                 return await self._rev("HEAD")

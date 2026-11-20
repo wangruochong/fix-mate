@@ -206,7 +206,7 @@ export function DefectsPage() {
           <div className="flex-1" />
           {!detailOpen && (
             <span className="inline-flex h-7 items-center gap-1.5 rounded-md bg-subtle px-2.5 text-[12.5px] text-muted-foreground">
-              <FolderOpen className="size-3.5" /> {setup?.repoName || '未设置仓库'} <GitBranch className="size-3.5" /> {setup?.settings.mainBranch ?? 'main'}
+              <FolderOpen className="size-3.5" /> {setup?.repoName || '未设置项目'} <GitBranch className="size-3.5" /> {setup?.settings.mainBranch ?? 'main'}
             </span>
           )}
         </div>

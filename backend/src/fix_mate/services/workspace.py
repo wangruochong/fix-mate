@@ -1,0 +1,262 @@
+"""FixMate 专用的工作仓库:位置由系统决定,并负责把它准备好。
+
+用户只告诉我们两件事:项目根目录、主分支名。其余都在这里:
+
+    ~/.fixmate/projects/<项目名>-<远端地址的短哈希>/
+        repo/        专属仓库:一个完整的 git 仓库,停在主分支、保持干净。所有 fixmate/* 分支都存在它的 .git 里
+        worktrees/   每个缺陷处理期间的临时工作目录(和 repo/ 并列,不嵌套)
+
+为什么不直接用用户的项目目录:AI 的分支、临时提交、接受时的切 main 和 push,不能打扰用户手上的工作。
+专属仓库是另一份克隆,和用户的目录互不影响;用户的项目只在准备时被**读取**(读出远端地址、作为本地克隆的来源)。
+
+## 准备流程
+
+1. 检查用户的项目:是 git 仓库,并且有名为 origin 的远端(否则不知道修复要推到哪里)。
+2. 专属仓库不存在就从用户的项目 `git clone`(本地克隆很快,不会带上 node_modules 和没提交的文件),
+   再把 origin 改回**真实的远端地址**——否则之后的 push 会推到用户的本地目录。
+3. 取最新,然后整理成「在主分支、和远端一致、工作区干净」。整理是破坏性的(reset --hard、clean -ffdx),
+   所以**只在专属仓库里做**,每次动手前都检查路径确实在 FixMate 的数据目录之内。
+"""
+
+import asyncio
+import hashlib
+import logging
+import re
+import shutil
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from fix_mate.adapters.shell import CommandNotFound, CommandResult, CommandTimeout, run
+from fix_mate.domain.settings import WorkspaceState, WorkspaceStatus
+
+log = logging.getLogger(__name__)
+
+#: 克隆最长等多久
+CLONE_TIMEOUT_SECONDS = 900
+#: 取远端更新最长等多久
+FETCH_TIMEOUT_SECONDS = 600
+
+
+class WorkspaceError(Exception):
+    """准备工作仓库失败。消息会直接展示给用户,要说清楚原因和怎么处理。"""
+
+
+@dataclass(frozen=True)
+class WorkspacePaths:
+    root: Path
+    repo: Path
+    worktrees: Path
+
+
+def normalize_remote(url: str) -> str:
+    """去掉末尾的斜杠和 .git,让同一个远端的不同写法得到同样的结果。"""
+    return re.sub(r"(\.git)?/*$", "", url.strip())
+
+
+def project_key(project_name: str, origin_url: str) -> str:
+    """一个项目一个目录的名字:项目名(只留安全字符)+ 远端地址的短哈希。
+
+    同一个远端永远得到同一个目录,换到另一个项目得到另一个目录,换回来直接复用。
+    """
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", project_name).strip("-.") or "project"
+    digest = hashlib.sha256(normalize_remote(origin_url).encode()).hexdigest()[:8]
+    return f"{slug}-{digest}"
+
+
+def paths_for(data_dir: Path, project_name: str, origin_url: str) -> WorkspacePaths:
+    root = data_dir / "projects" / project_key(project_name, origin_url)
+    return WorkspacePaths(root=root, repo=root / "repo", worktrees=root / "worktrees")
+
+
+class WorkspaceManager:
+    def __init__(
+        self,
+        data_dir: Path,
+        *,
+        on_change: Callable[[], None] = lambda: None,
+    ):
+        """on_change:状态变化时调用(用来通知前端刷新)。"""
+        self._data_dir = data_dir
+        self._on_change = on_change
+        self._lock = asyncio.Lock()
+        self._paths: WorkspacePaths | None = None
+        self._state = WorkspaceState(status="uninitialized", detail="还没有设置项目根目录。")
+
+    # ------------------------------------------------------------ 查询
+
+    def state(self) -> WorkspaceState:
+        return self._state
+
+    def paths(self) -> WorkspacePaths | None:
+        """准备成功过之后才有。引擎用它们创建 git 工作区。"""
+        return self._paths if self._state.status == "ready" else None
+
+    # ------------------------------------------------------------ 准备
+
+    async def prepare(
+        self,
+        project_dir: str | Path | None,
+        main_branch: str,
+        *,
+        allow_reset: bool = True,
+        local_identity: tuple[str, str] | None = None,
+    ) -> WorkspaceState:
+        """准备专属仓库,返回最终状态。过程中状态是「准备中」,结束后是「已就绪」或「失败」。
+
+        allow_reset 为假时只取最新和校验,不整理:用于有没做完的接受流程时,避免丢掉已经放进 main、
+        还没推送的修复。
+        local_identity:开发沙盒里给专属仓库写一个本地 Git 身份,这样没有全局身份的机器也能提交。
+        """
+        async with self._lock:
+            if project_dir is None or not str(project_dir).strip():
+                self._paths = None
+                self._set("uninitialized", "还没有设置项目根目录。")
+                return self._state
+            self._set("initializing", "正在检查项目…")
+            try:
+                paths, detail = await self._prepare(
+                    Path(str(project_dir)).expanduser(), main_branch, allow_reset, local_identity
+                )
+            except WorkspaceError as e:
+                self._set("failed", str(e))
+            except CommandTimeout as e:
+                self._set("failed", f"操作超时({e}),可能是网络或仓库太大。请检查后重新准备。")
+            except CommandNotFound:
+                self._set("failed", "没有找到 git。请先安装 git。")
+            else:
+                self._paths = paths
+                self._set("ready", detail)
+            return self._state
+
+    def _set(self, status: WorkspaceStatus, detail: str) -> None:
+        paths = self._paths
+        self._state = WorkspaceState(
+            status=status,
+            detail=detail,
+            repo_path=str(paths.repo) if paths else "",
+            worktrees_path=str(paths.worktrees) if paths else "",
+        )
+        self._on_change()
+
+    async def _prepare(
+        self, project_dir: Path, main_branch: str, allow_reset: bool, local_identity: tuple[str, str] | None
+    ) -> tuple[WorkspacePaths, str]:
+        source, origin_url = await self._inspect_project(project_dir)
+        paths = paths_for(self._data_dir, source.name, origin_url)
+        self._paths = paths  # 失败时界面也能显示它会用的位置
+        self._set("initializing", "正在准备专属仓库…")
+        paths.root.mkdir(parents=True, exist_ok=True)
+
+        if not await self._is_git_repo(paths.repo):
+            await self._clone(source, origin_url, paths.repo)
+        else:
+            current = await self._origin_url(paths.repo)
+            if normalize_remote(current) != normalize_remote(origin_url):
+                raise WorkspaceError(
+                    f"专属仓库的远端({current})和项目的远端({origin_url})不一致。请先清理 {paths.root} 再重新准备。"
+                )
+        await self._git(paths.repo, "remote", "set-url", "origin", origin_url)  # 始终指向真实的远端
+        if local_identity:
+            name, email = local_identity
+            await self._git(paths.repo, "config", "user.name", name)
+            await self._git(paths.repo, "config", "user.email", email)
+            await self._git(paths.repo, "config", "commit.gpgsign", "false")
+
+        await self._fetch(paths.repo)
+        if not (await run(["git", "rev-parse", "--verify", f"origin/{main_branch}"], cwd=paths.repo)).ok:
+            raise WorkspaceError(f"远端没有分支「{main_branch}」。请检查主分支名。")
+        if allow_reset:
+            await self._normalize(paths.repo, main_branch)
+            return paths, f"{source.name} · {main_branch} · 已是最新 · 工作区干净"
+        return paths, f"{source.name} · {main_branch} · 已取最新(有没做完的接受流程,暂不整理)"
+
+    # ------------------------------------------------------------ 第 1 步:检查用户的项目(只读)
+
+    async def _inspect_project(self, project_dir: Path) -> tuple[Path, str]:
+        """返回(项目的真实根目录, 它的 origin 地址)。不修改用户的项目。"""
+        if not project_dir.is_dir():
+            raise WorkspaceError(f"目录 {project_dir} 不存在。")
+        top = await run(["git", "rev-parse", "--show-toplevel"], cwd=project_dir)
+        if not top.ok:
+            raise WorkspaceError(f"{project_dir} 不是 git 仓库。请填写项目的根目录(里面有 .git 的那一层)。")
+        origin = await run(["git", "remote", "get-url", "origin"], cwd=project_dir)
+        if not origin.ok or not origin.out.strip():
+            raise WorkspaceError(
+                "这个项目没有名为 origin 的远端,FixMate 不知道要把修复推到哪里。"
+                "请先在项目里添加:git remote add origin <远端地址>。"
+            )
+        return Path(top.out.strip()), origin.out.strip()
+
+    # ------------------------------------------------------------ 第 2 步:克隆
+
+    async def _clone(self, source: Path, origin_url: str, target: Path) -> None:
+        """专属仓库不存在(或是上次崩溃留下的半成品)时,克隆一份。"""
+        if target.exists():
+            self._assert_managed(target)
+            shutil.rmtree(target)  # 半成品,只可能是 FixMate 自己留下的
+        self._set("initializing", "正在复制项目…(大仓库可能要几分钟)")
+        # --no-checkout:不展开用户当前分支的文件,稍后统一切到主分支
+        local = await run(
+            ["git", "clone", "--no-checkout", "--", str(source), str(target)], timeout=CLONE_TIMEOUT_SECONDS
+        )
+        if local.ok:
+            return
+        self._remove_partial(target)
+        log.info("从本地项目克隆失败,改为直接从远端克隆:%s", local.err.strip())
+        remote = await run(
+            ["git", "clone", "--no-checkout", "--", origin_url, str(target)], timeout=CLONE_TIMEOUT_SECONDS
+        )
+        if not remote.ok:
+            self._remove_partial(target)
+            raise WorkspaceError(
+                f"复制项目失败:{remote.err.strip()[:300]}。请检查网络和 Git 凭据(SSH 密钥或凭据助手)。"
+            )
+
+    def _remove_partial(self, target: Path) -> None:
+        if target.exists():
+            self._assert_managed(target)
+            shutil.rmtree(target, ignore_errors=True)
+
+    # ------------------------------------------------------------ 第 3 步:取最新并整理
+
+    async def _fetch(self, repo: Path) -> None:
+        self._set("initializing", "正在取最新…")
+        result = await run(["git", "fetch", "--prune", "origin"], cwd=repo, timeout=FETCH_TIMEOUT_SECONDS)
+        if not result.ok:
+            raise WorkspaceError(
+                f"无法从远端获取更新:{result.err.strip()[:200]}。请检查网络和 Git 凭据(SSH 密钥或凭据助手)。"
+            )
+
+    async def _normalize(self, repo: Path, main_branch: str) -> None:
+        """整理成「在主分支、和远端一致、工作区干净」。破坏性操作,只允许在 FixMate 自己的专属仓库里做。"""
+        self._assert_managed(repo)
+        self._set("initializing", "正在整理专属仓库…")
+        await run(["git", "worktree", "prune"], cwd=repo)  # 清掉失效的工作目录记录
+        for operation in ("merge", "cherry-pick", "rebase", "revert"):  # 撤销没做完的操作,忽略「没有在进行」的报错
+            await run(["git", operation, "--abort"], cwd=repo)
+        await self._git(repo, "checkout", "-f", "-B", main_branch, f"origin/{main_branch}")
+        await self._git(repo, "reset", "--hard", f"origin/{main_branch}")
+        await self._git(repo, "clean", "-ffdx")  # 连被忽略的文件也清掉,保证是干净的
+
+    def _assert_managed(self, path: Path) -> None:
+        """破坏性操作之前必须确认路径在 FixMate 的数据目录之内。
+
+        resolve() 会展开符号链接:如果专属仓库被换成指向别处(比如用户项目)的链接,这里会拒绝。
+        """
+        if not path.resolve().is_relative_to(self._data_dir.resolve()):
+            raise WorkspaceError(f"{path} 不在 FixMate 的数据目录之内,为了安全拒绝整理它。")
+
+    # ------------------------------------------------------------ git 小工具
+
+    async def _is_git_repo(self, path: Path) -> bool:
+        return path.is_dir() and (await run(["git", "rev-parse", "--git-dir"], cwd=path)).ok
+
+    async def _origin_url(self, repo: Path) -> str:
+        return (await run(["git", "remote", "get-url", "origin"], cwd=repo)).out.strip()
+
+    async def _git(self, repo: Path, *args: str) -> CommandResult:
+        result = await run(["git", *args], cwd=repo)
+        if not result.ok:
+            raise WorkspaceError(f"git {' '.join(args[:2])} 失败:{result.err.strip()[:300]}")
+        return result

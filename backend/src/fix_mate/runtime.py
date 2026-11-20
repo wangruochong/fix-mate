@@ -1,9 +1,10 @@
 """运行时:装配引擎,并且能在设置改变后重新装配。
 
-后端启动时不一定能马上工作:第一次用时还没有配置仓库,Claude Code 可能还没登录。所以服务本身(接口、事件流、
+后端启动时不一定能马上工作:第一次用时还没有配置项目,专属工作仓库要准备(可能要几分钟),
+Claude Code 可能还没登录。所以服务本身(接口、事件流、
 设置)始终在线,而**引擎**(调度器、AI 执行器、轮询器)是可选的:
 
-    设置齐全且检查通过 ──▶ 引擎运行中,可以处理缺陷
+    检查通过且工作仓库就绪 ──▶ 引擎运行中,可以处理缺陷
     否则              ──▶ 没有引擎,工作类的接口返回 503「请先完成首次设置」
 
 用户在界面里保存设置后,如果影响引擎(仓库、改代码方式、同步间隔等),这里会**重新装配**:
@@ -11,6 +12,7 @@
 """
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Callable
 from contextlib import AsyncExitStack
@@ -21,6 +23,7 @@ from fix_mate.adapters.claude import ClaudeCodeFixer
 from fix_mate.adapters.fakes import DevFakes, FakeCodeFixer, FakeFeishu, FakeJenkins
 from fix_mate.adapters.git import GitWorkspace
 from fix_mate.adapters.not_connected import ACCEPT_UNAVAILABLE, NotConnectedFeishu, NotConnectedJenkins
+from fix_mate.adapters.sandbox import SANDBOX_IDENTITY
 from fix_mate.adapters.secrets import KeychainSecrets, MemorySecrets, SecretStore
 from fix_mate.builtin import ensure_builtin_lists
 from fix_mate.config import Settings
@@ -39,6 +42,7 @@ from fix_mate.services.notifier import Notifier
 from fix_mate.services.poller import FeishuPoller
 from fix_mate.services.scheduler import Scheduler
 from fix_mate.services.setup import SetupService
+from fix_mate.services.workspace import WorkspaceManager
 from fix_mate.store.repository import Repository, RepositoryAcceptProgress, RepositorySessions
 
 log = logging.getLogger(__name__)
@@ -97,6 +101,8 @@ class Runtime:
         self._clock = clock
         self._overrides = overrides or Overrides()
         self._reload_lock = asyncio.Lock()
+        self._prepare_task: asyncio.Task | None = None
+        self.workspace = WorkspaceManager(startup.data_dir, on_change=bus.changed)
         self.engine: Engine | None = None
         # 开发模式下的假飞书和假 Jenkins:重新装配时保持同一份,收件箱里的缺陷和注入的故障不丢
         self._dev_jenkins = FakeJenkins(delay=1.0 / startup.stub_speed)
@@ -105,16 +111,29 @@ class Runtime:
 
         secrets = self._overrides.secrets or (MemorySecrets() if startup.dev else KeychainSecrets())
         self.setup = SetupService(
-            repo, secrets, startup, sync_status=self.sync_status, engine_running=lambda: self.engine is not None
+            repo,
+            secrets,
+            startup,
+            self.workspace,
+            sync_status=self.sync_status,
+            engine_running=lambda: self.engine is not None,
         )
 
     # ------------------------------------------------------------ 生命周期
 
     async def start(self) -> None:
-        async with self._reload_lock:
-            ensure_builtin_lists(self._repo, self._clock())
-            if await self._ready():
-                self.engine = await self._build_engine()
+        """启动服务。工作仓库在后台准备,准备好后自动启动引擎,不阻塞后端启动。"""
+        ensure_builtin_lists(self._repo, self._clock())
+        if self._overrides.runner is not None:  # 测试直接指定了执行器,不需要准备工作仓库
+            await self.reload()
+        else:
+            self._start_preparing()
+
+    async def wait_prepared(self) -> None:
+        """等后台准备(以及随后的引擎启动)结束。测试用。"""
+        task = self._prepare_task
+        if task is not None:
+            await asyncio.shield(task)
 
     async def reload(self) -> None:
         """按最新的设置重新装配引擎。进行中的缺陷会先安全地暂停,装配好后由调度自动恢复。"""
@@ -124,8 +143,18 @@ class Runtime:
                 self.engine = await self._build_engine()
 
     async def stop(self) -> None:
+        await self._cancel_preparing()
         async with self._reload_lock:
             await self._stop_engine()
+
+    async def reprepare_workspace(self) -> SetupState:
+        """重新准备工作仓库(失败后重试,或想重新整理时)。"""
+        self._guard_in_flight("重新准备工作仓库")
+        await self._cancel_preparing()
+        async with self._reload_lock:
+            await self._stop_engine()
+        self._start_preparing()
+        return await self.setup.state()
 
     async def _stop_engine(self) -> None:
         engine, self.engine = self.engine, None  # 先置空:重新装配期间进来的请求得到 503,而不是用到一半停掉的引擎
@@ -136,7 +165,41 @@ class Runtime:
         if self._overrides.runner is not None:  # 测试直接指定了执行器,不需要首次设置
             return True
         checks = await self.setup.refresh()
-        return SetupService.is_ready(checks, self.setup.settings())
+        return SetupService.is_ready(checks, self.setup.settings(), self.workspace.state())
+
+    # ------------------------------------------------------------ 准备工作仓库
+
+    def _start_preparing(self) -> None:
+        self._prepare_task = asyncio.create_task(self._prepare_and_start())
+
+    async def _cancel_preparing(self) -> None:
+        task, self._prepare_task = self._prepare_task, None
+        if task and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    async def _prepare_and_start(self) -> None:
+        """准备专属工作仓库,成功后启动引擎。出错的原因都在工作仓库状态里,界面上看得到。"""
+        try:
+            settings = self.setup.settings()
+            await self.workspace.prepare(
+                self.setup.project_dir(),
+                settings.main_branch,
+                allow_reset=not self._repo.unfinished_accepts(),  # 有没做完的接受流程,不整理,免得丢掉还没推送的修复
+                local_identity=SANDBOX_IDENTITY if self.setup.uses_sandbox() else None,
+            )
+            await self.setup.refresh()
+            async with self._reload_lock:
+                await self._stop_engine()
+                if await self._ready():
+                    self.engine = await self._build_engine()
+            self._bus.changed()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("准备工作仓库或启动引擎失败")
+            self._bus.changed()
 
     # ------------------------------------------------------------ 装配引擎
 
@@ -183,12 +246,11 @@ class Runtime:
     ) -> tuple[GraphRunner, GraphAccepter, FakeFeishu | NotConnectedFeishu]:
         """装配真正的 AI 引擎:修复(git 工作区 + 改代码 + LangGraph 检查点)和接受(git + Jenkins + 飞书)。"""
         saver = await stack.enter_async_context(open_checkpointer(self._startup.data_dir / "checkpoints.db"))
-        repo_dir = self.setup.effective_repo_dir()
-        if repo_dir is None:
-            raise RuntimeError("没有可用的工作仓库")
-        workspace = GitWorkspace(
-            repo_dir, self._startup.worktrees_dir, main_branch=settings.main_branch
-        )  # 修复和接受共用
+        paths = self.workspace.paths()
+        if paths is None:
+            raise RuntimeError("工作仓库还没有准备好")
+        repo_dir = paths.repo
+        workspace = GitWorkspace(repo_dir, paths.worktrees, main_branch=settings.main_branch)  # 修复和接受共用
 
         def load_defect(defect_id: str) -> Defect:
             defect = self._repo.get_defect(defect_id)
@@ -248,19 +310,22 @@ class Runtime:
         self, new: AppSettings, *, jenkins_token: str | None = None, clear_jenkins_token: bool = False
     ) -> SetupState:
         old = self.setup.settings()
-        self._guard_repository_change(old, new)
+        project_changed = (old.project_dir, old.main_branch) != (new.project_dir.strip(), new.main_branch.strip())
+        if project_changed:
+            self._guard_repository_change()
         saved = await self.setup.save(new, jenkins_token=jenkins_token, clear_jenkins_token=clear_jenkins_token)
         changed = {k for k, v in saved.model_dump().items() if v != old.model_dump()[k]}
-        if self.engine is None or changed - _NO_RELOAD_FIELDS:
-            await self.reload()
-        return await self.setup.state()
-
-    async def clone_repository(self, remote: str, branch: str) -> SetupState:
-        """克隆专用仓库,并以它作为工作仓库重新装配引擎。"""
-        old = self.setup.settings()
-        self._guard_repository_change(old, old.model_copy(update={"repo_dir": str(self._startup.data_dir / "repo")}))
-        await self.setup.clone(remote, branch)
-        await self.reload()
+        if project_changed:
+            await self._cancel_preparing()
+            async with self._reload_lock:
+                await self._stop_engine()  # 旧项目的引擎先停掉,新项目准备好后再启动
+            self._start_preparing()
+        else:
+            needs_reload = (self.engine is None and self.workspace.state().status == "ready") or (
+                self.engine is not None and bool(changed - _NO_RELOAD_FIELDS)
+            )
+            if needs_reload:
+                await self.reload()
         return await self.setup.state()
 
     async def sync_now(self) -> int:
@@ -268,13 +333,16 @@ class Runtime:
             raise DomainError("飞书还没有接入,没有可同步的内容。")
         return await self.engine.poller.sync_now()
 
-    def _guard_repository_change(self, old: AppSettings, new: AppSettings) -> None:
-        """换仓库时,旧仓库里进行中的缺陷(分支、临时提交)会失联,所以有进行中的工作就不允许换。"""
-        if self.engine is None or (old.repo_dir, old.main_branch) == (new.repo_dir, new.main_branch):
-            return  # 引擎没有在旧仓库上运行过(比如首次设置),没有什么会失联
+    def _guard_repository_change(self) -> None:
+        """换项目时,旧工作仓库里进行中的缺陷(分支、临时提交)会失联,所以有进行中的工作就不允许换。"""
+        self._guard_in_flight("更换项目")
+
+    def _guard_in_flight(self, action: str) -> None:
+        if self.engine is None:
+            return  # 引擎没有在运行过(比如首次设置),没有什么会失联
         busy = [d for d in self._repo.all_defects() if d.state in _IN_FLIGHT_STATES]
         if busy:
             raise DomainError(
                 f"还有 {len(busy)} 个缺陷在处理中、已暂停或待审核。"
-                "请先处理完它们再更换仓库,否则它们在旧仓库里的修改会找不到。"
+                f"请先处理完它们再{action},否则它们在工作仓库里的修改会找不到。"
             )

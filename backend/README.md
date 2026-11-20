@@ -13,9 +13,11 @@ uv run pytest                # 测试(不调用 AI,不花钱)
 uv run ruff check .          # 代码检查
 ```
 
-**第一次打开**:后端启动后,浏览器里会出现首次启动页,逐项检查 Git 身份、Claude Code 是否已登录、专用仓库是否合格。
-仓库一栏填项目的远端地址,点「克隆专用仓库」,FixMate 会用你自己的 Git 凭据把它克隆到 `~/.fixmate/repo`(也可以直接指定一个已经准备好的专用克隆目录)。
-都通过之后点「开始使用」。以后可以在设置页改这些(仓库、Claude 参数、Jenkins、通知),保存后立即生效,不需要重启。
+**第一次打开**:后端启动后,浏览器里会出现首次启动页,逐项检查 Git 身份、Claude Code 是否已登录。
+「项目」一栏只需要填两项:**项目根目录**(你日常开发的那份,FixMate 只读取它)和**主分支**,点「保存并准备」。
+FixMate 会在 `~/.fixmate/projects/<项目名>-<哈希>/` 下自己准备一份专属工作仓库(`repo/` 和 `worktrees/`,位置界面里只读显示):
+不存在就从你的项目 `git clone` 一份并把 origin 改回真实远端,已存在就 fetch 并整理成「在主分支、最新、干净」。准备在后台进行,状态是未初始化 / 准备中 / 已就绪 / 失败(可重新准备)。
+都通过之后点「开始使用」。以后可以在设置页改这些(项目、Claude 参数、Jenkins、通知),保存后立即生效,不需要重启。
 Jenkins 的 Token 保存在系统钥匙串里,不进业务库,也不会出现在任何接口返回里。
 
 **开发模式**(假的飞书和 Jenkins,AI 改代码默认也是假的;自动创建一个沙盒 git 仓库,不碰任何真实项目,所以不需要首次设置):
@@ -34,7 +36,7 @@ cd ../web && VITE_USE_MOCK=false npm run dev
 uv run fix-mate
 ```
 
-> 专用克隆**不是**你日常开发的目录。接受方案时会在里面切 main、cherry-pick 并 **push 到它的 origin**。
+> 专属工作仓库**不是**你日常开发的目录,你的项目目录不会被改动。接受方案时会在专属仓库里切 main、cherry-pick 并 **push 到真实的 origin**。
 > 但飞书和 Jenkins 还没有真实实现:非开发模式下点「接受」会在做任何事之前被拦下,不会 push。
 > 所以现在可以安全地让 AI 修复真实项目的缺陷、看 diff、审核,只是还不能接受。
 
@@ -46,7 +48,7 @@ uv run fix-mate
 | `FIXMATE_DATA_DIR` | `~/.fixmate` | 数据目录:业务库 `fixmate.db`、检查点库 `checkpoints.db`、工作目录 `worktrees/` |
 | `FIXMATE_ENGINE` | `graph` | `graph` 是真正的引擎;`stub` 是定时器模拟(只用于早期演示和测试) |
 | `FIXMATE_FIXER` | dev 下 `fake`,否则 `claude` | `fake` 假的改代码(不花钱);`claude` 真正的 Claude Code |
-| `FIXMATE_REPO` | 无 | 专用仓库克隆。dev 模式不设置就用自动创建的沙盒仓库 |
+| `FIXMATE_PROJECT` | 无 | 项目根目录的初始默认值。dev 模式不设置就用自动创建的沙盒项目(`sandbox/project`,带一个裸 origin) |
 | `FIXMATE_SANDBOX` | `1` | 设为 `0` 时开发模式也不用沙盒,可以体验首次设置的流程 |
 | `FIXMATE_POLL_SECONDS` | dev 下 3,否则 60 | 从飞书拉取新缺陷的间隔(秒) |
 | `FIXMATE_SEED` | dev 下为 1 | 数据库为空时是否灌入演示数据 |
@@ -69,7 +71,7 @@ src/fix_mate/
   engine/     ★ AI 引擎(LangGraph)。逐行 review 建议按下面的顺序读
   adapters/   外部系统的具体实现:git、Claude Code、假的飞书/Jenkins、开发用沙盒仓库
   runtime.py  装配引擎,并能在设置改变后重新装配;首次设置没完成时没有引擎
-  services/   调度器和用户操作的入口(锁、消息队列在这里);setup.py 是环境检查、克隆、设置的保存;poller.py 是飞书轮询
+  services/   调度器和用户操作的入口(锁、消息队列在这里);setup.py 是环境检查和设置的保存;workspace.py 准备专属工作仓库;poller.py 是飞书轮询
   store/      SQLite 仓储,所有 SQL 都在这里
   api/        FastAPI 路由、事件流、本地访问保护
 ```
@@ -88,7 +90,7 @@ src/fix_mate/
 
 ## 测试
 
-- `uv run pytest`:约 200 条,不调用真实 AI。包含用**真实 git 仓库**的测试(临时目录里建 origin、专用克隆和同事的克隆)。
+- `uv run pytest`:约 200 条,不调用真实 AI。包含用**真实 git 仓库**的测试(临时目录里建 origin、项目克隆和同事的克隆)。
 - `tests/test_contract.py`:自动比对 Python 模型和前端 TypeScript 类型,任何一边改了字段就会失败。
 - 真实的 Claude Code 集成测试默认跳过:
   `FIXMATE_RUN_CLAUDE_TESTS=1 FIXMATE_CLAUDE_MODEL=haiku uv run pytest tests/test_claude_integration.py -s`

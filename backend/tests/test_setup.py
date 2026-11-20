@@ -1,4 +1,4 @@
-"""首次设置:环境检查、设置校验、保存、克隆专用仓库。"""
+"""首次设置:环境检查、设置校验、保存、就绪规则。"""
 
 import json
 
@@ -7,20 +7,19 @@ import pytest
 from fix_mate.adapters.secrets import JENKINS_TOKEN, MemorySecrets
 from fix_mate.adapters.shell import CommandResult
 from fix_mate.config import Settings
-from fix_mate.domain.settings import AppSettings, SyncStatus
+from fix_mate.domain.settings import AppSettings, SyncStatus, WorkspaceState
 from fix_mate.services import setup as setup_py
 from fix_mate.services.errors import DomainError
 from fix_mate.services.setup import (
     SetupService,
     check_claude,
     check_git,
-    check_repo,
-    validate_remote,
     validate_settings,
 )
+from fix_mate.services.workspace import WorkspaceManager
 from fix_mate.store.db import open_database
 from fix_mate.store.repository import Repository
-from tests.git_helpers import Repos, run
+from tests.git_helpers import Repos
 
 
 @pytest.fixture
@@ -32,8 +31,9 @@ def repos(tmp_path):
 def make_service(tmp_path, *, dev=False, sandbox=True, **kw):
     repo = Repository(open_database(tmp_path / "app.db"))
     secrets = MemorySecrets()
+    startup = Settings(data_dir=tmp_path / "data", dev=dev, sandbox=sandbox, **kw)
     service = SetupService(
-        repo, secrets, Settings(data_dir=tmp_path / "data", dev=dev, sandbox=sandbox, **kw),
+        repo, secrets, startup, WorkspaceManager(startup.data_dir),
         sync_status=lambda: SyncStatus(connected=False), engine_running=lambda: False,
     )  # fmt: skip
     return service, repo, secrets
@@ -80,73 +80,7 @@ class TestClaudeCheck:
         assert result.ok is ok and text in result.detail
 
 
-class TestRepoCheck:
-    async def test_not_configured(self):
-        assert "还没有设置工作仓库" in (await check_repo(None, "main")).detail
-
-    async def test_directory_does_not_exist(self, tmp_path):
-        assert "不存在" in (await check_repo(tmp_path / "nope", "main")).detail
-
-    async def test_not_a_git_repository(self, tmp_path):
-        assert "不是 git 仓库" in (await check_repo(tmp_path, "main")).detail
-
-    async def test_no_origin(self, tmp_path):
-        run(tmp_path, "init", "-b", "main")
-        assert "origin" in (await check_repo(tmp_path, "main")).detail
-
-    async def test_wrong_branch(self, repos):
-        run(repos.clone, "checkout", "-b", "feature")
-        result = await check_repo(repos.clone, "main")
-        assert not result.ok and "feature" in result.detail and "git checkout main" in result.detail
-
-    async def test_dirty_working_tree(self, repos):
-        (repos.clone / "a.txt").write_text("改了\n")
-        assert "未提交的修改" in (await check_repo(repos.clone, "main")).detail
-
-    async def test_remote_unreachable(self, repos):
-        run(repos.clone, "remote", "set-url", "origin", str(repos.clone.parent / "不存在的远端"))
-        result = await check_repo(repos.clone, "main")
-        assert not result.ok and "无法从远端获取" in result.detail
-
-    async def test_remote_branch_missing(self, repos):
-        run(repos.clone, "checkout", "-b", "develop")
-        assert "远端没有分支" in (await check_repo(repos.clone, "develop")).detail
-
-    async def test_a_good_clone(self, repos):
-        result = await check_repo(repos.clone, "main")
-        assert result.ok and "main" in result.detail and "干净" in result.detail
-
-
 class TestValidation:
-    @pytest.mark.parametrize(
-        "remote",
-        [
-            "https://github.com/team/app.git",
-            "ssh://git@host/team/app.git",
-            "git@github.com:team/app.git",
-            "/Users/me/origin.git",
-        ],
-    )
-    def test_accepted_remotes(self, remote):
-        validate_remote(remote)
-
-    @pytest.mark.parametrize(
-        "remote",
-        [
-            "--upload-pack=evil",
-            "-oProxyCommand=curl x",
-            "https://a.com/x; rm -rf /",
-            "ftp://host/x",
-            "relative/path",
-            "",
-            "git@host:a b",
-            "http://insecure.com/x",
-        ],
-    )
-    def test_rejected_remotes(self, remote):
-        with pytest.raises(DomainError):
-            validate_remote(remote)
-
     @pytest.mark.parametrize(
         "change",
         [
@@ -167,14 +101,13 @@ class TestValidation:
 
 
 class TestSaving:
-    async def test_settings_are_saved_trimmed_and_checks_rerun(self, tmp_path, repos):
+    async def test_settings_are_saved_trimmed(self, tmp_path, repos):
         service, repo, _ = make_service(tmp_path)
         saved = await service.save(
-            AppSettings(repo_dir=f"  {repos.clone}  ", main_branch=" main ", jenkins_job="android-ota ")
+            AppSettings(project_dir=f"  {repos.clone}  ", main_branch=" main ", jenkins_job="android-ota ")
         )
-        assert saved.repo_dir == str(repos.clone) and saved.jenkins_job == "android-ota"
+        assert saved.project_dir == str(repos.clone) and saved.jenkins_job == "android-ota"
         assert repo.get_app_settings() == saved
-        assert (await service.checks()).repo.ok  # 保存后重新检查了
 
     async def test_the_jenkins_token_goes_to_the_keychain_not_the_database(self, tmp_path):
         service, repo, secrets = make_service(tmp_path)
@@ -205,41 +138,32 @@ class TestSaving:
 
 
 class TestState:
-    async def test_not_ready_without_a_repository(self, tmp_path):
+    async def test_not_ready_without_a_project(self, tmp_path):
         service, _, _ = make_service(tmp_path)
         state = await service.state()
-        assert not state.ready and state.mode == "prod" and not state.checks.repo.ok
+        assert not state.ready and state.mode == "prod" and state.workspace.status == "uninitialized"
         assert state.checks.feishu.status == "not_connected" and state.checks.jenkins.status == "not_connected"
+        assert state.repo_name == ""
 
-    async def test_ready_when_git_repo_and_claude_pass(self, tmp_path, repos, monkeypatch):
-        monkeypatch.setattr(setup_py.shutil, "which", lambda _: "/usr/bin/claude")
-
-        async def fake_run(args, **kw):
-            if args[0] == "claude":
-                return CommandResult(0, json.dumps({"loggedIn": True}), "")
-            return await real_run(args, **kw)
-
-        real_run = setup_py.run
-        monkeypatch.setattr(setup_py, "run", fake_run)
+    async def test_the_workspace_state_and_project_name_are_reported(self, tmp_path, repos):
         service, _, _ = make_service(tmp_path)
-        await service.save(AppSettings(repo_dir=str(repos.clone)))
+        await service.save(AppSettings(project_dir=str(repos.clone)))
         state = await service.state()
-        assert state.checks.repo.ok and state.checks.claude.ok
-        assert state.ready is (state.checks.git.ok)  # git 身份取决于本机,其余都通过
+        assert state.repo_name == repos.clone.name and not state.ready  # 工作仓库还没准备
 
     def test_ready_rules(self):
         from fix_mate.domain.settings import CheckResult, Checks
 
         ok, bad = CheckResult(status="ok", detail=""), CheckResult(status="failed", detail="x")
         nc = CheckResult(status="not_connected", detail="")
-        base = {"git": ok, "claude": ok, "repo": ok, "feishu": nc, "jenkins": nc}
-        assert SetupService.is_ready(Checks(**base), AppSettings())  # 飞书和 Jenkins 未接入不影响
-        assert not SetupService.is_ready(Checks(**{**base, "repo": bad}), AppSettings())
-        assert not SetupService.is_ready(Checks(**{**base, "git": bad}), AppSettings())
-        assert not SetupService.is_ready(Checks(**{**base, "claude": bad}), AppSettings(fixer="claude"))
-        assert SetupService.is_ready(
-            Checks(**{**base, "claude": bad}), AppSettings(fixer="fake")
-        )  # 用假的就不需要 Claude
+        base = {"git": ok, "claude": ok, "feishu": nc, "jenkins": nc}
+        ready = WorkspaceState(status="ready", detail="")
+        initializing = WorkspaceState(status="initializing", detail="")
+        assert SetupService.is_ready(Checks(**base), AppSettings(), ready)  # 飞书和 Jenkins 未接入不影响
+        assert not SetupService.is_ready(Checks(**base), AppSettings(), initializing)
+        assert not SetupService.is_ready(Checks(**{**base, "git": bad}), AppSettings(), ready)
+        assert not SetupService.is_ready(Checks(**{**base, "claude": bad}), AppSettings(fixer="claude"), ready)
+        assert SetupService.is_ready(Checks(**{**base, "claude": bad}), AppSettings(fixer="fake"), ready)
 
     async def test_checks_are_cached_until_refreshed(self, tmp_path):
         service, _, _ = make_service(tmp_path)
@@ -264,73 +188,34 @@ class TestState:
     async def test_checking_one_item_updates_only_that_item(self, tmp_path):
         service, _, _ = make_service(tmp_path)
         before = await service.checks()
-        result = await service.check("repo")
-        assert (await service.checks()).git == before.git and (await service.checks()).repo == result
-        with pytest.raises(DomainError):
-            await service.check("feishu")
+        result = await service.check("git")
+        assert (await service.checks()).claude == before.claude and (await service.checks()).git == result
+        for unsupported in ("feishu", "repo"):
+            with pytest.raises(DomainError):
+                await service.check(unsupported)
 
 
-class TestEffectiveRepository:
-    def test_production_without_a_configured_repository_has_none(self, tmp_path):
-        assert make_service(tmp_path)[0].effective_repo_dir() is None
+class TestProjectDirectory:
+    def test_production_without_a_project_has_none(self, tmp_path):
+        assert make_service(tmp_path)[0].project_dir() is None
 
-    def test_development_falls_back_to_the_sandbox(self, tmp_path):
-        path = make_service(tmp_path, dev=True)[0].effective_repo_dir()
-        assert path == tmp_path / "data" / "sandbox" / "repo" and (path / ".git").exists()
+    def test_development_falls_back_to_the_sandbox_project(self, tmp_path):
+        service = make_service(tmp_path, dev=True)[0]
+        path = service.project_dir()
+        assert path == tmp_path / "data" / "sandbox" / "project" and (path / ".git").exists()
+        assert service.uses_sandbox()
 
     def test_the_sandbox_can_be_turned_off(self, tmp_path):
-        assert make_service(tmp_path, dev=True, sandbox=False)[0].effective_repo_dir() is None
+        service = make_service(tmp_path, dev=True, sandbox=False)[0]
+        assert service.project_dir() is None and not service.uses_sandbox()
 
     async def test_a_configured_directory_wins(self, tmp_path, repos):
         service, _, _ = make_service(tmp_path, dev=True)
-        await service.save(AppSettings(repo_dir=str(repos.clone)))
-        assert service.effective_repo_dir() == repos.clone
+        await service.save(AppSettings(project_dir=str(repos.clone)))
+        assert service.project_dir() == repos.clone and not service.uses_sandbox()
 
-
-class TestClone:
-    async def test_clones_the_project_and_records_it_as_the_working_repository(self, tmp_path, repos):
-        service, repo, _ = make_service(tmp_path)
-        result = await service.clone(str(repos.origin), "main")
-        target = tmp_path / "data" / "repo"
-        assert result.ok and (target / "a.txt").exists()
-        saved = repo.get_app_settings()
-        assert (saved.repo_remote, saved.repo_dir, saved.main_branch) == (str(repos.origin), str(target), "main")
-        assert (await service.state()).repo_name == "repo"
-
-    async def test_refuses_to_overwrite_an_existing_directory(self, tmp_path, repos):
-        service, _, _ = make_service(tmp_path)
-        (tmp_path / "data" / "repo").mkdir(parents=True)
-        (tmp_path / "data" / "repo" / "我的文件").write_text("重要")
-        with pytest.raises(DomainError, match="已经有内容"):
-            await service.clone(str(repos.origin), "main")
-        assert (tmp_path / "data" / "repo" / "我的文件").exists()  # 没有动它
-
-    async def test_an_empty_existing_directory_is_fine(self, tmp_path, repos):
-        service, _, _ = make_service(tmp_path)
-        (tmp_path / "data" / "repo").mkdir(parents=True)
-        assert (await service.clone(str(repos.origin), "main")).ok
-
-    async def test_a_failed_clone_leaves_nothing_behind(self, tmp_path):
-        service, repo, _ = make_service(tmp_path)
-        with pytest.raises(DomainError, match="克隆失败"):
-            await service.clone(str(tmp_path / "不存在的仓库"), "main")
-        assert not (tmp_path / "data" / "repo").exists() and repo.get_app_settings() is None
-
-    async def test_a_missing_branch_fails_cleanly(self, tmp_path, repos):
-        service, _, _ = make_service(tmp_path)
-        with pytest.raises(DomainError, match="克隆失败"):
-            await service.clone(str(repos.origin), "no-such-branch")
-        assert not (tmp_path / "data" / "repo").exists()
-
-    @pytest.mark.parametrize(
-        "remote", ["--upload-pack=touch /tmp/pwned", "-c core.sshCommand=evil", "https://x.com/a b"]
-    )
-    async def test_dangerous_remotes_are_refused_before_running_git(self, tmp_path, remote):
-        service, _, _ = make_service(tmp_path)
-        with pytest.raises(DomainError, match="不合法"):
-            await service.clone(remote, "main")
-
-    async def test_dangerous_branch_names_are_refused(self, tmp_path, repos):
-        service, _, _ = make_service(tmp_path)
-        with pytest.raises(DomainError, match="主分支名"):
-            await service.clone(str(repos.origin), "--upload-pack=evil")
+    async def test_the_git_check_does_not_need_an_identity_in_the_sandbox(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "empty"))
+        monkeypatch.setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+        service = make_service(tmp_path, dev=True)[0]
+        assert (await service.checks()).git.ok

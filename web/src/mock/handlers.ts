@@ -32,13 +32,10 @@ export const handlers = [
     return run(() => setup.saveSettings(body.settings, body))
   }),
   http.post('*/api/setup/check', async ({ request }) => {
-    const { name } = (await request.json()) as { name: 'git' | 'claude' | 'repo' }
+    const { name } = (await request.json()) as { name: 'git' | 'claude' }
     return run(() => setup.setupState().checks[name])
   }),
-  http.post('*/api/setup/clone', async ({ request }) => {
-    const body = (await request.json()) as { remote: string; branch: string }
-    return run(() => setup.cloneRepo(body.remote, body.branch))
-  }),
+  http.post('*/api/setup/workspace/prepare', () => run(() => setup.setupState())),
   http.post('*/api/sync', () => run(() => ({ added: 0 }))),
 
   /* 查询 */

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from fix_mate.domain import models as m
-from fix_mate.domain.settings import AppSettings
+from fix_mate.domain.settings import AppSettings, Checks, SetupState, WorkspaceState
 
 TYPES_DIR = Path(__file__).parents[2] / "web" / "src" / "types"
 
@@ -56,6 +56,9 @@ INTERFACES = [
     ("list.ts", "DefectList", m.DefectList),
     ("events.ts", "AppNotification", m.AppNotification),
     ("settings.ts", "AppSettings", AppSettings),
+    ("settings.ts", "WorkspaceState", WorkspaceState),
+    ("settings.ts", "Checks", Checks),
+    ("settings.ts", "SetupState", SetupState),
 ]
 
 

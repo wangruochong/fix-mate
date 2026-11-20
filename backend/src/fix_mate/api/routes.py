@@ -76,11 +76,6 @@ class CheckInput(BaseModel):
     name: str
 
 
-class CloneInput(ApiModel):
-    remote: str
-    branch: str = "main"
-
-
 class BulkInput(BaseModel):
     count: int = Field(ge=1, le=1000)
 
@@ -266,9 +261,9 @@ async def check_setup(body: CheckInput, runtime: RuntimeDep):
     return result.to_json()
 
 
-@setup_router.post("/setup/clone")
-async def clone_repository(body: CloneInput, runtime: RuntimeDep):
-    state: SetupState = await runtime.clone_repository(body.remote, body.branch)
+@setup_router.post("/setup/workspace/prepare")
+async def prepare_workspace(runtime: RuntimeDep):
+    state: SetupState = await runtime.reprepare_workspace()
     return state.to_json()
 
 

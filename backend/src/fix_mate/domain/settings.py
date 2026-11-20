@@ -14,10 +14,10 @@ from fix_mate.domain.models import ApiModel
 
 
 class AppSettings(ApiModel):
-    #: 项目的远端地址,用来克隆 FixMate 专用的仓库
-    repo_remote: str = ""
-    #: FixMate 专用的仓库克隆所在目录。所有分支、工作目录、接受操作都只发生在这里
-    repo_dir: str = ""
+    #: 用户的项目根目录(里面有 .git 的那一层)。FixMate 只在准备时读取它,
+    #: 之后所有工作都在系统自己准备的专属仓库里进行,见 services/workspace.py
+    project_dir: str = ""
+    #: 主分支名:AI 的修复基于它的最新代码,接受时放回它
     main_branch: str = "main"
 
     #: 改代码用谁:claude 是真正的 Claude Code(会花钱);fake 是假的,只用于开发
@@ -62,7 +62,6 @@ class CheckResult(ApiModel):
 class Checks(ApiModel):
     git: CheckResult
     claude: CheckResult
-    repo: CheckResult
     feishu: CheckResult
     jenkins: CheckResult
 
@@ -76,11 +75,35 @@ class SyncStatus(ApiModel):
     last_error: str | None = None
 
 
+# ---------------------------------------------------------------- 工作仓库
+
+WorkspaceStatus = Literal[
+    "uninitialized",  # 还没有设置项目根目录
+    "initializing",  # 正在准备(复制、取最新、整理),可能要几分钟
+    "ready",  # 专属仓库已就绪:在主分支、最新、干净
+    "failed",  # 准备失败,detail 里有原因,可以重新准备
+]
+
+
+class WorkspaceState(ApiModel):
+    """FixMate 专用的工作仓库的状态。引擎要等它「已就绪」才能启动。"""
+
+    status: WorkspaceStatus
+    #: 一句话说明。失败时说清楚原因和怎么处理
+    detail: str
+    #: 专属仓库所在目录(系统决定,只读显示)。还没有确定时为空
+    repo_path: str = ""
+    #: 每个缺陷的临时工作目录存放在哪里(系统决定,只读显示)
+    worktrees_path: str = ""
+
+
 class SetupState(ApiModel):
     #: 必要的检查都通过了,可以开始使用
     ready: bool
     mode: Literal["dev", "prod"]
     checks: Checks
+    #: 专属工作仓库的状态,以及它们的位置(系统决定,只读)
+    workspace: WorkspaceState
     settings: AppSettings
     #: Jenkins 的 Token 是否已保存到钥匙串。Token 本身永远不会返回
     has_jenkins_token: bool

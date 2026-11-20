@@ -18,14 +18,10 @@ class TestAppSettingsStorage:
     def test_saved_settings_round_trip_and_survive_reopening(self, tmp_path):
         path = tmp_path / "x.db"
         Repository(open_database(path)).save_app_settings(
-            AppSettings(
-                repo_remote="git@host:team/app.git", repo_dir="/data/repo", main_branch="develop", poll_seconds=30
-            )
+            AppSettings(project_dir="/work/app", main_branch="develop", poll_seconds=30)
         )
         loaded = Repository(open_database(path)).get_app_settings()
-        assert (loaded.repo_remote, loaded.repo_dir, loaded.main_branch, loaded.poll_seconds) == (
-            "git@host:team/app.git", "/data/repo", "develop", 30,
-        )  # fmt: skip
+        assert (loaded.project_dir, loaded.main_branch, loaded.poll_seconds) == ("/work/app", "develop", 30)
 
     def test_saving_again_replaces_the_previous_settings(self, tmp_path):
         repo = Repository(open_database(tmp_path / "x.db"))
@@ -36,7 +32,7 @@ class TestAppSettingsStorage:
     def test_json_uses_camel_case_and_always_includes_every_field(self):
         data = AppSettings().to_json()
         assert data["mainBranch"] == "main" and data["notifyNewDefect"] is True
-        assert data["repoRemote"] == ""  # 空字符串也会输出,前端不用处理缺字段
+        assert data["projectDir"] == ""  # 空字符串也会输出,前端不用处理缺字段
 
 
 class TestInitialDefaultsFromTheEnvironment:
@@ -50,9 +46,9 @@ class TestInitialDefaultsFromTheEnvironment:
 
     def test_explicit_environment_values_win(self, tmp_path):
         s = Settings(
-            dev=True, fixer="claude", repo_dir=tmp_path, claude_model="haiku", poll_seconds=9
+            dev=True, fixer="claude", project_dir=tmp_path, claude_model="haiku", poll_seconds=9
         ).initial_app_settings()
-        assert (s.fixer, s.repo_dir, s.claude_model, s.poll_seconds) == ("claude", str(tmp_path), "haiku", 9)
+        assert (s.fixer, s.project_dir, s.claude_model, s.poll_seconds) == ("claude", str(tmp_path), "haiku", 9)
 
     def test_an_unknown_fixer_falls_back_to_the_default(self):
         assert Settings(fixer="nonsense").initial_app_settings().fixer == "claude"

@@ -44,9 +44,9 @@ export const actions = {
   /** 保存设置。jenkinsToken 为空表示不改;它会写进系统钥匙串,不会出现在任何返回里 */
   saveSettings: (settings: AppSettings, opts: { jenkinsToken?: string; clearJenkinsToken?: boolean } = {}) =>
     call<SetupState>('/settings', 'PUT', { settings, ...opts }),
-  /** 克隆 FixMate 专用的仓库。大仓库可能要几分钟 */
-  cloneRepo: (remote: string, branch: string) => call<SetupState>('/setup/clone', 'POST', { remote, branch }),
-  runCheck: (name: 'git' | 'claude' | 'repo') => call<CheckResult>('/setup/check', 'POST', { name }),
+  /** 重新准备专属工作仓库(失败后重试,或想重新整理时)。在后台进行,进度通过状态里的 workspace 看 */
+  prepareWorkspace: () => call<SetupState>('/setup/workspace/prepare'),
+  runCheck: (name: 'git' | 'claude') => call<CheckResult>('/setup/check', 'POST', { name }),
   syncNow: () => call<{ added: number }>('/sync'),
 
   /** 开发调试,只在假接口下可用 */

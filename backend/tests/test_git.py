@@ -177,6 +177,16 @@ class TestAcceptPhase:
         assert repos.origin_file("b.txt") == "别人的新提交"  # 别人的提交没有被覆盖
         assert repos.origin_file("a.txt") == "line1\nFIXED\nline3"  # 我们的修复也在
 
+    async def test_push_puts_the_fix_back_if_main_was_reset_after_cherry_picking(self, repos):
+        """放进 main 之后、推送之前,专属仓库被整理过(重置到远端),修复丢了。push 前要再确认并补上。"""
+        done = await finished_fix(repos)
+        await repos.workspace.sync_main()
+        await repos.workspace.cherry_pick(done.commit)
+        run(repos.clone, "reset", "--hard", "origin/main")  # 模拟被整理过:本地的修复没了
+        final = await repos.workspace.push_main(done.commit)
+        assert repos.origin_main() == final
+        assert repos.origin_file("a.txt") == "line1\nFIXED\nline3"  # 修复确实到了远端
+
     async def test_push_is_never_forced(self, repos):
         done = await finished_fix(repos)
         await repos.workspace.sync_main()

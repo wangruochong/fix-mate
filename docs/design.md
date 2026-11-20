@@ -146,8 +146,12 @@ AI 视角下,前三种是未处理完,后四种是已处理。
 - AI 引擎使用 **Python 版 LangGraph**,改代码使用 **Claude Code**(通过 claude-agent-sdk)。引擎有两张图:修复图(判断、建分支、改代码、整理)和接受图(七步)。
 - 暂停恢复 = LangGraph 的检查点 + Claude Code 的会话恢复。暂停时 AI 在安全的地方停下,未提交的修改存成临时提交,工作目录删除;恢复时重建目录并同步最新 main,用保存的会话号接着对话。
 - **设置在界面里改**:仓库、主分支、改代码方式和 Claude 参数、同步间隔、Jenkins、通知偏好存在业务库里,保存后立即生效(影响引擎的设置会重新装配引擎,进行中的缺陷先安全暂停再自动恢复)。**密钥(如 Jenkins Token)存系统钥匙串**,只写不读,任何接口都不返回。环境变量只提供初始默认值。
-- **首次启动引导**:逐项检查 Git 身份、Claude Code 是否已登录(`claude auth status`,不花钱)、专用仓库是否合格(是 git 仓库、有 origin、在主分支、工作区干净、能 fetch);仓库由 FixMate 按用户填的远端地址克隆,用的是用户自己的 Git 凭据。检查结果会缓存,不会每次刷新都联网。
+- **首次启动引导**:逐项检查 Git 身份、Claude Code 是否已登录(`claude auth status`,不花钱)、并准备专属工作仓库。用户只设置两项:项目根目录(必填)和主分支;专属仓库和工作目录的位置由系统决定(`~/.fixmate/projects/<项目名>-<origin 短哈希>/{repo,worktrees}`),界面只读显示。准备在后台进行,状态为未初始化 / 准备中 / 已就绪 / 失败,引擎在就绪后才启动。检查结果会缓存,不会每次刷新都联网。
 - **工作仓库是 FixMate 专用的克隆**:所有分支、工作目录、接受操作(切 main、cherry-pick、push)都只发生在里面,不碰用户日常开发的工作区。
+  - 不存在时 `git clone --no-checkout` 用户的项目(只带已提交内容,对象文件用硬链接,很快;失败则回退到从真实远端克隆),再把 `origin` 改回真实远端地址。
+  - 已存在时:`fetch --prune`、确认 `origin/<主分支>`、`worktree prune`、撤销进行中的 merge/cherry-pick/rebase、`checkout -f -B`、`reset --hard`、`clean -ffdx`,保证在主分支、最新、干净。
+  - 安全:破坏性命令只会在数据目录内执行(路径保护,解析符号链接);有没做完的接受流程时只 fetch、不 reset;`push_main` 推送前再确认修复已在 main 里。
+  - 前提:用户项目必须有名为 `origin` 的远端;子模块和 Git LFS 暂不处理。
 - 后端使用 **Python + FastAPI**,所有业务放在一个后端服务里。数据结构用 Pydantic 模型定义,与前端 `web/src/types/` 一一对应;接口为 REST 加 SSE,见 `web/README.md`。
 - 前端使用 **React + TypeScript + Vite**,做单页应用;组件库用 **shadcn/ui + Tailwind**;数据用 TanStack Query,状态变化由后端通过 SSE 推送。
 - 前端由 AI 编写和维护,用户不审查前端代码,所以选型优先考虑生态成熟、类型约束强(缺陷和清单的状态用 TypeScript 联合类型表达)。

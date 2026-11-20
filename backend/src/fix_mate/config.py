@@ -22,8 +22,8 @@ class Settings:
     engine: str = "graph"
     #: 前端构建产物所在目录。存在时由后端直接提供页面,一个进程就能用
     web_dir: Path | None = None
-    #: graph 引擎用的仓库:FixMate 专用的克隆。dev 模式下不设置就用自动创建的沙盒仓库
-    repo_dir: Path | None = None
+    #: 用户的项目根目录(初始默认值)。dev 模式下不设置就用自动创建的沙盒项目
+    project_dir: Path | None = None
     #: 改代码用谁:fake 是假的(不花钱),claude 是真正的 Claude Code。不设置时开发模式用 fake,否则用 claude
     fixer: str | None = None
     #: 开发模式下没有配置仓库时,是否自动创建沙盒仓库。设为 0 可以体验「首次设置」的流程
@@ -41,7 +41,7 @@ class Settings:
     def initial_app_settings(self) -> AppSettings:
         """界面里还没保存过设置时的默认值:来自环境变量,没有就用内置的默认。"""
         return AppSettings(
-            repo_dir=str(self.repo_dir) if self.repo_dir else "",
+            project_dir=str(self.project_dir) if self.project_dir else "",
             fixer=self.fixer if self.fixer in ("claude", "fake") else ("fake" if self.dev else "claude"),  # type: ignore[arg-type]
             claude_model=self.claude_model or "",
             claude_assess_budget=self.claude_assess_budget,
@@ -49,10 +49,6 @@ class Settings:
             claude_timeout=int(self.claude_timeout),
             poll_seconds=self.poll_seconds or (3 if self.dev else 60),
         )
-
-    @property
-    def worktrees_dir(self) -> Path:
-        return self.data_dir / "worktrees"
 
     @property
     def web_root(self) -> Path | None:
@@ -72,7 +68,7 @@ class Settings:
             port=int(env.get("FIXMATE_PORT", cls.port)),
             engine=env.get("FIXMATE_ENGINE", cls.engine),
             web_dir=Path(env["FIXMATE_WEB_DIR"]) if "FIXMATE_WEB_DIR" in env else None,
-            repo_dir=Path(env["FIXMATE_REPO"]) if "FIXMATE_REPO" in env else None,
+            project_dir=Path(env["FIXMATE_PROJECT"]) if "FIXMATE_PROJECT" in env else None,
             fixer=env.get("FIXMATE_FIXER") or None,
             sandbox=env.get("FIXMATE_SANDBOX", "1") == "1",
             poll_seconds=int(env["FIXMATE_POLL_SECONDS"]) if "FIXMATE_POLL_SECONDS" in env else None,

@@ -12,7 +12,7 @@ import { timeAgo } from '@/lib/format'
 import { useUi } from '@/store/ui'
 import type { AppSettings, SetupState } from '@/types/settings'
 import { CheckRow, fieldClass, Section, SectionTitle, SettingRow, StatusTag } from './settings/parts'
-import { RepoSection } from './settings/repo-section'
+import { ProjectSection } from './settings/project-section'
 
 const selectClass = `${fieldClass} rounded-md border border-input`
 
@@ -74,13 +74,13 @@ function SettingsForm({ setup }: { setup: SetupState }) {
 
   return (
     <PageContainer className="max-w-[760px]">
-      <PageHeader title="设置" desc="环境检查、仓库、改代码、飞书和 Jenkins" />
+      <PageHeader title="设置" desc="环境检查、项目、改代码、飞书和 Jenkins" />
 
       <SectionTitle>环境</SectionTitle>
       <Section>
         <CheckRow icon={User} title="Git 身份" check={checks.git} onRecheck={() => actions.runCheck('git')} />
         <CheckRow icon={Bot} title="Claude Code" check={checks.claude} onRecheck={() => actions.runCheck('claude')} />
-        <RepoSection setup={setup} />
+        <ProjectSection setup={setup} />
       </Section>
 
       <SectionTitle>改代码</SectionTitle>
@@ -227,7 +227,7 @@ export function OnboardPage() {
       <Section>
         <CheckRow icon={User} title="1. Git 身份" check={checks.git} onRecheck={() => actions.runCheck('git')} />
         {needClaude && <CheckRow icon={Bot} title="2. Claude Code" check={checks.claude} onRecheck={() => actions.runCheck('claude')} />}
-        <RepoSection setup={setup} />
+        <ProjectSection setup={setup} />
         <SettingRow icon={MessageSquare} title="飞书和 Jenkins" desc="还没有接入,可以先使用。接入前能让 AI 修复并审核,暂时不能接受方案。">
           <StatusTag status="not_connected" />
         </SettingRow>

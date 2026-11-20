@@ -1,9 +1,7 @@
 /** 界面里可以修改的设置。密钥(如 Jenkins Token)不在这里,它们存在系统钥匙串里,只写不读。 */
 export interface AppSettings {
-  /** 项目的远端地址,用来克隆 FixMate 专用的仓库 */
-  repoRemote: string
-  /** FixMate 专用的仓库克隆所在目录 */
-  repoDir: string
+  /** 用户的项目根目录(日常开发用的那份,FixMate 只读取它);必填,支持 ~ */
+  projectDir: string
   mainBranch: string
   /** 改代码用谁:claude 是真正的 Claude Code(会花钱);fake 是假的,只用于开发 */
   fixer: 'claude' | 'fake'
@@ -35,9 +33,19 @@ export interface CheckResult {
 export interface Checks {
   git: CheckResult
   claude: CheckResult
-  repo: CheckResult
   feishu: CheckResult
   jenkins: CheckResult
+}
+
+/** 工作仓库的准备状态:uninitialized 还没设置项目;initializing 准备中;ready 已就绪;failed 失败(原因在 detail,可重新准备) */
+export type WorkspaceStatus = 'uninitialized' | 'initializing' | 'ready' | 'failed'
+
+/** FixMate 专属工作仓库的状态。路径由系统决定,界面只读显示 */
+export interface WorkspaceState {
+  status: WorkspaceStatus
+  detail: string
+  repoPath: string
+  worktreesPath: string
 }
 
 /** 从飞书同步缺陷的状态 */
@@ -54,11 +62,12 @@ export interface SetupState {
   ready: boolean
   mode: 'dev' | 'prod'
   checks: Checks
+  workspace: WorkspaceState
   settings: AppSettings
   /** Jenkins 的 Token 是否已保存到钥匙串。Token 本身永远不会返回 */
   hasJenkinsToken: boolean
   sync: SyncStatus
-  /** 仓库的名字,没有仓库时为空 */
+  /** 项目的名字(项目根目录的文件夹名),没有设置项目时为空 */
   repoName: string
   /** 引擎已经在运行 */
   engineRunning: boolean
