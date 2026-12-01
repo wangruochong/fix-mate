@@ -4,10 +4,11 @@ import json
 
 import pytest
 
+from fix_mate.adapters.feishu import FeishuProject
 from fix_mate.adapters.secrets import JENKINS_TOKEN, MemorySecrets
-from fix_mate.adapters.shell import CommandResult
+from fix_mate.adapters.shell import CommandNotFound, CommandResult
 from fix_mate.config import Settings
-from fix_mate.domain.settings import AppSettings, SyncStatus, WorkspaceState
+from fix_mate.domain.settings import AppSettings, JenkinsProject, SyncStatus, WorkspaceState
 from fix_mate.services import setup as setup_py
 from fix_mate.services.errors import DomainError
 from fix_mate.services.setup import (
@@ -28,15 +29,20 @@ def repos(tmp_path):
     return Repos(tmp_path / "git")
 
 
-def make_service(tmp_path, *, dev=False, sandbox=True, **kw):
+def make_service(tmp_path, *, dev=False, sandbox=True, feishu=None, **kw):
     repo = Repository(open_database(tmp_path / "app.db"))
     secrets = MemorySecrets()
     startup = Settings(data_dir=tmp_path / "data", dev=dev, sandbox=sandbox, **kw)
     service = SetupService(
         repo, secrets, startup, WorkspaceManager(startup.data_dir),
         sync_status=lambda: SyncStatus(connected=False), engine_running=lambda: False,
+        feishu=feishu or FeishuProject(space=lambda: "TP项目管理", runner=_no_meegle),  # 不依赖本机有没有装 meegle
     )  # fmt: skip
     return service, repo, secrets
+
+
+async def _no_meegle(args, timeout):
+    raise CommandNotFound("meegle")
 
 
 class TestGitCheck:
@@ -100,13 +106,31 @@ class TestValidation:
         validate_settings(AppSettings())
 
 
+class TestLegacySettings:
+    def test_a_single_jenkins_job_from_an_older_version_becomes_a_project(self):
+        """旧版本的设置里只有一个 jenkins_job:读出来不能丢了用户填过的值。"""
+        old_json = '{"project_dir": "/x", "jenkins_url": "https://ci", "jenkins_job": "android-ota"}'
+        settings = AppSettings.model_validate_json(old_json)
+        assert settings.jenkins_projects == [JenkinsProject(key="default", job="android-ota")]
+
+    def test_an_explicit_project_list_wins_over_the_old_field(self):
+        settings = AppSettings.model_validate({"jenkins_job": "old", "jenkins_projects": [{"key": "a", "job": "new"}]})
+        assert settings.jenkins_projects == [JenkinsProject(key="a", job="new")]
+
+
 class TestSaving:
     async def test_settings_are_saved_trimmed(self, tmp_path, repos):
         service, repo, _ = make_service(tmp_path)
         saved = await service.save(
-            AppSettings(project_dir=f"  {repos.clone}  ", main_branch=" main ", jenkins_job="android-ota ")
+            AppSettings(
+                project_dir=f"  {repos.clone}  ",
+                main_branch=" main ",
+                jenkins_projects=[JenkinsProject(key=" app ", job=" android-ota ")],
+            )
         )
-        assert saved.project_dir == str(repos.clone) and saved.jenkins_job == "android-ota"
+        assert saved.project_dir == str(repos.clone) and saved.jenkins_projects == [
+            JenkinsProject(key="app", job="android-ota")
+        ]
         assert repo.get_app_settings() == saved
 
     async def test_the_jenkins_token_goes_to_the_keychain_not_the_database(self, tmp_path):
@@ -142,7 +166,9 @@ class TestState:
         service, _, _ = make_service(tmp_path)
         state = await service.state()
         assert not state.ready and state.mode == "prod" and state.workspace.status == "uninitialized"
-        assert state.checks.feishu.status == "not_connected" and state.checks.jenkins.status == "not_connected"
+        assert state.checks.jenkins.status == "not_connected"  # 没有配置 Jenkins
+        assert state.checks.feishu.status == "failed"  # 这台机器上没有 meegle,说明了怎么办
+        assert "meegle" in state.checks.feishu.detail
         assert state.repo_name == ""
 
     async def test_the_workspace_state_and_project_name_are_reported(self, tmp_path, repos):
@@ -190,9 +216,8 @@ class TestState:
         before = await service.checks()
         result = await service.check("git")
         assert (await service.checks()).claude == before.claude and (await service.checks()).git == result
-        for unsupported in ("feishu", "repo"):
-            with pytest.raises(DomainError):
-                await service.check(unsupported)
+        with pytest.raises(DomainError):
+            await service.check("repo")
 
 
 class TestProjectDirectory:

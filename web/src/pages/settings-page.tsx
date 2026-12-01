@@ -1,4 +1,4 @@
-import { Bell, Bot, MessageSquare, PartyPopper, RefreshCw, Rocket, User } from 'lucide-react'
+import { Bell, Bot, MessageSquare, PartyPopper, Plus, RefreshCw, Rocket, Trash2, User } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { actions } from '@/api/actions'
@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { timeAgo } from '@/lib/format'
 import { useUi } from '@/store/ui'
-import type { AppSettings, SetupState } from '@/types/settings'
+import type { AppSettings, JenkinsProject, SetupState } from '@/types/settings'
 import { CheckRow, fieldClass, Section, SectionTitle, SettingRow, StatusTag } from './settings/parts'
 import { ProjectSection } from './settings/project-section'
 
@@ -41,6 +41,11 @@ function SettingsForm({ setup }: { setup: SetupState }) {
   const draft: AppSettings = { ...setup.settings, ...edits }
   const set = (patch: Partial<AppSettings>) => setEdits((e) => ({ ...e, ...patch }))
   const dirty = Object.keys(edits).length > 0 || token !== ''
+  const setProject = (index: number, patch: Partial<JenkinsProject>) =>
+    set({ jenkinsProjects: draft.jenkinsProjects.map((p, i) => (i === index ? { ...p, ...patch } : p)) })
+  const addProject = () =>
+    set({ jenkinsProjects: [...draft.jenkinsProjects, { key: '', job: '', commitParam: 'COMMIT' }] })
+  const removeProject = (index: number) => set({ jenkinsProjects: draft.jenkinsProjects.filter((_, i) => i !== index) })
   const num = (value: string) => (value === '' || Number.isNaN(Number(value)) ? 0 : Number(value))
 
   const save = async () => {
@@ -128,13 +133,20 @@ function SettingsForm({ setup }: { setup: SetupState }) {
                 : syncStatus.lastSyncAt
                   ? `上次同步:${timeAgo(syncStatus.lastSyncAt)}`
                   : '还没有同步过'
-              : '拉取分配给你的缺陷、回写状态与评论。目前还没有接入,新缺陷暂时进不来。'
+              : checks.feishu.status === 'failed'
+                ? checks.feishu.detail
+                : '拉取分配给你的缺陷、回写状态与评论。通过飞书项目的官方命令行 meegle 登录,FixMate 不保存你的令牌。'
           }
-          tone={syncStatus.lastError ? 'bad' : undefined}
+          tone={syncStatus.lastError || checks.feishu.status === 'failed' ? 'bad' : undefined}
           below={
-            <LabeledField label="同步间隔(秒)">
-              <Input className={`${fieldClass} w-40`} type="number" min="1" value={draft.pollSeconds} onChange={(e) => set({ pollSeconds: num(e.target.value) })} />
-            </LabeledField>
+            <div className="flex flex-wrap gap-3">
+              <LabeledField label="飞书空间(名称或 key)">
+                <Input className={`${fieldClass} w-56`} value={draft.feishuSpace} onChange={(e) => set({ feishuSpace: e.target.value })} placeholder="TP项目管理" />
+              </LabeledField>
+              <LabeledField label="同步间隔(秒)">
+                <Input className={`${fieldClass} w-40`} type="number" min="1" value={draft.pollSeconds} onChange={(e) => set({ pollSeconds: num(e.target.value) })} />
+              </LabeledField>
+            </div>
           }
         >
           <StatusTag status={checks.feishu.status} />
@@ -146,14 +158,16 @@ function SettingsForm({ setup }: { setup: SetupState }) {
         <SettingRow
           icon={Rocket}
           title="Jenkins 打包"
-          desc="接受方案并 push 后,通过 REST API 触发 OTA 并记录版本号。目前还没有接入,所以暂时不能接受方案。"
+          desc={
+            checks.jenkins.status === 'ok' || checks.jenkins.status === 'failed'
+              ? checks.jenkins.detail
+              : '接受方案并 push 后,触发对应项目的 job 打 OTA,用构建的显示名作为版本号。不同项目可以用不同的 job。'
+          }
+          tone={checks.jenkins.status === 'failed' ? 'bad' : undefined}
           below={
             <div className="grid grid-cols-2 gap-3">
               <LabeledField label="Jenkins 地址">
                 <Input className={fieldClass} value={draft.jenkinsUrl} onChange={(e) => set({ jenkinsUrl: e.target.value })} placeholder="https://jenkins.example.com" />
-              </LabeledField>
-              <LabeledField label="Job 名称">
-                <Input className={fieldClass} value={draft.jenkinsJob} onChange={(e) => set({ jenkinsJob: e.target.value })} />
               </LabeledField>
               <LabeledField label="用户名">
                 <Input className={fieldClass} value={draft.jenkinsUser} onChange={(e) => set({ jenkinsUser: e.target.value })} />
@@ -168,6 +182,25 @@ function SettingsForm({ setup }: { setup: SetupState }) {
                   </Button>
                 </div>
               )}
+              <div className="col-span-2 flex flex-col gap-2">
+                <span className="text-xs text-muted-foreground">项目与 job(缺陷的项目标识要和这里一致;只配置一个项目时,没有标明项目的缺陷用它)</span>
+                {draft.jenkinsProjects.map((p, i) => (
+                  <div key={i} className="grid grid-cols-[1fr_1.4fr_1fr_auto] items-center gap-2">
+                    <Input className={fieldClass} value={p.key} onChange={(e) => setProject(i, { key: e.target.value })} placeholder="项目标识" aria-label="项目标识" />
+                    <Input className={fieldClass} value={p.job} onChange={(e) => setProject(i, { job: e.target.value })} placeholder="Job 名称,如 android-ota" aria-label="Job 名称" />
+                    <Input className={fieldClass} value={p.commitParam} onChange={(e) => setProject(i, { commitParam: e.target.value })} placeholder="提交号参数" aria-label="提交号参数" />
+                    <Button size="icon" variant="ghost" aria-label="删除这个项目" onClick={() => removeProject(i)}>
+                      <Trash2 />
+                    </Button>
+                  </div>
+                ))}
+                <div>
+                  <Button size="sm" variant="outline" onClick={addProject}>
+                    <Plus />
+                    添加项目
+                  </Button>
+                </div>
+              </div>
             </div>
           }
         >

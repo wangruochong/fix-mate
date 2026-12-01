@@ -153,6 +153,8 @@ class Defect(ApiModel):
     created_at: datetime
     description: str
     state: DefectState
+    #: 缺陷属于哪个项目,决定接受后用 Jenkins 上的哪个 job 打包。没有时,只配置了一个项目就用那一个
+    project: str | None = None
     #: analyzing / paused 时所处的步骤,从 0 开始
     step: int | None = None
     pause: PauseInfo | None = None

@@ -76,6 +76,9 @@ class FakeFeishu:
         if method in self.failures:
             raise self.failures[method]
 
+    async def check_writable(self, defect_id: str) -> None:
+        self._maybe_fail("check_writable")
+
     async def fetch_assigned(self) -> list[Defect]:
         self._maybe_fail("fetch_assigned")
         return [d.model_copy(deep=True) for d in self.inbox]
@@ -93,13 +96,19 @@ class FakeJenkins:
     def __init__(self, *, delay: float = 0.0):
         self._delay = delay
         self.builds: list[str] = []
+        #: 每次打包用的项目,和 builds 一一对应
+        self.projects: list[str | None] = []
         self.failures: dict[str, Exception] = {}
 
-    async def build_ota(self, commit: str) -> str:
+    def check_project(self, project: str | None) -> None:
+        pass
+
+    async def build_ota(self, project: str | None, commit: str) -> str:
         if "build_ota" in self.failures:
             raise self.failures["build_ota"]
         await asyncio.sleep(self._delay)
         self.builds.append(commit)
+        self.projects.append(project)
         return f"3.8.0.{2400 + len(self.builds)}"
 
 

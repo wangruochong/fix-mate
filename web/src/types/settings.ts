@@ -1,3 +1,13 @@
+/** 一个项目在 Jenkins 上打 OTA 的方式。不同项目的 job 不同,共用同一台 Jenkins 和账号。 */
+export interface JenkinsProject {
+  /** 项目标识:缺陷的 project 取这个值 */
+  key: string
+  /** 打 OTA 的 job;放在文件夹里时写 folder/job */
+  job: string
+  /** 触发构建时,提交号用哪个构建参数传 */
+  commitParam: string
+}
+
 /** 界面里可以修改的设置。密钥(如 Jenkins Token)不在这里,它们存在系统钥匙串里,只写不读。 */
 export interface AppSettings {
   /** 用户的项目根目录(日常开发用的那份,FixMate 只读取它);必填,支持 ~ */
@@ -14,14 +24,16 @@ export interface AppSettings {
   claudeTimeout: number
   /** 从飞书拉取新缺陷的间隔(秒) */
   pollSeconds: number
+  /** 缺陷所在的飞书项目空间(名称或 key),只处理这一个空间 */
+  feishuSpace: string
   jenkinsUrl: string
-  jenkinsJob: string
   jenkinsUser: string
+  jenkinsProjects: JenkinsProject[]
   notifyNewDefect: boolean
   notifyListDone: boolean
 }
 
-/** 检查的结果:ok 通过;failed 没通过,需要处理;not_connected 还没有接入(飞书、Jenkins 目前都是这个) */
+/** 检查的结果:ok 通过;failed 没通过,需要处理;not_connected 还没有接入或还没有配置 */
 export type CheckStatus = 'ok' | 'failed' | 'not_connected'
 
 export interface CheckResult {

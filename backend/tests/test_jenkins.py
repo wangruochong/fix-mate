@@ -1,0 +1,236 @@
+"""真实 Jenkins 适配器的测试:用 httpx 自带的 MockTransport 假装 Jenkins,不联网。
+
+覆盖打包的三段(触发、排队、构建)和每一种失败,因为失败的提示会直接显示给用户。
+"""
+
+import httpx
+import pytest
+
+from fix_mate.adapters.jenkins import JenkinsClient, JenkinsError, check_jenkins, job_path
+from fix_mate.domain.settings import AppSettings, JenkinsProject
+
+BASE = "https://ci.example.com"
+
+
+def settings(*projects: JenkinsProject, **kw) -> AppSettings:
+    return AppSettings(jenkins_url=BASE, jenkins_user="bot", jenkins_projects=list(projects), **kw)
+
+
+ANDROID = JenkinsProject(key="android", job="android-ota")
+IOS = JenkinsProject(key="ios", job="mobile/ios ota", commit_param="GIT_COMMIT")
+
+
+class FakeJenkinsServer:
+    """记录收到的请求,按路径返回预设的响应。"""
+
+    def __init__(self, routes: dict[str, httpx.Response | list[httpx.Response]]):
+        self.routes = routes
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        key = f"{request.method} {request.url.path}"
+        response = self.routes.get(key)
+        if response is None:
+            return httpx.Response(404)
+        if isinstance(response, list):  # 每次请求依次返回下一个,最后一个重复
+            return response.pop(0) if len(response) > 1 else response[0]
+        return response
+
+    def paths(self) -> list[str]:
+        return [f"{r.method} {r.url.path}" for r in self.requests]
+
+
+def make(server, *projects, token="secret", **kw) -> JenkinsClient:
+    client = httpx.AsyncClient(transport=httpx.MockTransport(server))
+    return JenkinsClient(
+        settings=lambda: settings(*(projects or (ANDROID,))),
+        token=lambda: token,
+        client=client,
+        poll_interval=0,
+        **kw,
+    )
+
+
+def success_routes(job="android-ota", version="3.8.0.2401"):
+    base = f"/job/{job}"
+    return {
+        f"POST {base}/buildWithParameters": httpx.Response(201, headers={"Location": f"{BASE}/queue/item/7/"}),
+        "GET /queue/item/7/api/json": httpx.Response(200, json={"executable": {"number": 12}}),
+        f"GET {base}/12/api/json": httpx.Response(
+            200, json={"building": False, "result": "SUCCESS", "displayName": version}
+        ),
+    }
+
+
+class TestJobPath:
+    def test_folders_and_special_characters(self):
+        assert job_path("android-ota") == "/job/android-ota"
+        assert job_path("mobile/ios ota") == "/job/mobile/job/ios%20ota"
+
+
+class TestBuild:
+    async def test_triggers_waits_and_returns_the_build_display_name(self):
+        server = FakeJenkinsServer(success_routes())
+        version = await make(server).build_ota("android", "abc1234")
+        assert version == "3.8.0.2401"
+        trigger = server.requests[0]
+        assert trigger.content == b"COMMIT=abc1234"  # 提交号用配置的参数名传
+        assert trigger.headers["authorization"].startswith("Basic ")
+
+    async def test_each_project_uses_its_own_job_and_parameter(self):
+        server = FakeJenkinsServer(success_routes("mobile/job/ios ota", "2.0.0.9"))
+        version = await make(server, ANDROID, IOS).build_ota("ios", "def5678")
+        assert version == "2.0.0.9"
+        assert (
+            server.requests[0].url.raw_path.decode().split("?")[0] == "/job/mobile/job/ios%20ota/buildWithParameters"
+        )  # 空格被转义
+        assert server.requests[0].content == b"GIT_COMMIT=def5678"
+
+    async def test_waits_while_queued_and_while_building(self):
+        routes = success_routes()
+        routes["GET /queue/item/7/api/json"] = [
+            httpx.Response(200, json={"why": "等待执行器"}),
+            httpx.Response(200, json={"executable": {"number": 12}}),
+        ]
+        routes["GET /job/android-ota/12/api/json"] = [
+            httpx.Response(200, json={"building": True}),
+            httpx.Response(200, json={"building": False, "result": "SUCCESS", "displayName": "3.8.0.2402"}),
+        ]
+        assert await make(FakeJenkinsServer(routes)).build_ota("android", "abc") == "3.8.0.2402"
+
+    async def test_a_proxy_rewritten_queue_host_is_ignored(self):
+        routes = success_routes()
+        routes["POST /job/android-ota/buildWithParameters"] = httpx.Response(
+            201, headers={"Location": "http://internal-host:8080/queue/item/7/"}
+        )
+        assert await make(FakeJenkinsServer(routes)).build_ota("android", "abc") == "3.8.0.2401"
+
+
+class TestProjectResolution:
+    async def test_a_defect_without_a_project_uses_the_only_configured_one(self):
+        server = FakeJenkinsServer(success_routes())
+        assert await make(server).build_ota(None, "abc") == "3.8.0.2401"
+
+    async def test_a_defect_without_a_project_is_ambiguous_when_there_are_several(self):
+        with pytest.raises(JenkinsError, match="没有标明属于哪个项目"):
+            make(FakeJenkinsServer({}), ANDROID, IOS).check_project(None)
+
+    async def test_an_unknown_project_says_what_to_configure(self):
+        with pytest.raises(JenkinsError, match="项目「web」还没有配置"):
+            make(FakeJenkinsServer({})).check_project("web")
+
+    @pytest.mark.parametrize("missing", ["url", "user", "token"])
+    async def test_incomplete_configuration_is_reported_before_anything_is_sent(self, missing):
+        server = FakeJenkinsServer({})
+        s = settings(ANDROID).model_copy(update={"jenkins_url": ""} if missing == "url" else {})
+        if missing == "user":
+            s = s.model_copy(update={"jenkins_user": ""})
+        client = JenkinsClient(
+            settings=lambda: s,
+            token=lambda: None if missing == "token" else "t",
+            client=httpx.AsyncClient(transport=httpx.MockTransport(server)),
+        )
+        with pytest.raises(JenkinsError, match="还没有配置完整"):
+            await client.build_ota("android", "abc")
+        assert server.requests == []
+
+
+class TestFailures:
+    async def test_bad_credentials(self):
+        routes = success_routes()
+        routes["POST /job/android-ota/buildWithParameters"] = httpx.Response(401)
+        with pytest.raises(JenkinsError, match="认证失败"):
+            await make(FakeJenkinsServer(routes)).build_ota("android", "abc")
+
+    async def test_unknown_job(self):
+        with pytest.raises(JenkinsError, match="找不到 job「android-ota」"):
+            await make(FakeJenkinsServer({})).build_ota("android", "abc")
+
+    async def test_wrong_parameter_name(self):
+        routes = success_routes()
+        routes["POST /job/android-ota/buildWithParameters"] = httpx.Response(400)
+        with pytest.raises(JenkinsError, match="没有名为 COMMIT 的参数"):
+            await make(FakeJenkinsServer(routes)).build_ota("android", "abc")
+
+    async def test_cancelled_in_the_queue(self):
+        routes = success_routes()
+        routes["GET /queue/item/7/api/json"] = httpx.Response(200, json={"cancelled": True})
+        with pytest.raises(JenkinsError, match="队列里被取消"):
+            await make(FakeJenkinsServer(routes)).build_ota("android", "abc")
+
+    async def test_a_failed_build_points_to_the_log(self):
+        routes = success_routes()
+        routes["GET /job/android-ota/12/api/json"] = httpx.Response(200, json={"building": False, "result": "FAILURE"})
+        with pytest.raises(JenkinsError, match=r"结果:FAILURE.*/job/android-ota/12"):
+            await make(FakeJenkinsServer(routes)).build_ota("android", "abc")
+
+    async def test_a_successful_build_without_a_display_name_has_no_version(self):
+        routes = success_routes()
+        routes["GET /job/android-ota/12/api/json"] = httpx.Response(
+            200, json={"building": False, "result": "SUCCESS", "displayName": " "}
+        )
+        with pytest.raises(JenkinsError, match="取不到版本号"):
+            await make(FakeJenkinsServer(routes)).build_ota("android", "abc")
+
+    async def test_timeouts_tell_the_user_to_check_jenkins(self):
+        routes = success_routes()
+        routes["GET /job/android-ota/12/api/json"] = httpx.Response(200, json={"building": True})
+        with pytest.raises(JenkinsError, match=r"还没有结束.*到 Jenkins 确认"):
+            await make(FakeJenkinsServer(routes), build_timeout=0).build_ota("android", "abc")
+
+    async def test_a_brief_outage_while_polling_does_not_fail_the_build(self):
+        routes = success_routes()
+        routes["GET /job/android-ota/12/api/json"] = [
+            httpx.Response(503),
+            httpx.Response(503),
+            httpx.Response(200, json={"building": False, "result": "SUCCESS", "displayName": "3.8.0.2403"}),
+        ]
+        assert await make(FakeJenkinsServer(routes)).build_ota("android", "abc") == "3.8.0.2403"
+
+    async def test_a_long_outage_while_polling_fails(self):
+        routes = success_routes()
+        routes["GET /job/android-ota/12/api/json"] = httpx.Response(503)
+        with pytest.raises(JenkinsError, match="HTTP 503"):
+            await make(FakeJenkinsServer(routes)).build_ota("android", "abc")
+
+    async def test_authentication_problems_while_polling_fail_immediately(self):
+        routes = success_routes()
+        routes["GET /job/android-ota/12/api/json"] = httpx.Response(403)
+        server = FakeJenkinsServer(routes)
+        with pytest.raises(JenkinsError, match="认证失败"):
+            await make(server).build_ota("android", "abc")
+        assert server.paths().count("GET /job/android-ota/12/api/json") == 1  # 没有重试
+
+    async def test_an_unreachable_server(self):
+        def refuse(request):
+            raise httpx.ConnectError("refused")
+
+        with pytest.raises(JenkinsError, match="连不上 Jenkins"):
+            await make(refuse).build_ota("android", "abc")
+
+
+class TestConnectivityCheck:
+    async def check(self, server, s=None, token="secret"):
+        client = httpx.AsyncClient(transport=httpx.MockTransport(server))
+        return await check_jenkins(s or settings(ANDROID), token, client)
+
+    async def test_not_configured(self):
+        assert (await check_jenkins(AppSettings(), None)).status == "not_connected"
+
+    async def test_missing_credentials(self):
+        assert (await self.check(FakeJenkinsServer({}), token=None)).status == "failed"
+
+    async def test_every_job_is_found(self):
+        routes = {"GET /job/android-ota/api/json": httpx.Response(200, json={})}
+        result = await self.check(FakeJenkinsServer(routes))
+        assert result.status == "ok" and "1 个项目" in result.detail
+
+    async def test_a_missing_job_names_the_project(self):
+        result = await self.check(FakeJenkinsServer({}))
+        assert result.status == "failed" and "android" in result.detail
+
+    async def test_it_never_triggers_a_build(self):
+        server = FakeJenkinsServer({"GET /job/android-ota/api/json": httpx.Response(200, json={})})
+        await self.check(server)
+        assert all(r.method == "GET" for r in server.requests)

@@ -120,6 +120,27 @@ class TestSettings:
             await client.put("/api/settings", json={"settings": body["settings"], "clearJenkinsToken": True})
             assert (await client.get("/api/setup")).json()["hasJenkinsToken"] is False
 
+    async def test_jenkins_projects_are_saved_and_validated(self, tmp_path, repos):
+        async with running(tmp_path) as client:
+            projects = [{"key": "android", "job": "android-ota", "commitParam": "COMMIT"}]
+            state = (await put(client, projectDir=str(repos.clone), jenkinsProjects=projects)).json()
+            assert state["settings"]["jenkinsProjects"] == projects
+
+            duplicate = await put(client, projectDir=str(repos.clone), jenkinsProjects=projects * 2)
+            assert duplicate.status_code == 400 and "不能重复" in duplicate.json()["message"]
+            blank = await put(
+                client, projectDir=str(repos.clone), jenkinsProjects=[{"key": "a", "job": "", "commitParam": "C"}]
+            )
+            assert blank.status_code == 400 and "job 名称" in blank.json()["message"]
+
+    async def test_changing_jenkins_settings_does_not_restart_the_engine(self, tmp_path, repos):
+        """Jenkins 的设置每次打包时才读取,不需要让进行中的缺陷暂停。"""
+        async with running(tmp_path) as client:
+            await put(client, projectDir=str(repos.clone))
+            engine = client.runtime.engine
+            await put(client, projectDir=str(repos.clone), jenkinsUrl="https://ci.example.com", jenkinsUser="bot")
+            assert client.runtime.engine is engine
+
     async def test_changing_only_notification_preferences_does_not_restart_the_engine(self, tmp_path, repos):
         async with running(tmp_path) as client:
             await put(client, projectDir=str(repos.clone))
@@ -180,25 +201,35 @@ class TestSettings:
             assert (await put(client, projectDir=str(second))).json()["settings"]["projectDir"] == str(second)
 
 
-class TestNotConnectedServices:
-    """生产模式下飞书和 Jenkins 还没有真实实现:能用到审核,接受前被拦下。"""
+class TestRealFeishuWithoutLogin:
+    """生产模式用真实的飞书(meegle)。没装或没登录时,能审核、不会误 push、也不会悄悄失败。"""
 
-    async def test_accepting_is_blocked_up_front_and_nothing_is_pushed(self, tmp_path, repos):
+    async def test_accepting_fails_before_anything_is_pushed(self, tmp_path, repos):
         async with running(tmp_path, dev=False, seed=True) as client:
-            await put(client, projectDir=str(repos.clone))
+            project = {"key": "android", "job": "android-ota", "commitParam": "COMMIT"}
+            await put(
+                client,
+                projectDir=str(repos.clone),
+                jenkinsUrl="https://ci.example.com",
+                jenkinsUser="bot",
+                jenkinsProjects=[project],
+            )
+            client.secrets.set(JENKINS_TOKEN, "t")  # type: ignore[attr-defined]  # Jenkins 配置完整,失败的只会是飞书
+            client.runtime.feishu._run = _meegle_not_installed  # type: ignore[attr-defined]
             origin_before = repos.origin_main()
-            response = await client.post("/api/defects/BUG-2481/accept")
-            assert response.status_code == 400 and "还没有接入" in response.json()["message"]
+            assert (await client.post("/api/defects/BUG-2481/accept")).status_code == 200  # 受理;失败在后台
+            await _until(_accept_error(client, "BUG-2481"))
             assert repos.origin_main() == origin_before  # 没有 push
-            assert (await client.get("/api/defects/BUG-2481")).json()["state"] == "review"  # 缺陷状态没变
+            defect = (await client.get("/api/defects/BUG-2481")).json()
+            assert defect["state"] == "review" and defect["acceptError"]["step"] == 0
+            assert "meegle" in defect["acceptError"]["message"]  # 说明了原因
 
-    async def test_no_polling_when_feishu_is_not_connected(self, tmp_path, repos):
+    async def test_manual_sync_explains_the_problem(self, tmp_path, repos):
         async with running(tmp_path, dev=False) as client:
             await put(client, projectDir=str(repos.clone))
-            state = (await client.get("/api/setup")).json()
-            assert state["sync"]["connected"] is False
+            client.runtime.feishu._run = _meegle_not_installed  # type: ignore[attr-defined]
             response = await client.post("/api/sync")
-            assert response.status_code == 400 and "飞书还没有接入" in response.json()["message"]
+            assert response.status_code == 400 and "meegle" in response.json()["message"]  # 说明怎么处理
 
     async def test_reviewing_still_works(self, tmp_path, repos):
         async with running(tmp_path, dev=False, seed=True) as client:
@@ -207,6 +238,27 @@ class TestNotConnectedServices:
                 "/api/defects/BUG-2481/reject", json={"keepChanges": False, "reason": "试一下"}
             )
             assert response.status_code == 200
+
+
+async def _meegle_not_installed(args, timeout):
+    from fix_mate.adapters.shell import CommandNotFound
+
+    raise CommandNotFound("meegle")
+
+
+async def _until(condition, timeout=5.0):
+    async def wait():
+        while not await condition():
+            await asyncio.sleep(0.05)
+
+    await asyncio.wait_for(wait(), timeout)
+
+
+def _accept_error(client, defect_id):
+    async def check():
+        return (await client.get(f"/api/defects/{defect_id}")).json().get("acceptError")
+
+    return check
 
 
 class TestFeishuPolling:

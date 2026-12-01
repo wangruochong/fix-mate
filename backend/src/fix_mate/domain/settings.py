@@ -10,7 +10,20 @@
 from datetime import datetime
 from typing import Literal
 
+from pydantic import Field, model_validator
+
 from fix_mate.domain.models import ApiModel
+
+
+class JenkinsProject(ApiModel):
+    """一个项目在 Jenkins 上打 OTA 的方式。不同项目的 job 不同,但共用同一台 Jenkins 和同一个账号。"""
+
+    #: 项目标识:缺陷的 project 取这个值
+    key: str
+    #: 打 OTA 的 job;放在文件夹里时写 folder/job
+    job: str
+    #: 触发构建时,提交号用哪个构建参数传
+    commit_param: str = "COMMIT"
 
 
 class AppSettings(ApiModel):
@@ -31,13 +44,27 @@ class AppSettings(ApiModel):
 
     #: 从飞书拉取新缺陷的间隔(秒)
     poll_seconds: int = 60
+    #: 缺陷所在的飞书项目空间(名称或 key)。只处理这一个空间
+    feishu_space: str = "TP项目管理"
 
     jenkins_url: str = ""
-    jenkins_job: str = ""
     jenkins_user: str = ""
+    jenkins_projects: list[JenkinsProject] = Field(default_factory=list)
 
     notify_new_defect: bool = True
     notify_list_done: bool = True
+
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_single_job(cls, data):
+        """旧版本只有一个 jenkins_job:读出来时转成一个名为 default 的项目,别丢了用户填过的值。"""
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        legacy = data.pop("jenkins_job", None) or data.pop("jenkinsJob", None)
+        if legacy and not (data.get("jenkins_projects") or data.get("jenkinsProjects")):
+            data["jenkins_projects"] = [{"key": "default", "job": legacy}]
+        return data
 
 
 # ---------------------------------------------------------------- 首次设置的状态
@@ -45,7 +72,7 @@ class AppSettings(ApiModel):
 CheckStatus = Literal[
     "ok",  # 通过
     "failed",  # 没通过,需要用户处理
-    "not_connected",  # 还没有接入(飞书、Jenkins 目前只有这个状态)
+    "not_connected",  # 还没有接入或还没有配置
 ]
 
 

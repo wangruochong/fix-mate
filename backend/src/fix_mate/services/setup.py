@@ -14,6 +14,8 @@ import shutil
 from collections.abc import Callable
 from pathlib import Path
 
+from fix_mate.adapters.feishu import FeishuProject
+from fix_mate.adapters.jenkins import check_jenkins
 from fix_mate.adapters.sandbox import ensure_sandbox
 from fix_mate.adapters.secrets import JENKINS_TOKEN, SecretStore
 from fix_mate.adapters.shell import CommandNotFound, CommandTimeout, run
@@ -90,6 +92,11 @@ def validate_settings(s: AppSettings) -> None:
         raise DomainError("同步间隔不能少于 1 秒")
     if s.jenkins_url and not s.jenkins_url.startswith(("http://", "https://")):
         raise DomainError("Jenkins 地址要以 http:// 或 https:// 开头")
+    keys = [p.key for p in s.jenkins_projects]
+    if any(not p.key or not p.job or not p.commit_param for p in s.jenkins_projects):
+        raise DomainError("每个 Jenkins 项目都要填写项目标识、job 名称和提交号参数")
+    if len(set(keys)) != len(keys):
+        raise DomainError("Jenkins 项目的标识不能重复")
 
 
 # ---------------------------------------------------------------- 服务
@@ -105,6 +112,7 @@ class SetupService:
         *,
         sync_status: Callable[[], SyncStatus],
         engine_running: Callable[[], bool],
+        feishu: FeishuProject | None = None,
     ):
         self._repo = repo
         self._secrets = secrets
@@ -112,6 +120,7 @@ class SetupService:
         self._workspace = workspace
         self._sync_status = sync_status
         self._engine_running = engine_running
+        self._feishu = feishu or FeishuProject(space=lambda: self.settings().feishu_space)
         self._checks: Checks | None = None
         self._has_token: bool | None = None
 
@@ -172,10 +181,20 @@ class SetupService:
         self._checks = Checks(
             git=await check_git(require_identity=not self.uses_sandbox()),
             claude=await check_claude(),
-            feishu=NOT_CONNECTED,
-            jenkins=NOT_CONNECTED,
+            feishu=await self._check_feishu(),
+            jenkins=await self._check_jenkins(),
         )
         return self._checks
+
+    async def _check_feishu(self) -> CheckResult:
+        if self._startup.dev:  # 开发模式用假的飞书,不连真实的
+            return NOT_CONNECTED
+        return await self._feishu.check()
+
+    async def _check_jenkins(self) -> CheckResult:
+        if self._startup.dev:  # 开发模式用假的 Jenkins,不连真实的
+            return NOT_CONNECTED
+        return await check_jenkins(self.settings(), self._secrets.get(JENKINS_TOKEN))
 
     async def check(self, name: str) -> CheckResult:
         """重新检查某一项,返回结果并更新缓存。"""
@@ -185,6 +204,10 @@ class SetupService:
                 result = await check_git(require_identity=not self.uses_sandbox())
             case "claude":
                 result = await check_claude()
+            case "jenkins":
+                result = await self._check_jenkins()
+            case "feishu":
+                result = await self._check_feishu()
             case _:
                 raise DomainError("不支持检查这一项")
         self._checks = current.model_copy(update={name: result})
@@ -197,6 +220,12 @@ class SetupService:
     ) -> AppSettings:
         """校验并保存设置。Jenkins Token 写入系统钥匙串(不进业务库)。保存后重新检查环境。"""
         new = new.model_copy(update={k: v.strip() for k, v in new.model_dump().items() if isinstance(v, str)})
+        new.jenkins_projects = [
+            p.model_copy(
+                update={"key": p.key.strip(), "job": p.job.strip().strip("/"), "commit_param": p.commit_param.strip()}
+            )
+            for p in new.jenkins_projects
+        ]
         validate_settings(new)
         self._repo.save_app_settings(new)
         if clear_jenkins_token:

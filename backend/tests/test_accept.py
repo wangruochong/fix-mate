@@ -67,6 +67,26 @@ async def test_a_successful_accept_runs_seven_steps_in_order(acc):
     assert acc.events[-1][1] == "3.8.0.2401"
 
 
+async def test_the_defects_project_is_passed_to_jenkins(acc):
+    acc.defect = acc.defect.model_copy(update={"project": "ios"})
+    await acc.accept()
+    assert acc.jenkins.projects == ["ios"]
+
+
+async def test_an_unknown_project_fails_before_anything_is_pushed(acc):
+    """push 不可撤销:找不到打包的 job 时,必须在第一步之前就报错,而不是 push 完才发现。"""
+
+    def refuse(project):
+        raise RuntimeError(f"项目「{project}」还没有配置 Jenkins 打包的 job。")
+
+    acc.jenkins.check_project = refuse
+    acc.defect = acc.defect.model_copy(update={"project": "web"})
+    origin_before = acc.repos.origin_main()
+    with pytest.raises(AcceptFailed, match="项目「web」还没有配置") as failed:
+        await acc.accept()
+    assert failed.value.step == 0 and acc.repos.origin_main() == origin_before
+
+
 @pytest.mark.parametrize("failing", ["fetch", "push", "build_ota", "mark_resolved", "comment"])
 async def test_a_failure_reports_the_step_and_a_retry_continues_without_redoing_finished_steps(acc, failing):
     """每个会失败的外部步骤:失败后说明卡在哪一步,重试只做剩下的,不重复 push 和打包。"""

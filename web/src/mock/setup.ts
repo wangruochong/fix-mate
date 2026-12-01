@@ -10,9 +10,10 @@ const defaults: AppSettings = {
   claudeFixBudget: 3,
   claudeTimeout: 1200,
   pollSeconds: 60,
+  feishuSpace: 'TP项目管理',
   jenkinsUrl: 'https://jenkins.mbo.local',
-  jenkinsJob: 'android-ota',
   jenkinsUser: 'ci-bot',
+  jenkinsProjects: [{ key: 'android', job: 'android-ota', commitParam: 'COMMIT' }],
   notifyNewDefect: true,
   notifyListDone: true,
 }

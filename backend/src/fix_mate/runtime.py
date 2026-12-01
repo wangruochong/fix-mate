@@ -21,10 +21,11 @@ from datetime import datetime
 
 from fix_mate.adapters.claude import ClaudeCodeFixer
 from fix_mate.adapters.fakes import DevFakes, FakeCodeFixer, FakeFeishu, FakeJenkins
+from fix_mate.adapters.feishu import FeishuProject
 from fix_mate.adapters.git import GitWorkspace
-from fix_mate.adapters.not_connected import ACCEPT_UNAVAILABLE, NotConnectedFeishu, NotConnectedJenkins
+from fix_mate.adapters.jenkins import JenkinsClient
 from fix_mate.adapters.sandbox import SANDBOX_IDENTITY
-from fix_mate.adapters.secrets import KeychainSecrets, MemorySecrets, SecretStore
+from fix_mate.adapters.secrets import JENKINS_TOKEN, KeychainSecrets, MemorySecrets, SecretStore
 from fix_mate.builtin import ensure_builtin_lists
 from fix_mate.config import Settings
 from fix_mate.domain.models import Defect
@@ -47,8 +48,8 @@ from fix_mate.store.repository import Repository, RepositoryAcceptProgress, Repo
 
 log = logging.getLogger(__name__)
 
-#: 这些设置只影响通知偏好,保存后不需要重新装配引擎
-_NO_RELOAD_FIELDS = {"notify_new_defect", "notify_list_done"}
+#: 这些设置保存后不需要重新装配引擎:通知偏好,以及每次打包时才读取的 Jenkins 设置(见 adapters/jenkins.py)
+_NO_RELOAD_FIELDS = {"notify_new_defect", "notify_list_done", "jenkins_url", "jenkins_user", "jenkins_projects"}
 #: 这些缺陷状态说明旧仓库里还有进行中的工作(分支、临时提交),此时不能换仓库
 _IN_FLIGHT_STATES = ("analyzing", "paused", "review")
 
@@ -108,15 +109,17 @@ class Runtime:
         self._dev_jenkins = FakeJenkins(delay=1.0 / startup.stub_speed)
         self._dev_feishu = FakeFeishu()
         self.dev_fakes = DevFakes(self._dev_jenkins, self._dev_feishu)
+        self.feishu = FeishuProject(space=lambda: self.setup.settings().feishu_space)
 
-        secrets = self._overrides.secrets or (MemorySecrets() if startup.dev else KeychainSecrets())
+        self._secrets = self._overrides.secrets or (MemorySecrets() if startup.dev else KeychainSecrets())
         self.setup = SetupService(
             repo,
-            secrets,
+            self._secrets,
             startup,
             self.workspace,
             sync_status=self.sync_status,
             engine_running=lambda: self.engine is not None,
+            feishu=self.feishu,
         )
 
     # ------------------------------------------------------------ 生命周期
@@ -229,7 +232,7 @@ class Runtime:
         await commands.recover_accepts()
 
         poller = None
-        if feishu is not None and not isinstance(feishu, NotConnectedFeishu):  # 飞书没接入就不启动轮询
+        if feishu is not None:
             poller = FeishuPoller(
                 feishu,
                 commands,
@@ -243,7 +246,7 @@ class Runtime:
 
     async def _build_graph_engine(
         self, settings: AppSettings, stack: AsyncExitStack
-    ) -> tuple[GraphRunner, GraphAccepter, FakeFeishu | NotConnectedFeishu]:
+    ) -> tuple[GraphRunner, GraphAccepter, FakeFeishu | FeishuProject]:
         """装配真正的 AI 引擎:修复(git 工作区 + 改代码 + LangGraph 检查点)和接受(git + Jenkins + 飞书)。"""
         saver = await stack.enter_async_context(open_checkpointer(self._startup.data_dir / "checkpoints.db"))
         paths = self.workspace.paths()
@@ -267,17 +270,17 @@ class Runtime:
             repo_dir=repo_dir,
         )
 
-        # 飞书和 Jenkins 还没有真实实现:开发模式用假的;其它模式明确标为未接入,接受前会被拦下
+        # 开发模式用假的 Jenkins 和飞书;其它模式用真实的(设置每次使用时才读取)
         if self._startup.dev:
-            jenkins, feishu, unavailable = self._dev_jenkins, self._dev_feishu, None
+            jenkins, feishu = self._dev_jenkins, self._dev_feishu
         else:
-            jenkins, feishu, unavailable = NotConnectedJenkins(), NotConnectedFeishu(), ACCEPT_UNAVAILABLE
+            jenkins = JenkinsClient(settings=self.setup.settings, token=lambda: self._secrets.get(JENKINS_TOKEN))
+            feishu = self.feishu
         accepter = GraphAccepter(
             workspace=workspace,
             jenkins=jenkins,
             feishu=feishu,
             progress=RepositoryAcceptProgress(self._repo),
-            unavailable_reason=unavailable,
         )
         return runner, accepter, feishu
 

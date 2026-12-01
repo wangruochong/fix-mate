@@ -93,6 +93,8 @@ export interface Defect {
   createdAt: string
   description: string
   state: DefectState
+  /** 缺陷属于哪个项目,决定接受后用 Jenkins 的哪个 job 打包;没有时只配置了一个项目就用那一个 */
+  project?: string
   /** analyzing / paused 时所处的步骤,从 0 开始 */
   step?: number
   pause?: PauseInfo

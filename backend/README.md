@@ -37,7 +37,8 @@ uv run fix-mate
 ```
 
 > 专属工作仓库**不是**你日常开发的目录,你的项目目录不会被改动。接受方案时会在专属仓库里切 main、cherry-pick 并 **push 到真实的 origin**。
-> 但飞书和 Jenkins 还没有真实实现:非开发模式下点「接受」会在做任何事之前被拦下,不会 push。
+> 飞书通过官方命令行 `meegle` 接入:需要先装 Node.js,再在终端运行一次 `npx @lark-project/meegle@latest install`、`meegle auth login --host project.feishu.cn`。
+> 没装或没登录时,点「接受」会在 push 之前失败并说明原因,不会 push。
 > 所以现在可以安全地让 AI 修复真实项目的缺陷、看 diff、审核,只是还不能接受。
 
 ## 环境变量
@@ -69,7 +70,7 @@ src/fix_mate/
   domain/     纯业务规则,没有任何 IO。models.py 是和前端 web/src/types 一一对应的数据结构;
               schedule.py 回答「现在该暂停谁、该开始谁」
   engine/     ★ AI 引擎(LangGraph)。逐行 review 建议按下面的顺序读
-  adapters/   外部系统的具体实现:git、Claude Code、假的飞书/Jenkins、开发用沙盒仓库
+  adapters/   外部系统的具体实现:git、Claude Code、飞书(meegle)、Jenkins、开发用的假实现和沙盒仓库
   runtime.py  装配引擎,并能在设置改变后重新装配;首次设置没完成时没有引擎
   services/   调度器和用户操作的入口(锁、消息队列在这里);setup.py 是环境检查和设置的保存;workspace.py 准备专属工作仓库;poller.py 是飞书轮询
   store/      SQLite 仓储,所有 SQL 都在这里
@@ -99,7 +100,6 @@ src/fix_mate/
 
 ## 还没做的
 
-- 真实的飞书(拉取缺陷、标记已解决、评论)和 Jenkins(打 OTA)。接口已定(`engine/external.py`),只缺实现;
-  在此之前,飞书轮询只在开发模式(假飞书)下运行,非开发模式点「接受」会被前置拦下。
+- 飞书还没有用真实空间联调过:`meegle` 的输出结构和字段名是按官方资料推断的,见设计文档第 14 节末尾。
 - 「拒绝并保留修改」:把改动放进你日常的工作区(目前保留分支,没有写进工作区)。
 - 复核的真实做法(目前是占位实现,不改动方案)、失败状态的完整设计(目前接受失败保持待审核并显示卡在哪一步)。

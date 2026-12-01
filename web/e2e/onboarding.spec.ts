@@ -75,6 +75,21 @@ test('从零开始:检查、准备专属仓库、开始使用、保存设置、�
   await expect(page.getByLabel(/已保存到系统钥匙串/)).toBeVisible()
   expect(await page.content()).not.toContain('super-secret-token')
 
+  // 5b. 不同项目对应不同的 Jenkins job:添加两个项目,保存后刷新仍在;项目标识重复会被拒绝
+  await page.getByRole('button', { name: '添加项目' }).click()
+  await page.getByLabel('项目标识').last().fill('android')
+  await page.getByLabel('Job 名称').last().fill('android-ota')
+  await page.getByRole('button', { name: '添加项目' }).click()
+  await page.getByLabel('项目标识').last().fill('ios')
+  await page.getByLabel('Job 名称').last().fill('mobile/ios-ota')
+  await page.getByRole('button', { name: '保存设置' }).click()
+  await expect(page.getByText('有尚未保存的修改')).toHaveCount(0)
+  await page.reload()
+  await page.locator('nav').getByRole('button', { name: '设置' }).click()
+  await expect(page.getByLabel('Job 名称')).toHaveCount(2)
+  await expect(page.getByLabel('Job 名称').last()).toHaveValue('mobile/ios-ota')
+  await expect(page.getByLabel('提交号参数').first()).toHaveValue('COMMIT')
+
   // 6. 飞书:开发模式里有假飞书。放进一个新缺陷,点「立即同步」拉取
   await page.evaluate(() => fetch('/api/dev/feishu-new-defect', { method: 'POST' }))
   await page.getByRole('button', { name: '立即同步' }).click()

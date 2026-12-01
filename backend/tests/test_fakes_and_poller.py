@@ -65,7 +65,7 @@ class TestFakeServices:
 
     async def test_jenkins_returns_increasing_versions(self):
         jenkins = FakeJenkins()
-        assert [await jenkins.build_ota("a"), await jenkins.build_ota("b")] == ["3.8.0.2401", "3.8.0.2402"]
+        assert [await jenkins.build_ota(None, "a"), await jenkins.build_ota(None, "b")] == ["3.8.0.2401", "3.8.0.2402"]
 
 
 class TestPoller:

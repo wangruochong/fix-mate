@@ -1,11 +1,14 @@
 """接受流程的执行器:驱动接受图,把进度汇报出去,失败时说清楚卡在哪一步。"""
 
+from collections.abc import Callable
+
 from fix_mate.domain.models import Defect
 from fix_mate.engine.accept_graph import ACCEPT_STEPS, NODE_NAMES, AcceptNeedsCheck, AcceptNodes, build_accept_graph
 from fix_mate.engine.external import AcceptProgressStore, Feishu, Jenkins, Workspace
 from fix_mate.engine.ports import AcceptFailed, AcceptProgress, AcceptResult
 
 _STEP_OF_NODE = {name: index for index, name in enumerate(NODE_NAMES)}
+_BUILD_STEP = _STEP_OF_NODE["build_ota"]
 
 
 class GraphAccepter:
@@ -16,10 +19,12 @@ class GraphAccepter:
         jenkins: Jenkins,
         feishu: Feishu,
         progress: AcceptProgressStore,
-        unavailable_reason: str | None = None,
+        unavailable: Callable[[], str | None] | None = None,
     ):
+        self._jenkins = jenkins
+        self._feishu = feishu
         self._progress = progress
-        self._unavailable_reason = unavailable_reason
+        self._unavailable = unavailable
         self._graph = build_accept_graph(
             AcceptNodes(workspace=workspace, jenkins=jenkins, feishu=feishu, progress=progress)
         )
@@ -31,9 +36,16 @@ class GraphAccepter:
         on_progress(record.done, record.ota)  # 重试时从已经完成的步骤开始显示
 
         step = record.done
+        if step <= _BUILD_STEP:  # 还没打过包:先确认打得了包、回写得了飞书。push 不可撤销,不能 push 完才发现不行
+            try:
+                self._jenkins.check_project(defect.project)
+                await self._feishu.check_writable(defect.id)
+            except Exception as e:
+                raise AcceptFailed(step, str(e)) from e
         try:
             async for event in self._graph.astream(
-                {"defect_id": defect.id, "fix_commit": defect.fix.commit}, stream_mode="tasks"
+                {"defect_id": defect.id, "fix_commit": defect.fix.commit, "project": defect.project},
+                stream_mode="tasks",
             ):
                 if "input" in event:  # 一个步骤开始
                     step = _STEP_OF_NODE[event["name"]]
@@ -50,7 +62,7 @@ class GraphAccepter:
         return AcceptResult(ota=record.ota, commit=record.pushed_commit)
 
     def unavailable_reason(self) -> str | None:
-        return self._unavailable_reason
+        return self._unavailable() if self._unavailable else None
 
     async def forget(self, defect_id: str) -> None:
         """接受成功、状态已保存之后,清掉这个缺陷的接受进度。"""

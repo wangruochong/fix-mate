@@ -148,6 +148,10 @@ class AcceptProgressStore(Protocol):
 
 
 class Feishu(Protocol):
+    async def check_writable(self, defect_id: str) -> None:
+        """确认接受之后能回写这个缺陷(已登录、找得到它、能流转到已解决),不行就抛出说明原因的异常。只读。
+        接受流程在 push 之前先调用:push 不可撤销,不能 push 完才发现回写不了。"""
+
     async def fetch_assigned(self) -> list[Defect]:
         """拉取分配给当前用户的、还没有解决的缺陷。"""
 
@@ -159,5 +163,9 @@ class Feishu(Protocol):
 
 
 class Jenkins(Protocol):
-    async def build_ota(self, commit: str) -> str:
-        """触发 OTA 打包并等它完成,返回版本号。"""
+    def check_project(self, project: str | None) -> None:
+        """确认这个项目能找到打包的 job,找不到就抛出说明原因的异常。不联网。接受流程开始前先调用,
+        免得 push 之后才发现打不了包。"""
+
+    async def build_ota(self, project: str | None, commit: str) -> str:
+        """用这个项目的 job 触发 OTA 打包并等它完成,返回版本号。"""

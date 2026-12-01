@@ -64,6 +64,8 @@ class AcceptState(TypedDict):
     defect_id: str
     #: 要放进 main 的修复提交(临时分支上那个)
     fix_commit: str
+    #: 缺陷所属项目,决定用 Jenkins 的哪个 job 打包
+    project: str | None
 
 
 class AcceptNodes:
@@ -97,7 +99,7 @@ class AcceptNodes:
     async def build_ota(self, state: AcceptState) -> None:
         async def act(record: AcceptRecord) -> None:
             assert record.pushed_commit
-            record.ota = await self._jenkins.build_ota(record.pushed_commit)
+            record.ota = await self._jenkins.build_ota(state["project"], record.pushed_commit)
 
         await self._step(state, 4, act)
 
