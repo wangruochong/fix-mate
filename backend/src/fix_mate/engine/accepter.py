@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 
+from fix_mate.adapters.git import commit_message
 from fix_mate.domain.models import Defect
 from fix_mate.engine.accept_graph import ACCEPT_STEPS, NODE_NAMES, AcceptNeedsCheck, AcceptNodes, build_accept_graph
 from fix_mate.engine.external import AcceptProgressStore, Feishu, Jenkins, Workspace
@@ -29,10 +30,13 @@ class GraphAccepter:
             AcceptNodes(workspace=workspace, jenkins=jenkins, feishu=feishu, progress=progress)
         )
 
-    async def accept(self, defect: Defect, on_progress: AcceptProgress) -> AcceptResult:
+    async def accept(self, defect: Defect, on_progress: AcceptProgress, prefix: str = "") -> AcceptResult:
         """执行接受流程。失败时抛出 AcceptFailed(卡在第几步、原因),缺陷保持待审核,再调用一次会从断点继续。"""
         assert defect.fix is not None
         record = self._progress.get(defect.id)
+        if record.done == 0 and record.running is None:  # 第一次:记下前缀。重试时沿用记下的,不用这次传的
+            record.prefix = prefix
+            self._progress.save(defect.id, record)
         on_progress(record.done, record.ota)  # 重试时从已经完成的步骤开始显示
 
         step = record.done
@@ -44,7 +48,12 @@ class GraphAccepter:
                 raise AcceptFailed(step, str(e)) from e
         try:
             async for event in self._graph.astream(
-                {"defect_id": defect.id, "fix_commit": defect.fix.commit, "project": defect.project},
+                {
+                    "defect_id": defect.id,
+                    "fix_commit": defect.fix.commit,
+                    "message": commit_message(defect.id, defect.title, record.prefix),
+                    "project": defect.project,
+                },
                 stream_mode="tasks",
             ):
                 if "input" in event:  # 一个步骤开始

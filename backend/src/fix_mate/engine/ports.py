@@ -106,8 +106,12 @@ class AcceptFailed(Exception):
 
 
 class Accepter(Protocol):
-    async def accept(self, defect: Defect, on_progress: AcceptProgress) -> AcceptResult:
-        """执行接受流程的 7 步。失败时抛出 AcceptFailed。"""
+    async def accept(self, defect: Defect, on_progress: AcceptProgress, prefix: str = "") -> AcceptResult:
+        """执行接受流程的 7 步。失败时抛出 AcceptFailed。
+
+        prefix 是用户填的提交信息前缀,放进主分支的提交信息是 `[前缀][缺陷编号]标题`,没有前缀就是 `[缺陷编号]标题`。
+        重试时沿用第一次填的前缀(记在进度里),不然可能出现两个不同信息的提交。
+        """
 
     def unavailable_reason(self) -> str | None:
         """现在能不能接受。不能(比如 Jenkins 还没接入)就返回原因。要在做任何事**之前**问,避免做到一半才发现不行。"""

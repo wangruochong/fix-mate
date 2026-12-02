@@ -368,8 +368,8 @@ class Commands:
             raise DomainError("飞书里这条缺陷已经不在你的待处理里了(可能被改派、关闭或终止),不能重新处理。")
         return latest
 
-    async def accept(self, defect_id: str) -> None:
-        """接受方案。接受流程耗时较长,在后台执行,进度通过事件流汇报。"""
+    async def accept(self, defect_id: str, prefix: str = "") -> None:
+        """接受方案。接受流程耗时较长,在后台执行,进度通过事件流汇报。prefix 是提交信息的前缀,可以不填。"""
         reason = self._accepter.unavailable_reason()
         if reason:  # 在做任何事之前拦下:接受包含 push,不能做到一半才发现打不了包
             raise DomainError(reason)
@@ -378,9 +378,9 @@ class Commands:
             if defect_id in self._accepting:
                 return
             self._accepting.add(defect_id)
-        self._spawn(self._run_accept(defect))
+        self._spawn(self._run_accept(defect, prefix))
 
-    async def _run_accept(self, defect: Defect) -> None:
+    async def _run_accept(self, defect: Defect, prefix: str = "") -> None:
         def progress(step: int, ota: str | None) -> None:
             self._bus.publish(AcceptProgressEvent(defect_id=defect.id, step=step, ota=ota))
 
@@ -392,7 +392,7 @@ class Commands:
                 self._bus.changed()
 
         try:
-            result = await self._accepter.accept(defect, progress)
+            result = await self._accepter.accept(defect, progress, prefix)
         except AcceptFailed as e:
             await self._record_accept_failure(defect.id, e.step, e.message)
             return

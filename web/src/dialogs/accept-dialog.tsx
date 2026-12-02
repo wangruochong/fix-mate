@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Check, X } from 'lucide-react'
 import { cn } from 'cn'
 import { actions } from '@/api/actions'
@@ -5,8 +6,9 @@ import { useAppData } from '@/api/queries'
 import { Note, Spinner } from '@/components/common/feedback'
 import { Rich } from '@/components/common/rich'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { useUi } from '@/store/ui'
-import { ACCEPT_STEP_NAMES, acceptStepText, acceptSteps } from '@/lib/accept'
+import { ACCEPT_STEP_NAMES, acceptStepText, acceptSteps, commitMessage, lastPrefix, rememberPrefix } from '@/lib/accept'
 import type { Defect } from '@/types/defect'
 import { DialogShell } from './dialog-shell'
 
@@ -25,11 +27,14 @@ function AcceptBody({ defect, onClose }: { defect: Defect; onClose: () => void }
   const step = progress?.step ?? -1
   const finished = step >= 7
   const failed = progress?.error !== undefined
+  // 提交信息前缀:默认带上次填的。同一项目不同功能的前缀不一样,所以每次都可以改;重试时后端沿用第一次填的
+  const [prefix, setPrefix] = useState(lastPrefix)
 
   const confirm = async () => {
     useUi.getState().setAcceptProgress(defect.id, { step: 0 })
     try {
-      await actions.accept(defect.id)
+      rememberPrefix(prefix)
+      await actions.accept(defect.id, prefix)
     } catch {
       useUi.getState().clearAcceptProgress(defect.id)
     }
@@ -63,6 +68,13 @@ function AcceptBody({ defect, onClose }: { defect: Defect; onClose: () => void }
             </StepRow>
           ))}
         </ul>
+        <label className="mt-3 flex flex-col gap-1.5 text-xs text-muted-foreground">
+          提交信息前缀(可选,例如活动名;方括号由系统加)
+          <Input value={prefix} maxLength={60} onChange={(e) => setPrefix(e.target.value)} placeholder="例如 pepper_path" />
+        </label>
+        <Note>
+          提交信息:<code className="font-mono text-xs break-all">{commitMessage(defect.id, defect.title, prefix)}</code>
+        </Note>
         <Note>
           评论格式:<code className="font-mono text-xs">#{'{ota_version}'}</code>,例如 <code className="font-mono text-xs">#3.8.0.2417</code>
         </Note>

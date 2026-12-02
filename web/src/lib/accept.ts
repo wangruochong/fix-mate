@@ -18,6 +18,35 @@ export function acceptStepText(branch: string, index: number, step: number, ota?
   return acceptSteps(branch)[index]
 }
 
+/** 提交信息前缀:压成一行、去掉方括号(方括号由系统加),与后端 `commit_message` 一致。 */
+export const cleanPrefix = (prefix: string) => prefix.replace(/[[\]]/g, ' ').split(/\s+/).filter(Boolean).join(' ')
+
+/** 放进主分支的提交信息:`[前缀][缺陷编号]标题`,没有前缀就是 `[缺陷编号]标题`。与后端一致。 */
+export function commitMessage(defectId: string, title: string, prefix = ''): string {
+  const p = cleanPrefix(prefix)
+  const t = title.split(/\s+/).filter(Boolean).join(' ')
+  return p ? `[${p}][${defectId}]${t}` : `[${defectId}]${t}`
+}
+
+const PREFIX_KEY = 'fixmate.commitPrefix'
+
+/** 上一次填的提交信息前缀,作为这次的默认值。localStorage 不可用(隐私模式等)时当作没有。 */
+export function lastPrefix(): string {
+  try {
+    return localStorage.getItem(PREFIX_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+export function rememberPrefix(prefix: string) {
+  try {
+    localStorage.setItem(PREFIX_KEY, cleanPrefix(prefix))
+  } catch {
+    /* 记不住就算了,不影响接受 */
+  }
+}
+
 /** 接受流程每一步的名字,用在失败提示里,与后端 `ACCEPT_STEPS` 一致。 */
 export const ACCEPT_STEP_NAMES = [
   '切换到主分支',

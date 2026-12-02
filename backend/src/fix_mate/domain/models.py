@@ -190,6 +190,8 @@ class AcceptRecord(BaseModel):
     running: int | None = None
     #: 用户已经确认过「上次中断的这一步可以重做」
     acknowledged: bool = False
+    #: 用户在接受时填的提交信息前缀。存在这里,失败后重试时沿用第一次填的,不会出现两个不同信息的提交
+    prefix: str = ""
     #: 把修复放进 main 后,main 上新的提交号
     picked_commit: str | None = None
     #: 推送之后 main 的提交号

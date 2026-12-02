@@ -87,7 +87,7 @@ export const handlers = [
     return run(() => engine.addUrgent(String(params.id), body.position))
   }),
   http.post('*/api/defects/:id/recheck', ({ params }) => run(() => engine.recheck(String(params.id)))),
-  http.post('*/api/defects/:id/accept', ({ params }) => run(() => engine.accept(String(params.id)))),
+  http.post('*/api/defects/:id/accept', ({ params }) => run(() => engine.accept(String(params.id)))), // 假接口不模拟提交信息
   http.post('*/api/defects/:id/reject', async ({ params, request }) => {
     const body = (await request.json()) as { keepChanges: boolean; reason?: string }
     return run(() => engine.reject(String(params.id), body))

@@ -105,14 +105,15 @@ class Workspace(Protocol):
     async def sync_main(self) -> None:
         """切到 main,并与远端对齐。"""
 
-    async def cherry_pick(self, commit: str) -> str:
+    async def cherry_pick(self, commit: str, message: str | None = None) -> str:
         """把提交放进 main,返回 main 当前的提交号。冲突时撤销并抛出 ConflictError。
 
+        message 有值时,放进 main 的提交用这条信息(并以 FixMate 的名义作为作者),原提交不动;没有就沿用原提交。
         可以安全地重复调用:main 里已经有这个修复了就什么都不做。
         """
 
-    async def push_main(self, commit: str) -> str:
-        """推送 main。commit 是**原来的修复提交**(不是 main 上新生成的那个)。
+    async def push_main(self, commit: str, message: str | None = None) -> str:
+        """推送 main。commit 是**原来的修复提交**(不是 main 上新生成的那个)。message 同 cherry_pick。
 
         被拒绝时(远端有新提交)重新对齐后,再把这个修复放一次并重试一次;绝不强推。返回最终提交号。
         """

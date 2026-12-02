@@ -44,8 +44,8 @@ class Setup:
         )
         self.defect = make_defect("BUG-1", "review", fix=fix)
 
-    async def accept(self):
-        return await self.accepter.accept(self.defect, lambda step, ota: self.events.append((step, ota)))
+    async def accept(self, prefix: str = ""):
+        return await self.accepter.accept(self.defect, lambda step, ota: self.events.append((step, ota)), prefix)
 
 
 @pytest.fixture
@@ -133,7 +133,7 @@ async def test_a_failure_reports_the_step_and_a_retry_continues_without_redoing_
     assert acc.feishu.resolved == ["BUG-1"]
     assert acc.repos.origin_file("a.txt") == "line1\nFIXED\nline3"
     # push 之后失败的,重试没有再放一遍修复(main 上只有一个修复提交)
-    assert run(acc.repos.clone, "log", "origin/main", "--format=%s").splitlines().count("fix: BUG-1") == 1
+    assert run(acc.repos.clone, "log", "origin/main", "--format=%s").splitlines().count("[BUG-1]BUG-1") == 1
 
 
 async def test_a_step_that_must_not_be_repeated_needs_confirmation_after_an_interruption(acc):
@@ -185,3 +185,43 @@ async def test_unfinished_accepts_are_listed_for_recovery_and_forgotten_when_don
     assert acc.accepter.unfinished() == {"BUG-1": 2}
     await acc.accepter.forget("BUG-1")
     assert acc.accepter.unfinished() == {}
+
+
+class TestCommitMessage:
+    """放进主分支的提交信息是 `[前缀][缺陷编号]标题`,没有前缀就是 `[缺陷编号]标题`。"""
+
+    @staticmethod
+    def subject(acc, ref="origin/main"):
+        return run(acc.repos.clone, "log", "-1", "--format=%s", ref)
+
+    async def test_without_a_prefix(self, acc):
+        acc.defect = acc.defect.model_copy(update={"title": "活动入口不显示红点"})
+        await acc.accept()
+        assert self.subject(acc) == "[BUG-1]活动入口不显示红点"
+
+    async def test_with_a_prefix(self, acc):
+        acc.defect = acc.defect.model_copy(update={"title": "活动入口不显示红点"})
+        await acc.accept("pepper_path")
+        assert self.subject(acc) == "[pepper_path][BUG-1]活动入口不显示红点"
+
+    async def test_the_reviewed_fix_commit_is_left_untouched(self, acc):
+        """用户审核的是分支上那个提交;接受时只是在主分支另提交一个,不改它。"""
+        original = run(acc.repos.clone, "log", "-1", "--format=%H|%s", acc.defect.fix.commit)
+        await acc.accept("pepper_path")
+        assert run(acc.repos.clone, "log", "-1", "--format=%H|%s", acc.defect.fix.commit) == original
+
+    async def test_a_retry_keeps_the_prefix_from_the_first_attempt(self, acc):
+        """重试时不能因为这次填了别的前缀,而出现两个不同信息的提交。"""
+        acc.feishu.failures["check_writable"] = RuntimeError("先失败一次")
+        with pytest.raises(AcceptFailed):
+            await acc.accept("第一次")
+        del acc.feishu.failures["check_writable"]
+        acc.jenkins.failures["build_ota"] = RuntimeError("打包失败")
+        with pytest.raises(AcceptFailed):
+            await acc.accept("第一次")  # 已经 push 了,信息已定
+        del acc.jenkins.failures["build_ota"]
+        with pytest.raises(AcceptFailed, match="无法确认"):
+            await acc.accept("第二次")  # 打包中断过,第一次重试会被拦下让用户确认
+        await acc.accept("第二次")  # 用户确认后再点一次;换了前缀,不应该生效
+        assert self.subject(acc) == "[第一次][BUG-1]BUG-1"
+        assert run(acc.repos.clone, "log", "origin/main", "--format=%s").count("[BUG-1]") == 1  # 只有一个提交

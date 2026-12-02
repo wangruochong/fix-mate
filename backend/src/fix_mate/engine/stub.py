@@ -78,7 +78,7 @@ class StubExecutor:
                 await task
         self._tasks.clear()
 
-    async def accept(self, defect: Defect, on_progress: AcceptProgress) -> AcceptResult:
+    async def accept(self, defect: Defect, on_progress: AcceptProgress, prefix: str = "") -> AcceptResult:
         assert defect.fix is not None
         ota = f"3.8.0.{2400 + self._random.randrange(90)}"
         on_progress(0, None)

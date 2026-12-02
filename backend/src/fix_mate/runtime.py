@@ -22,10 +22,11 @@ from datetime import datetime
 from fix_mate.adapters.claude import ClaudeCodeFixer
 from fix_mate.adapters.fakes import DevFakes, FakeCodeFixer, FakeFeishu, FakeJenkins
 from fix_mate.adapters.feishu import FeishuProject
-from fix_mate.adapters.git import GitWorkspace
+from fix_mate.adapters.git import GitWorkspace, fixmate_author
 from fix_mate.adapters.jenkins import JenkinsClient
 from fix_mate.adapters.sandbox import SANDBOX_IDENTITY
 from fix_mate.adapters.secrets import JENKINS_TOKEN, KeychainSecrets, MemorySecrets, SecretStore
+from fix_mate.adapters.shell import run
 from fix_mate.builtin import ensure_builtin_lists
 from fix_mate.config import Settings
 from fix_mate.domain.models import Defect
@@ -262,7 +263,11 @@ class Runtime:
         if paths is None:
             raise RuntimeError("工作仓库还没有准备好")
         repo_dir = paths.repo
-        workspace = GitWorkspace(repo_dir, paths.worktrees, main_branch=settings.main_branch)  # 修复和接受共用
+        # 接受时提交的作者:`用户名-fixmate`。开发沙盒用固定的身份,不取本机的 git 配置
+        author = None if self.setup.uses_sandbox() else fixmate_author(await self._git_user_name())
+        workspace = GitWorkspace(
+            repo_dir, paths.worktrees, main_branch=settings.main_branch, author=author
+        )  # 修复和接受共用
 
         def load_defect(defect_id: str) -> Defect:
             defect = self._repo.get_defect(defect_id)
@@ -297,6 +302,11 @@ class Runtime:
             progress=RepositoryAcceptProgress(self._repo),
         )
         return runner, accepter, feishu
+
+    @staticmethod
+    async def _git_user_name() -> str:
+        result = await run(["git", "config", "--get", "user.name"])
+        return result.out.strip() if result.ok else ""
 
     def _build_fixer(self, settings: AppSettings) -> CodeFixer:
         if settings.fixer == "fake":

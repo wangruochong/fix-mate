@@ -3,7 +3,7 @@
 import pytest
 
 from fix_mate.adapters.git import ConflictError, GitError
-from tests.git_helpers import Repos, run
+from tests.git_helpers import IDENTITY, Repos, run
 
 
 @pytest.fixture
@@ -195,3 +195,52 @@ class TestAcceptPhase:
         with pytest.raises(ConflictError):
             await repos.workspace.push_main(done.commit)
         assert repos.origin_file("a.txt") == "line1\nTHEIRS\nline3"  # 远端保持别人的版本,没有被覆盖
+
+
+class TestCommitMessageAndAuthor:
+    def test_the_format_with_and_without_a_prefix(self):
+        from fix_mate.adapters.git import commit_message
+
+        assert commit_message("BUG-1", "登录页白屏") == "[BUG-1]登录页白屏"
+        assert commit_message("BUG-1", "登录页白屏", "pepper_path") == "[pepper_path][BUG-1]登录页白屏"
+        assert commit_message("BUG-1", "登录页白屏", "   ") == "[BUG-1]登录页白屏"  # 只有空白等于没填
+
+    def test_a_prefix_cannot_inject_extra_lines_or_fake_brackets(self):
+        from fix_mate.adapters.git import commit_message
+
+        evil = commit_message("BUG-1", "标题\n多余的一行", "a]\n[b\nSigned-off-by: x")
+        assert "\n" not in evil
+        assert evil == "[a b Signed-off-by: x][BUG-1]标题 多余的一行"
+
+    def test_the_author_is_the_user_name_plus_fixmate(self):
+        from fix_mate.adapters.git import fixmate_author
+
+        assert fixmate_author("王若冲") == "王若冲-fixmate"
+        assert fixmate_author("  Tom  ") == "Tom-fixmate"
+        assert fixmate_author("") == "FixMate"  # 读不到用户名时不阻塞流程
+
+    async def test_the_accepted_commit_has_the_new_message_and_author_but_keeps_the_users_email(self, repos):
+        from fix_mate.adapters.git import GitWorkspace
+        from fix_mate.adapters.git import fixmate_author as author_of
+
+        workspace = GitWorkspace(
+            repos.clone, repos.clone.parent / "worktrees", env=IDENTITY | {"GIT_AUTHOR_EMAIL": "me@x.com"},
+            author=author_of("王若冲"),
+        )  # fmt: skip
+        done = await finished_fix(repos, "BUG-1")
+        await workspace.cherry_pick(done.commit, "[pepper_path][BUG-1]标题")
+        last = run(repos.clone, "log", "-1", "--format=%an|%cn|%ae|%s")
+        assert last.startswith("王若冲-fixmate|王若冲-fixmate|") and last.endswith("|[pepper_path][BUG-1]标题")
+
+    async def test_without_a_message_the_original_commit_is_used_as_before(self, repos):
+        done = await finished_fix(repos, "BUG-1")
+        await repos.workspace.cherry_pick(done.commit)
+        assert run(repos.clone, "log", "-1", "--format=%s") == "fix: BUG-1"
+
+    async def test_a_conflict_with_a_message_still_leaves_main_clean(self, repos):
+        done = await finished_fix(repos, "BUG-1")
+        repos.colleague_commit("a.txt", "line1\nOTHER\nline3\n", "同事也改了这一行")
+        await repos.workspace.sync_main()
+        with pytest.raises(ConflictError):
+            await repos.workspace.cherry_pick(done.commit, "[BUG-1]标题")
+        assert run(repos.clone, "status", "--porcelain") == ""  # 没有留下半成品

@@ -35,7 +35,7 @@ export const actions = {
   resumeDefect: (id: string) => call(`/defects/${id}/resume`),
   setUrgent: (id: string, position: 'front' | 'back') => call(`/defects/${id}/urgent`, 'POST', { position }),
   recheck: (id: string) => call(`/defects/${id}/recheck`),
-  accept: (id: string) => call(`/defects/${id}/accept`),
+  accept: (id: string, prefix = '') => call(`/defects/${id}/accept`, 'POST', { prefix }),
   reject: (id: string, input: { keepChanges: boolean; reason?: string }) => call(`/defects/${id}/reject`, 'POST', input),
   pass: (id: string, reason: string) => call(`/defects/${id}/pass`, 'POST', { reason }),
   reprocess: (id: string) => call(`/defects/${id}/reprocess`, 'POST'),

@@ -65,6 +65,11 @@ class PassInput(ApiModel):
     reason: str
 
 
+class AcceptInput(ApiModel):
+    #: 提交信息的前缀,不填就没有。方括号由系统加,这里只填文字
+    prefix: str = Field(default="", max_length=60)
+
+
 class SettingsInput(ApiModel):
     settings: AppSettings
     #: 新的 Jenkins Token;为空表示不改。它会写进系统钥匙串,不会出现在任何返回里
@@ -191,8 +196,8 @@ async def recheck(defect_id: str, commands: CommandsDep):
 
 
 @router.post("/defects/{defect_id}/accept")
-async def accept(defect_id: str, commands: CommandsDep):
-    await commands.accept(defect_id)
+async def accept(defect_id: str, commands: CommandsDep, body: AcceptInput | None = None):
+    await commands.accept(defect_id, body.prefix if body else "")
     return OK
 
 

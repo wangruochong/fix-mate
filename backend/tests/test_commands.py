@@ -468,7 +468,7 @@ class TestAcceptFailure:
             calls = 0
             forgotten: ClassVar[list[str]] = []
 
-            async def accept(self, defect, on_progress):
+            async def accept(self, defect, on_progress, prefix=""):
                 Accepter.calls += 1
                 if Accepter.calls <= fail_times:
                     raise AcceptFailed(3, "推送到远端失败:网络不通")

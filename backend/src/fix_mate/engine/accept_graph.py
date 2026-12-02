@@ -64,6 +64,8 @@ class AcceptState(TypedDict):
     defect_id: str
     #: 要放进 main 的修复提交(临时分支上那个)
     fix_commit: str
+    #: 放进 main 的提交信息。为空就沿用修复提交原来的信息
+    message: str | None
     #: 缺陷所属项目,决定用 Jenkins 的哪个 job 打包
     project: str | None
 
@@ -82,7 +84,7 @@ class AcceptNodes:
 
     async def cherry_pick(self, state: AcceptState) -> None:
         async def act(record: AcceptRecord) -> None:
-            record.picked_commit = await self._workspace.cherry_pick(state["fix_commit"])
+            record.picked_commit = await self._workspace.cherry_pick(state["fix_commit"], state["message"])
 
         await self._step(state, 1, act)
 
@@ -92,7 +94,7 @@ class AcceptNodes:
     async def push(self, state: AcceptState) -> None:
         async def act(record: AcceptRecord) -> None:
             # 传的是原来的修复提交:推送被拒绝需要重新放一次时,要用它
-            record.pushed_commit = await self._workspace.push_main(state["fix_commit"])
+            record.pushed_commit = await self._workspace.push_main(state["fix_commit"], state["message"])
 
         await self._step(state, 3, act)
 

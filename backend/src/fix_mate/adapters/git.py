@@ -24,6 +24,22 @@ from fix_mate.engine.external import FinishedBranch, PreparedBranch
 _DEFECT_ID = re.compile(r"[A-Za-z]+-\d+")
 
 
+def commit_message(defect_id: str, title: str, prefix: str = "") -> str:
+    """接受时放进主分支的提交信息:`[前缀][缺陷编号]标题`,没有前缀就是 `[缺陷编号]标题`。
+
+    前缀来自用户输入,会拼进 git 提交信息:压成一行、去掉方括号,免得有人注入多行内容或伪造格式。
+    """
+    prefix = " ".join(prefix.replace("[", " ").replace("]", " ").split())
+    title = " ".join(title.split())
+    return f"[{prefix}][{defect_id}]{title}" if prefix else f"[{defect_id}]{title}"
+
+
+def fixmate_author(name: str) -> str:
+    """FixMate 代用户提交时的作者名:`用户名-fixmate`。读不到用户名就只叫 FixMate。"""
+    name = name.strip()
+    return f"{name}-fixmate" if name else "FixMate"
+
+
 def main_refspec(remote: str, branch: str) -> str:
     """只取主分支的引用。FixMate 只用 <远端>/<主分支>:大项目有几十个分支和上千个标签,全取会很慢甚至超时。"""
     return f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}"
@@ -54,7 +70,10 @@ class GitWorkspace:
         main_branch: str = "main",
         remote: str = "origin",
         env: dict[str, str] | None = None,
+        author: str | None = None,
     ):
+        #: 接受时提交的作者名(同时是提交者)。邮箱沿用 git 配置里用户自己的,所以提交仍归在用户账号名下
+        self._author = author
         self._repo = repo
         self._worktrees_dir = worktrees_dir
         self._main = main_branch
@@ -131,16 +150,16 @@ class GitWorkspace:
             await self._git("checkout", self._main)
             await self._git("merge", "--ff-only", f"{self._remote}/{self._main}")
 
-    async def cherry_pick(self, commit: str) -> str:
+    async def cherry_pick(self, commit: str, message: str | None = None) -> str:
         async with self._lock:
-            return await self._cherry_pick(commit)
+            return await self._cherry_pick(commit, message)
 
-    async def push_main(self, commit: str) -> str:
+    async def push_main(self, commit: str, message: str | None = None) -> str:
         async with self._lock:
             # 推送前再确认修复确实在 main 里。专属仓库可能在两步之间被整理过(重置到远端),
             # 此时之前「已放进 main」的记录就不成立了,推送一个没有修复的 main 会让后面的打包白做
             if not await self._already_applied(commit):
-                await self._cherry_pick(commit)
+                await self._cherry_pick(commit, message)
             try:
                 await self._push()
                 return await self._rev("HEAD")
@@ -149,7 +168,7 @@ class GitWorkspace:
                 # 不强推:强推会覆盖别人的提交。
                 await self._fetch_main()
                 await self._git("reset", "--hard", f"{self._remote}/{self._main}")
-                await self._cherry_pick(commit)
+                await self._cherry_pick(commit, message)
                 await self._push()
                 return await self._rev("HEAD")
 
@@ -170,13 +189,22 @@ class GitWorkspace:
         marks = await self._git("cherry", "HEAD", commit, f"{commit}~1")
         return any(line.startswith("- ") for line in marks.splitlines())
 
-    async def _cherry_pick(self, commit: str) -> str:
+    async def _cherry_pick(self, commit: str, message: str | None = None) -> str:
         if await self._already_applied(commit):
             return await self._rev("HEAD")
         try:
-            await self._git("cherry-pick", commit)
+            if message is None:
+                await self._git("cherry-pick", commit)
+            else:
+                # 不能直接 cherry-pick:那样会沿用原提交的信息和作者。先只放改动,再用接受时的信息和作者提交。
+                # 原提交(用户审核过的那个)和它所在的分支都不动。
+                await self._git("cherry-pick", "-n", commit)
+                await self._git(*self._commit_args(message), env=self._author_env())
         except GitError as e:
-            await self._git("cherry-pick", "--abort", check=False)  # 无论如何回到干净状态
+            # 无论如何回到干净状态。cherry-pick -n 冲突时不会留下进行中的 cherry-pick,--abort 清不掉,
+            # 所以再用 reset --hard 兜底(主工作区只有这次放进来的改动,没有别的未提交内容)
+            await self._git("cherry-pick", "--abort", check=False)
+            await self._git("reset", "--hard", "HEAD", check=False)
             raise ConflictError(f"提交 {commit[:7]} 与 {self._main} 上的最新代码冲突:{e}") from e
         return await self._rev("HEAD")
 
@@ -205,6 +233,14 @@ class GitWorkspace:
         await self._git("add", "-A", cwd=path)
         if (await self._git("status", "--porcelain", cwd=path)).strip():
             await self._git(*self._commit_args(message), cwd=path)
+
+    def _author_env(self) -> dict[str, str]:
+        if not self._author:
+            return {}
+        return {
+            "GIT_AUTHOR_NAME": self._author,
+            "GIT_COMMITTER_NAME": self._author,
+        }
 
     @staticmethod
     def _commit_args(message: str) -> list[str]:
@@ -235,13 +271,15 @@ class GitWorkspace:
         )  # fmt: skip
         return await proc.wait() == 0
 
-    async def _git(self, *args: str, cwd: Path | None = None, check: bool = True) -> str:
-        """运行一条 git 命令,返回标准输出。失败时抛出带原因的 GitError。"""
+    async def _git(
+        self, *args: str, cwd: Path | None = None, check: bool = True, env: dict[str, str] | None = None
+    ) -> str:
+        """运行一条 git 命令,返回标准输出。失败时抛出带原因的 GitError。env 是在基础环境上额外加的变量。"""
         proc = await asyncio.create_subprocess_exec(
             "git",
             *args,
             cwd=cwd or self._repo,
-            env=self._env,
+            env={**self._env, **env} if env else self._env,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
