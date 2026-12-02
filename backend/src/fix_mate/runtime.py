@@ -109,7 +109,7 @@ class Runtime:
         self._dev_jenkins = FakeJenkins(delay=1.0 / startup.stub_speed)
         self._dev_feishu = FakeFeishu()
         self.dev_fakes = DevFakes(self._dev_jenkins, self._dev_feishu)
-        self.feishu = FeishuProject(space=lambda: self.setup.settings().feishu_space)
+        self.feishu = self._new_feishu()
 
         self._secrets = self._overrides.secrets or (MemorySecrets() if startup.dev else KeychainSecrets())
         self.setup = SetupService(
@@ -120,6 +120,13 @@ class Runtime:
             sync_status=self.sync_status,
             engine_running=lambda: self.engine is not None,
             feishu=self.feishu,
+        )
+
+    def _new_feishu(self) -> FeishuProject:
+        # 项目名取自设置里的 Jenkins 项目:缺陷属于哪个项目,要和打包用哪个 job 对得上
+        return FeishuProject(
+            space=lambda: self.setup.settings().feishu_space,
+            projects=lambda: [p.key for p in self.setup.settings().jenkins_projects],
         )
 
     # ------------------------------------------------------------ 生命周期

@@ -1,46 +1,138 @@
 """飞书适配器的测试:用假的 meegle 命令输出,不联网、不需要安装 meegle。
 
-注意:meegle 返回的 JSON 结构在官方资料里没有完整示例,这里的假输出是按资料推断的。
-第一次用真实飞书联调时,要拿真实输出核对这些假设(见 docs/design.md 的飞书一节)。
+假输出的结构来自对真实空间(TP项目管理)的只读查询,不是推测:字段的 key 和名称、查询结果的
+`data.<分组>[].moql_field_list[]`、流转命令的 `transition[]`、元数据里的 `option[]` 都是真实的样子。
+内容(标题、人名)做了精简。
 """
 
 import json
 
 import pytest
 
-from fix_mate.adapters.feishu import FeishuError, FeishuProject, _build_query
+from fix_mate.adapters.feishu import FeishuError, FeishuProject, _build_query, decide_project
 from fix_mate.adapters.shell import CommandNotFound, CommandResult, CommandTimeout
 
-PROJECT = {"project_key": "tp000", "name": "TP项目管理"}
-FIELDS = [
-    {"field_key": "name", "field_name": "缺陷名称"},
-    {"field_key": "description", "field_name": "缺陷描述"},
-    {"field_key": "issue_type", "field_name": "缺陷类型"},
-    {"field_key": "priority", "field_name": "优先级"},
-    {"field_key": "related_story", "field_name": "关联需求"},
-    {"field_key": "story_project", "field_name": "关联需求的所属项目"},
-    {"field_key": "story_version", "field_name": "关联需求的规划版本"},
-    {"field_key": "version_no", "field_name": "版本号"},
-    {"field_key": "reporter_f", "field_name": "报告人"},
-    {"field_key": "resolve_status", "field_name": "Resolve状态"},
+SPACE = "658a7b2fd64ac0c13e4b6cf8"
+ME = "7316742282626039812"
+PROJECT = {"name": "TP项目管理", "project_key": SPACE, "simple_name": "tp000"}
+
+#: 缺陷的字段(真实的 key 和显示名)
+ISSUE_FIELDS = [
+    {"field_key": "name", "field_name": "名称", "field_type": "text"},
+    {"field_key": "description", "field_name": "任务描述", "field_type": "multi_text"},
+    {"field_key": "template", "field_name": "缺陷类型", "field_type": "_work_item_template"},
+    {"field_key": "priority", "field_name": "优先级", "field_type": "select"},
+    {"field_key": "_field_linked_story", "field_name": "关联需求", "field_type": "workitem_related_select"},
+    {"field_key": "planning_version", "field_name": "规划版本", "field_type": "workitem_related_select"},
+    {"field_key": "start_time", "field_name": "提出时间", "field_type": "date"},
+    {"field_key": "field_554c7b", "field_name": "所属项目", "field_type": "workitem_related_multi_select"},
+    {"field_key": "field_554c7b", "field_name": "所属项目", "field_type": "workitem_related_multi_select"},
+    {
+        "field_key": "field_42747f",
+        "field_name": "Resolve状态",
+        "field_type": "select",
+        "option": [
+            {"option_id": "9c15rd_pn", "option_name": "已解决"},
+            {"option_id": "5_cd20i45", "option_name": "不是问题"},
+            {"option_id": "ip36c3ibt", "option_name": "下个版本修复"},
+        ],
+    },
 ]
-ROW = {
-    "work_item_id": 7062131562,
-    "created_at": 1785400000000,
-    "name": "【前妻】以后改,连续合成两个最高级物品",
-    "description": "【现象】剧情和砸冰块同时出现",
-    "issue_type": {"label": "Bug"},
-    "priority": {"label": "Major"},
-    "related_story": "【TP1】赛季29",
-    "story_project": {"label": "TP1"},
-    "story_version": "(TP1)7.27-7.31发版计划",
-    "version_no": "225242",
-    "reporter_f": {"name_cn": "张德宁"},
-}
+ROLES = [
+    {"role_id": "reporter", "role_name": "报告人"},
+    {"role_id": "operator", "role_name": "经办人"},
+    {"role_id": "role_9daf93", "role_name": "处理人"},
+]
+STORY_PROJECT_FIELD = {"field_key": "field_b1035c", "field_name": "所属项目", "field_type": "workitem_related_select"}
+REPORTER_COLUMN = f"__role_{SPACE}_issue_reporter"
 
 
 def ok(data) -> CommandResult:
     return CommandResult(0, json.dumps(data, ensure_ascii=False), "")
+
+
+# ---- 构造查询结果的一行(真实结构:moql_field_list,每项带 value_type)
+
+
+def text(key, value):
+    return {"key": key, "value": {"string_value": value}, "value_type": "string_value"}
+
+
+def pair(key, label, option_key="k"):
+    return {
+        "key": key,
+        "value": {"key_label_value": {"key": option_key, "label": label}},
+        "value_type": "key_label_value",
+    }
+
+
+def status(label):
+    return {
+        "key": "work_item_status",
+        "value": {"key_label_value_list": [{"key": label, "label": label}]},
+        "value_type": "key_label_value_list",
+    }
+
+
+def reporter(name):
+    return {
+        "key": REPORTER_COLUMN,
+        "value": {"user_value_list": [{"user_key": "u9", "name_cn": name, "email": ""}]},
+        "value_type": "user_value_list",
+    }
+
+
+def row(
+    work_item_id=7062131562,
+    *,
+    name="【前妻】连续合成两个最高级物品",
+    kind="Bug",
+    priority="Major",
+    story=None,
+    version=None,
+    own_project=None,
+):
+    fields = [
+        {"key": "work_item_id", "value": {"long_value": work_item_id}, "value_type": "long_value"},
+        text("name", name),
+        text("description", "【现象】剧情和砸冰块同时出现"),
+        pair("template", kind),
+        pair("priority", priority),
+        text("start_time", "2026-07-30"),
+        status("OPEN"),
+        reporter("张德宁"),
+    ]
+    if story:
+        fields.append(pair("_field_linked_story", story[1], str(story[0])))
+    if version:
+        fields.append(pair("planning_version", version))
+    if own_project:
+        labels = [own_project] if isinstance(own_project, str) else own_project
+        fields.append(
+            {
+                "key": "field_554c7b",
+                "value": {"key_label_value_list": [{"key": str(i), "label": x} for i, x in enumerate(labels)]},
+                "value_type": "key_label_value_list",
+            }
+        )
+    return {"moql_field_list": fields}
+
+
+def result(*rows, count=None, session="sess", group="1"):
+    return {
+        "data": {group: list(rows)},
+        "list": [{"count": count if count is not None else len(rows), "group_infos": [{"group_id": group}]}],
+        "session_id": session,
+    }
+
+
+def story_detail(project_names):
+    value = (
+        [{"id": i, "name": n} for i, n in enumerate(project_names)]
+        if len(project_names) > 1
+        else ({"id": 1, "name": project_names[0]} if project_names else None)
+    )
+    return {"work_item_fields": [{"key": "field_b1035c", "name": "所属项目", "value": value}]}
 
 
 class FakeMeegle:
@@ -49,22 +141,27 @@ class FakeMeegle:
     def __init__(self, **responses):
         self.calls: list[list[str]] = []
         self.responses: dict[str, object] = {
-            "project search": ok({"list": [PROJECT]}),
-            "user me": ok({"user_key": "u123"}),
-            "workitem meta-fields": ok({"list": FIELDS}),
-            "workitem meta-roles": ok({"list": [{"role_name": "经办人", "role_id": "operator"}]}),
-            "workitem query": ok({"list": [{"count": 1, "group_infos": [{"group_id": "1"}]}], "session_id": "s1"}),
+            "project search": ok({"projects": [PROJECT], "pagination": {"has_more": False}}),
+            "user me": ok({"user_key": ME, "name_cn": "王若冲"}),
+            "workitem meta-fields": self._meta_fields,
+            "workitem meta-roles": ok({"list": ROLES}),
+            "workitem query": ok(result(row())),
+            "workitem get": lambda args: ok(story_detail(["TP1"])),
             **responses,
         }
+
+    @staticmethod
+    def _meta_fields(args):
+        if "story" in args:
+            return ok({"list": [STORY_PROJECT_FIELD], "pagination": {"has_more": False}})
+        return ok({"list": ISSUE_FIELDS, "pagination": {"has_more": False}})
 
     async def __call__(self, args: list[str], timeout: float) -> CommandResult:
         self.calls.append(args)
         response = self.responses.get(" ".join(args[:2]), CommandResult(1, "", f"unexpected: {args}"))
         if isinstance(response, Exception):
             raise response
-        if callable(response):
-            return response(args)
-        return response  # type: ignore[return-value]
+        return response(args) if callable(response) else response  # type: ignore[return-value]
 
     def commands(self) -> list[str]:
         return [" ".join(c[:2]) for c in self.calls]
@@ -73,34 +170,33 @@ class FakeMeegle:
         return [c for c in self.calls if " ".join(c[:2]) == command]
 
 
-def feishu(fake: FakeMeegle, space="TP项目管理") -> FeishuProject:
-    return FeishuProject(space=lambda: space, runner=fake)
+def option(call: list[str], flag: str) -> str:
+    return call[call.index(flag) + 1]
 
 
-def with_rows(*rows, count=None) -> dict:
-    return {
-        "workitem query": lambda args: ok(
-            {"list": [{"count": count or len(rows), "group_infos": [{"group_id": "1"}]}], "session_id": "s1"}
-            if "--mql" in args
-            else {}
-        )
-    }
+def feishu(fake: FakeMeegle, space="TP项目管理", projects=("TP1", "TP4")) -> FeishuProject:
+    return FeishuProject(space=lambda: space, projects=lambda: list(projects), runner=fake)
 
 
 class TestQuery:
-    def test_matches_the_pending_view_and_never_reads_everything(self):
-        mql = _build_query("tp000", {"name": "name"}, "__经办人", "u123")
-        assert "array_contains(`__经办人`, '<id:u123>')" in mql
-        for status in ("OPEN", "需要更新资源", "REOPENED", "已修改未提交"):
-            assert f"'{status}'" in mql
+    async def test_matches_the_pending_view_and_never_reads_everything(self):
+        fake = FakeMeegle()
+        await feishu(fake).fetch_assigned()
+        mql = option(fake.args_of("workitem query")[0], "--mql")
+        assert f"array_contains(`__经办人`, '<id:{ME}>')" in mql
+        for s in ("OPEN", "需要更新资源", "REOPENED", "已修改未提交"):
+            assert f"'{s}'" in mql
         assert "RESOLVED" not in mql and "CLOSED" not in mql  # 不含已处理完的
+        assert f"FROM `{SPACE}`.`issue`" in mql  # 用的是空间 key,不是名称
 
     async def test_field_keys_come_from_metadata_not_from_guessing(self):
         fake = FakeMeegle()
         await feishu(fake).fetch_assigned()
-        query = fake.args_of("workitem query")[0]
-        mql = query[query.index("--mql") + 1]
-        assert "`story_project`" in mql and "`issue_type`" in mql  # 用的是元数据里的真实 key
+        mql = option(fake.args_of("workitem query")[0], "--mql")
+        for key in ("template", "_field_linked_story", "planning_version", "start_time"):
+            assert f"`{key}`" in mql
+        # 报告人是角色:查询里写 `__报告人`,而返回的结果里这一列叫 __role_<空间>_issue_reporter(真实行为)
+        assert "`__报告人`" in mql
 
     async def test_every_call_asks_for_json(self):
         fake = FakeMeegle()
@@ -112,99 +208,210 @@ class TestQuery:
         f = feishu(fake)
         await f.fetch_assigned()
         await f.fetch_assigned()
-        assert len(fake.args_of("workitem meta-fields")) == 1 and len(fake.args_of("project search")) == 1
+        assert len(fake.args_of("workitem meta-roles")) == 1 and len(fake.args_of("project search")) == 1
+
+    def test_the_query_text(self):
+        from fix_mate.adapters.feishu import _Meta
+
+        meta = _Meta("p", {"name": "name", "type": "template"}, {"经办人": "operator"}, None, None)
+        mql = _build_query("p", meta, "u1")
+        assert mql.startswith("SELECT `work_item_id`, `name`, `template` FROM `p`.`issue` WHERE")
 
 
 class TestMapping:
-    async def test_a_defect_is_mapped_with_its_project(self):
-        fake = FakeMeegle(**{"workitem query": ok({"list": [ROW, {"count": 1, "group_infos": [{"group_id": "1"}]}]})})
-        fake.responses["workitem query"] = ok({"list": [{**ROW}]})
+    async def test_a_defect_is_mapped_from_the_real_structure(self):
+        fake = FakeMeegle(**{"workitem query": ok(result(row(story=(7014589669, "【TP1】赛季29-前妻的博弈"))))})
         defects = await feishu(fake).fetch_assigned()
         assert len(defects) == 1
         d = defects[0]
-        assert d.id == "BUG-7062131562" and d.project == "TP1" and d.state == "queued"
+        assert d.id == "BUG-7062131562" and d.state == "queued"
         assert (d.type, d.priority, d.reporter) == ("Bug", "Major", "张德宁")
-        assert d.requirement == "【TP1】赛季29" and d.version == "(TP1)7.27-7.31发版计划"
-        assert d.created_at.year == 2026
+        assert d.title == "【前妻】连续合成两个最高级物品" and d.requirement == "【TP1】赛季29-前妻的博弈"
+        assert d.created_at.year == 2026 and d.created_at.month == 7
+        assert "剧情和砸冰块" in d.description
 
-    async def test_a_defect_without_a_requirement_has_no_project(self):
-        row = {**ROW, "related_story": None, "story_project": None}
-        fake = FakeMeegle(**{"workitem query": ok({"list": [row]})})
-        assert (await feishu(fake).fetch_assigned())[0].project is None
+    async def test_the_legacy_type_has_a_longer_name_in_feishu(self):
+        legacy = row(kind="历史遗留问题/老功能线上问题")
+        fake = FakeMeegle(**{"workitem query": ok(result(legacy))})
+        assert (await feishu(fake).fetch_assigned())[0].type == "历史遗留问题"
 
     async def test_unsupported_types_and_priorities_are_skipped_not_fatal(self):
-        bad_type = {**ROW, "work_item_id": 1, "issue_type": {"label": "优化"}}
-        bad_priority = {**ROW, "work_item_id": 2, "priority": {"label": "P0"}}
-        fake = FakeMeegle(**{"workitem query": ok({"list": [bad_type, bad_priority, ROW]})})
-        assert [d.id for d in await feishu(fake).fetch_assigned()] == ["BUG-7062131562"]
+        rows = [row(1, kind="优化"), row(2, priority="P0"), row(3)]
+        fake = FakeMeegle(**{"workitem query": ok(result(*rows))})
+        assert [d.id for d in await feishu(fake).fetch_assigned()] == ["BUG-3"]
 
-    async def test_a_row_may_carry_fields_as_a_list(self):
-        row = {"work_item_id": 9, "created_at": 1785400000000, "fields": [
-            {"field_key": "name", "field_value": "标题"},
-            {"field_key": "issue_type", "field_value": {"label": "历史遗留问题"}},
-            {"field_key": "priority", "field_value": {"label": "Minor"}},
-            {"field_key": "reporter_f", "field_value": {"name_cn": "李辰"}},
-        ]}  # fmt: skip
-        fake = FakeMeegle(**{"workitem query": ok({"list": [row]})})
+    async def test_the_planned_version_is_optional(self):
+        fake = FakeMeegle(**{"workitem query": ok(result(row(version="(TP1)7.27-7.31发版计划")))})
+        assert (await feishu(fake).fetch_assigned())[0].version == "(TP1)7.27-7.31发版计划"
+        fake = FakeMeegle(**{"workitem query": ok(result(row()))})
+        assert (await feishu(fake).fetch_assigned())[0].version == ""
+
+
+class TestProject:
+    """项目的判断规则(用户定的):先看关联需求的所属项目,否则看需求名称里有没有已配置的项目名,都没有就跳过。"""
+
+    async def test_the_requirements_own_project_comes_first(self):
+        fake = FakeMeegle(**{
+            "workitem query": ok(result(row(story=(7014589669, "【TP4】移植")))),
+            "workitem get": lambda args: ok(story_detail(["TP1"])),
+        })  # fmt: skip
         d = (await feishu(fake).fetch_assigned())[0]
-        assert (d.title, d.type, d.priority, d.reporter) == ("标题", "历史遗留问题", "Minor", "李辰")
+        assert d.project == "TP1" and d.skip_reason is None  # 需求的所属项目优先于名称里的 TP4
+
+    async def test_otherwise_the_name_of_the_requirement_decides(self):
+        fake = FakeMeegle(**{
+            "workitem query": ok(result(row(story=(7002463826, "【TP4】移植:28赛季主棋盘")))),
+            "workitem get": lambda args: ok(story_detail([])),  # 需求没有标明所属项目
+        })  # fmt: skip
+        d = (await feishu(fake).fetch_assigned())[0]
+        assert d.project == "TP4" and d.skip_reason is None
+
+    async def test_no_requirement_and_no_own_project_means_the_defect_is_skipped_with_a_reason(self):
+        d = (await feishu(FakeMeegle()).fetch_assigned())[0]
+        assert d.project is None
+        assert "缺少所属项目信息" in d.skip_reason and "没有关联需求" in d.skip_reason
+        assert "缺陷自己的「所属项目」也没有填" in d.skip_reason
+
+    async def test_the_defects_own_project_is_the_last_resort(self):
+        """没有关联需求的缺陷常常只填了自己的「所属项目」(真实数据里的三条历史遗留问题就是这样)。"""
+        fake = FakeMeegle(**{"workitem query": ok(result(row(own_project="TP4")))})
+        d = (await feishu(fake).fetch_assigned())[0]
+        assert d.project == "TP4" and d.skip_reason is None
+        assert len(fake.args_of("workitem get")) == 0  # 没有关联需求,不需要查需求
+
+    async def test_the_requirement_beats_the_defects_own_project(self):
+        fake = FakeMeegle(
+            **{
+                "workitem query": ok(result(row(story=(1, "x"), own_project="TP4"))),
+                "workitem get": lambda args: ok(story_detail(["TP1"])),
+            }
+        )
+        assert (await feishu(fake).fetch_assigned())[0].project == "TP1"
+
+    async def test_the_name_of_the_requirement_beats_the_defects_own_project(self):
+        fake = FakeMeegle(
+            **{
+                "workitem query": ok(result(row(story=(1, "【TP1】某需求"), own_project="TP4"))),
+                "workitem get": lambda args: ok(story_detail([])),
+            }
+        )
+        assert (await feishu(fake).fetch_assigned())[0].project == "TP1"
+
+    async def test_several_own_projects_do_not_guess(self):
+        fake = FakeMeegle(**{"workitem query": ok(result(row(own_project=["TP1", "TP4"])))})
+        d = (await feishu(fake).fetch_assigned())[0]
+        assert d.project is None and d.skip_reason
+
+    async def test_a_requirement_with_no_project_and_an_unknown_name_is_skipped(self):
+        fake = FakeMeegle(**{
+            "workitem query": ok(result(row(story=(1, "【海外】某需求")))),
+            "workitem get": lambda args: ok(story_detail([])),
+        })  # fmt: skip
+        d = (await feishu(fake).fetch_assigned())[0]
+        assert d.project is None and "没有标明所属项目" in d.skip_reason and "TP1、TP4" in d.skip_reason
+
+    async def test_a_requirement_with_several_projects_does_not_guess(self):
+        fake = FakeMeegle(**{
+            "workitem query": ok(result(row(story=(1, "【海外】某需求")))),
+            "workitem get": lambda args: ok(story_detail(["TP1", "TP4"])),
+        })  # fmt: skip
+        assert (await feishu(fake).fetch_assigned())[0].project is None
+
+    async def test_a_requirement_shared_by_several_defects_is_only_looked_up_once(self):
+        fake = FakeMeegle(
+            **{"workitem query": ok(result(row(1, story=(5, "x")), row(2, story=(5, "x")), row(3, story=(5, "x"))))}
+        )
+        defects = await feishu(fake).fetch_assigned()
+        assert len(fake.args_of("workitem get")) == 1 and [d.project for d in defects] == ["TP1"] * 3
+
+    def test_the_rules_in_isolation(self):
+        known = ["TP1", "TP4"]
+        assert decide_project("TP1", "【TP4】x", "TP4", known) == ("TP1", None)
+        assert decide_project(None, "【TP4】x", "TP1", known) == ("TP4", None)
+        assert decide_project(None, "【tp4】x", None, known) == ("TP4", None)  # 不分大小写
+        assert decide_project(None, "", "TP1", known) == ("TP1", None)
+        project, reason = decide_project(None, "", None, known)
+        assert project is None and reason
+        _, reason = decide_project(None, "【TP1】和【TP4】", "TP1", known)
+        assert "同时出现了多个项目名" in reason  # 名称有歧义时不去猜,也不偷偷改用自己的所属项目
+        _, reason = decide_project(None, "x", None, [])
+        assert "还没有配置任何项目" in reason
+
+    def test_a_longer_project_name_wins_over_the_one_it_contains(self):
+        assert decide_project(None, "【TP10】x", None, ["TP1", "TP10"]) == ("TP10", None)
+
+    async def test_the_project_names_are_the_configured_ones(self):
+        fake = FakeMeegle(**{"workitem query": ok(result(row(story=(1, "【ABC】x"))))})
+        fake.responses["workitem get"] = lambda args: ok(story_detail([]))
+        d = (await feishu(fake, projects=("ABC",)).fetch_assigned())[0]
+        assert d.project == "ABC"
 
 
 class TestPaging:
     async def test_all_pages_are_fetched_with_the_session(self):
         def respond(args):
             if "--mql" in args:  # 首页:带总数、分组和 session_id
-                return ok({"list": [{"count": 120, "group_infos": [{"group_id": "7"}]}], "session_id": "sess"})
-            page = json.loads(args[args.index("--group-pagination-list") + 1])[0]["page_num"]
-            return ok({"list": [{**ROW, "work_item_id": 100 + page}]})  # 翻页:只有数据行
+                return ok(result(row(1), count=120, session="sess", group="7"))
+            page = json.loads(option(args, "--group-pagination-list"))[0]["page_num"]
+            return ok({"data": {"7": [row(100 + page)]}})  # 翻页:只有数据
 
         fake = FakeMeegle(**{"workitem query": respond})
         defects = await feishu(fake).fetch_assigned()
         queries = fake.args_of("workitem query")
         assert len(queries) == 3  # 120 条 = 3 页(每页 50)
-        assert "--mql" not in queries[1] and queries[1][queries[1].index("--session-id") + 1] == "sess"
-        assert json.loads(queries[2][queries[2].index("--group-pagination-list") + 1]) == [
-            {"group_id": "7", "page_num": 3}
-        ]
-        assert {d.id for d in defects} == {"BUG-102", "BUG-103"}  # 第 2、3 页的数据
+        assert "--mql" not in queries[1] and option(queries[1], "--session-id") == "sess"
+        assert json.loads(option(queries[2], "--group-pagination-list")) == [{"group_id": "7", "page_num": 3}]
+        assert {d.id for d in defects} == {"BUG-1", "BUG-102", "BUG-103"}
 
 
 class TestSpace:
     async def test_unknown_space(self):
-        fake = FakeMeegle(**{"project search": ok({"list": []})})
+        fake = FakeMeegle(**{"project search": ok({"projects": []})})
         with pytest.raises(FeishuError, match="找不到飞书空间「TP项目管理」"):
             await feishu(fake).fetch_assigned()
 
     async def test_ambiguous_space_is_never_guessed(self):
-        """没有名称完全一致的,又匹配到多个:不猜,让用户写准确。"""
-        fake = FakeMeegle(**{"project search": ok({"list": [
-            {"project_key": "a", "name": "TP项目管理-海外"}, {"project_key": "b", "name": "TP项目管理-国内"},
-        ]})})  # fmt: skip
+        other = [{"project_key": "a", "name": "TP项目管理-海外"}, {"project_key": "b", "name": "TP项目管理-国内"}]
+        fake = FakeMeegle(**{"project search": ok({"projects": other})})
         with pytest.raises(FeishuError, match="匹配到多个"):
             await feishu(fake).fetch_assigned()
-        assert fake.args_of("workitem query") == []  # 没有往下查
+        assert fake.args_of("workitem query") == []
 
     async def test_an_exact_name_wins_over_partial_matches(self):
-        fake = FakeMeegle(**{"project search": ok({"list": [{"project_key": "x", "name": "TP项目管理2"}, PROJECT]})})
-        await feishu(fake).fetch_assigned()
-        assert (
-            fake.args_of("workitem meta-fields")[0][fake.args_of("workitem meta-fields")[0].index("--project-key") + 1]
-            == "tp000"
+        fake = FakeMeegle(
+            **{"project search": ok({"projects": [{"project_key": "x", "name": "TP项目管理2"}, PROJECT]})}
         )
+        await feishu(fake).fetch_assigned()
+        assert option(fake.args_of("workitem query")[0], "--project-key") == SPACE
+
+    async def test_the_space_may_be_given_by_its_short_name(self):
+        await feishu(FakeMeegle(), space="tp000").fetch_assigned()
 
     async def test_no_space_configured(self):
         with pytest.raises(FeishuError, match="还没有设置飞书空间"):
             await feishu(FakeMeegle(), space="").fetch_assigned()
 
     async def test_missing_required_fields(self):
-        fake = FakeMeegle(**{"workitem meta-fields": ok({"list": [{"field_key": "name", "field_name": "缺陷名称"}]})})
+        fake = FakeMeegle(**{"workitem meta-fields": ok({"list": [ISSUE_FIELDS[0]], "pagination": {}})})
         with pytest.raises(FeishuError, match="找不到这些字段"):
             await feishu(fake).fetch_assigned()
 
     async def test_missing_assignee_role(self):
-        fake = FakeMeegle(**{"workitem meta-roles": ok({"list": [{"role_name": "报告人"}]})})
+        fake = FakeMeegle(**{"workitem meta-roles": ok({"list": [{"role_id": "reporter", "role_name": "报告人"}]})})
         with pytest.raises(FeishuError, match="找不到角色「经办人」"):
             await feishu(fake).fetch_assigned()
+
+    async def test_metadata_is_paged(self):
+        def respond(args):
+            if "story" in args:
+                return ok({"list": [STORY_PROJECT_FIELD], "pagination": {"has_more": False}})
+            if option(args, "--page-num") == "1":
+                return ok({"list": ISSUE_FIELDS[:3], "pagination": {"has_more": True}})
+            return ok({"list": ISSUE_FIELDS[3:], "pagination": {"has_more": False}})
+
+        fake = FakeMeegle(**{"workitem meta-fields": respond})
+        await feishu(fake).fetch_assigned()
+        assert len(fake.args_of("workitem meta-fields")) == 3  # 缺陷 2 页 + 需求 1 页
 
 
 class TestFailures:
@@ -240,13 +447,13 @@ class TestFailures:
 class TestCheck:
     async def test_ok(self):
         fake = FakeMeegle(**{"auth status": ok({"authenticated": True, "host": "project.feishu.cn"})})
-        result = await feishu(fake).check()
-        assert result.status == "ok" and "TP项目管理" in result.detail
+        result_ = await feishu(fake).check()
+        assert result_.status == "ok" and "TP项目管理" in result_.detail
 
     async def test_not_logged_in(self):
         fake = FakeMeegle(**{"auth status": ok({"authenticated": False, "reason": "no local token"})})
-        result = await feishu(fake).check()
-        assert result.status == "failed" and "meegle auth login" in result.detail
+        result_ = await feishu(fake).check()
+        assert result_.status == "failed" and "meegle auth login" in result_.detail
 
     async def test_expired_login(self):
         fake = FakeMeegle(**{"auth status": ok({"authenticated": False, "reason": "token rejected by server"})})
@@ -262,67 +469,123 @@ class TestCheck:
         assert set(fake.commands()) <= {"auth status", "project search"}
 
 
-TRANSITIONS = {"connections": [
-    {"source_state_key": "OPEN", "target_state_key": "RESOLVED", "transition_id": 55},
-    {"source_state_key": "OPEN", "target_state_key": "NEED_RES", "transition_id": 56},
-]}  # fmt: skip
+#: 真实的流转列表(OPEN 状态下):需要更新资源、RESOLVED、已修改未提交
+TRANSITIONS = {
+    "state_key": "OPEN",
+    "state_name": "OPEN",
+    "transition": [
+        {"id": 11999423, "state_key": "IN PROGRESS", "state_name": "需要更新资源", "confirm_form": None},
+        {"id": 11999424, "state_key": "RESOLVED", "state_name": "RESOLVED", "confirm_form": [{"key": "field_42747f"}]},
+        {"id": 11999425, "state_key": "LKUJ5NQE4", "state_name": "已修改未提交", "confirm_form": None},
+    ],
+}
 
 
-def get_status(label):
-    return ok({"work_item_status": {"label": label}})
+def at(state):
+    return ok({"work_item_attribute": {"work_item_status": {"key": state, "name": state}}})
+
+
+def resolvable(state="OPEN", **extra):
+    return FakeMeegle(**{
+        "workitem get": at(state),
+        "workflow list-state-transitions": ok(TRANSITIONS),
+        "workitem update": ok({}),
+        "workflow transition-state": ok({}),
+        **extra,
+    })  # fmt: skip
 
 
 class TestMarkResolved:
-    async def test_transitions_with_the_required_resolve_reason(self):
-        fake = FakeMeegle(**{
-            "workitem get": get_status("OPEN"),
-            "workflow list-state-transitions": ok(TRANSITIONS),
-            "workflow transition-state": ok({}),
-        })  # fmt: skip
+    async def test_fills_the_required_resolve_status_and_then_transitions(self):
+        fake = resolvable()
         await feishu(fake).mark_resolved("BUG-7062131562")
-        call = fake.args_of("workflow transition-state")[0]
-        assert call[call.index("--work-item-id") + 1] == "7062131562"  # 回写的是飞书自己的 ID
-        assert call[call.index("--transition-id") + 1] == "55"
-        assert json.loads(call[call.index("--fields") + 1]) == [
-            {"field_key": "resolve_status", "field_value": "已解决"}
-        ]
+        order = [c for c in fake.commands() if c in ("workitem update", "workflow transition-state")]
+        assert order == ["workitem update", "workflow transition-state"]  # 必填项先写,再流转
+        update = fake.args_of("workitem update")[0]
+        assert option(update, "--work-item-id") == "7062131562"  # 回写的是飞书自己的 ID
+        # 选项要传 id 而不是文字:「已解决」是 9c15rd_pn
+        assert json.loads(option(update, "--fields")) == [{"field_key": "field_42747f", "field_value": "9c15rd_pn"}]
+        assert option(fake.args_of("workflow transition-state")[0], "--transition-id") == "11999424"
+
+    async def test_resolves_a_reopened_defect_using_its_own_transition(self):
+        transitions = {
+            "state_key": "REOPENED",
+            "state_name": "REOPENED",
+            "transition": [{**TRANSITIONS["transition"][1], "id": 12345}],
+        }
+        fake = resolvable("REOPENED", **{"workflow list-state-transitions": ok(transitions)})
+        await feishu(fake).mark_resolved("BUG-1")
+        assert option(fake.args_of("workflow transition-state")[0], "--transition-id") == "12345"
 
     async def test_already_resolved_is_a_success_and_writes_nothing(self):
-        fake = FakeMeegle(**{"workitem get": get_status("RESOLVED")})
+        fake = resolvable("RESOLVED")
         await feishu(fake).mark_resolved("BUG-1")
-        assert "workflow transition-state" not in fake.commands()
+        assert "workitem update" not in fake.commands() and "workflow transition-state" not in fake.commands()
 
-    async def test_no_way_to_resolve_explains_why(self):
-        fake = FakeMeegle(**{
-            "workitem get": get_status("CLOSED"),
-            "workflow list-state-transitions": ok({"connections": []}),
-        })  # fmt: skip
-        with pytest.raises(FeishuError, match="不能流转到 RESOLVED"):
+    async def test_no_way_to_resolve_explains_why_and_writes_nothing(self):
+        fake = resolvable("CLOSED", **{"workflow list-state-transitions": ok({"transition": []})})
+        with pytest.raises(FeishuError, match=r"不能流转到 RESOLVED.*当前状态:CLOSED"):
             await feishu(fake).mark_resolved("BUG-1")
-        assert "workflow transition-state" not in fake.commands()
+        assert "workitem update" not in fake.commands()
+
+    async def test_a_missing_resolve_option_is_reported_before_any_write(self):
+        fields = [f for f in ISSUE_FIELDS if f["field_key"] != "field_42747f"]
+        fields.append(
+            {
+                "field_key": "field_42747f",
+                "field_name": "Resolve状态",
+                "option": [{"option_id": "x", "option_name": "别的"}],
+            }
+        )
+        fake = resolvable(
+            **{
+                "workitem meta-fields": lambda a: ok(
+                    {"list": [STORY_PROJECT_FIELD] if "story" in a else fields, "pagination": {}}
+                )
+            }
+        )
+        with pytest.raises(FeishuError, match="找不到选项「已解决」"):
+            await feishu(fake).mark_resolved("BUG-1")
+        assert "workitem update" not in fake.commands()
 
     async def test_a_defect_that_did_not_come_from_feishu_is_refused_before_any_call(self):
         fake = FakeMeegle()
-        with pytest.raises(FeishuError, match="不是从飞书导入的"):
-            await feishu(fake).mark_resolved("BUG-abc")
-        with pytest.raises(FeishuError, match="不是从飞书导入的"):
-            await feishu(fake).comment("X-1", "#1")
-        assert fake.calls == []  # 一条命令都没有发出
+        for call in (feishu(fake).mark_resolved("BUG-abc"), feishu(fake).comment("X-1", "#1")):
+            with pytest.raises(FeishuError, match="不是从飞书导入的"):
+                await call
+        assert fake.calls == []
 
     async def test_a_failed_transition_is_reported(self):
-        fake = FakeMeegle(**{
-            "workitem get": get_status("OPEN"),
-            "workflow list-state-transitions": ok(TRANSITIONS),
-            "workflow transition-state": CommandResult(1, "", "required field missing"),
-        })  # fmt: skip
+        fake = resolvable(**{"workflow transition-state": CommandResult(1, "", "required field missing")})
         with pytest.raises(FeishuError, match="required field missing"):
             await feishu(fake).mark_resolved("BUG-1")
 
 
+class TestCheckWritable:
+    async def test_passes_when_the_defect_can_be_resolved(self):
+        fake = resolvable()
+        await feishu(fake).check_writable("BUG-1")
+        assert "workitem update" not in fake.commands() and "workflow transition-state" not in fake.commands()  # 只读
+
+    async def test_passes_when_already_resolved(self):
+        await feishu(resolvable("RESOLVED")).check_writable("BUG-1")
+
+    async def test_fails_when_it_cannot_be_resolved(self):
+        fake = resolvable(**{"workflow list-state-transitions": ok({"transition": []})})
+        with pytest.raises(FeishuError, match="不能流转到 RESOLVED"):
+            await feishu(fake).check_writable("BUG-1")
+
+    async def test_fails_when_not_logged_in(self):
+        fake = resolvable(**{"workitem get": CommandResult(1, "", "no local token")})
+        with pytest.raises(FeishuError, match="还没有登录"):
+            await feishu(fake).check_writable("BUG-1")
+
+
 class TestComment:
-    async def test_writes_the_version_tag(self):
+    async def test_signs_the_comment_and_keeps_the_version_tag_on_its_own_line(self):
         fake = FakeMeegle(**{"comment add": ok({})})
         await feishu(fake).comment("BUG-7062131562", "#3.8.0.2401")
         call = fake.args_of("comment add")[0]
-        assert call[call.index("--work-item-id") + 1] == "7062131562"
-        assert call[call.index("--content") + 1] == "#3.8.0.2401"
+        assert option(call, "--work-item-id") == "7062131562"
+        assert option(call, "--content") == "【FixMate】\n\n#3.8.0.2401"
+        assert option(call, "--project-key") == SPACE

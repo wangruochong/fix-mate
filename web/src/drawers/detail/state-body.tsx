@@ -92,7 +92,7 @@ export function StateBody({ defect, lists, defectMap }: { defect: Defect; lists:
         <Card>
           <CardTitle icon={SkipForward}>
             已跳过
-            {defect.outcome?.kind === 'passed' && defect.outcome.auto && <Tag tone="soft">AI 自动判断</Tag>}
+            {defect.outcome?.kind === 'passed' && defect.outcome.auto && <Tag tone="soft">自动跳过</Tag>}
           </CardTitle>
           <p className="opacity-90">{defect.outcome?.kind === 'passed' ? defect.outcome.reason : ''}</p>
         </Card>

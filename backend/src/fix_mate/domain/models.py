@@ -155,6 +155,8 @@ class Defect(ApiModel):
     state: DefectState
     #: 缺陷属于哪个项目,决定接受后用 Jenkins 上的哪个 job 打包。没有时,只配置了一个项目就用那一个
     project: str | None = None
+    #: 导入时就发现无法处理的原因(比如缺少所属项目)。有值的缺陷轮到它时不会交给 AI,直接跳过并写明原因
+    skip_reason: str | None = None
     #: analyzing / paused 时所处的步骤,从 0 开始
     step: int | None = None
     pause: PauseInfo | None = None

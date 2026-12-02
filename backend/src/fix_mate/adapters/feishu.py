@@ -6,11 +6,11 @@ FixMate 既不保存也不接触令牌,用户只需要在终端里登录一次(`
 三件事:
     fetch_assigned   拉取「分配给我、还没处理完」的缺陷。条件和用户日常的「待处理」视图一致:
                      经办人包含我,状态属于 OPEN、需要更新资源、REOPENED、已修改未提交,不含已终止。
-    mark_resolved    流转到 RESOLVED。这个流转有必填项「Resolve 状态」,接受后填「已解决」。
+    mark_resolved    流转到 RESOLVED。这个流转要求「Resolve 状态」已填,接受后填「已解决」。
     comment          在缺陷下评论(接受后写 #版本号)。
 
-**不猜字段**:官方资料明确要求,字段 key、状态名和选项值都要先用 `workitem meta-fields` 查出来再用。
-所以这里只写「要找什么」(字段的显示名),真实的 key 在第一次使用时从飞书读出来并缓存。
+**不猜字段**:字段的真实 key、角色的名字、选项的 id 都先用 meta 命令从飞书读出来再用,代码里只写显示名。
+这里的数据结构来自对真实空间的只读查询(见设计文档第 14 节),不是推测。
 
 飞书缺陷的编号是纯数字,FixMate 里叫 `BUG-<数字>`(分支名和目录名要求「字母-数字」,见 adapters/git.py)。
 """
@@ -19,6 +19,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -30,36 +31,44 @@ log = logging.getLogger(__name__)
 
 ID_PREFIX = "BUG-"
 
-#: 缺陷在飞书项目里的工作项类型。系统自带的缺陷类型是 issue
+#: 缺陷和需求在飞书项目里的工作项类型(系统自带的 key)
 WORK_ITEM_TYPE = "issue"
+STORY_TYPE = "story"
 
-#: 要导入的状态:和用户日常的「待处理」视图一致。用显示名,真实的选项值从飞书读
+#: 要导入的状态:和用户日常的「待处理」视图一致。用显示名,查询时飞书按名字匹配
 ACTIVE_STATUSES = ("OPEN", "需要更新资源", "REOPENED", "已修改未提交")
-#: 「分配给我」指的是这个角色(系统默认的角色名,和「待处理」视图里的筛选字段一致)
-ASSIGNEE_ROLE = "经办人"
 RESOLVED_STATUS = "RESOLVED"
-#: 流转到 RESOLVED 时必填的「Resolve 状态」,接受后填这个
+#: 「分配给我」指的是「经办人」这个角色;报告人同理。角色在查询里是一列,列名是 `__<角色名>`
+ASSIGNEE_ROLE = "经办人"
+REPORTER_ROLE = "报告人"
+#: 流转到 RESOLVED 要求已填的「Resolve 状态」,接受后填这个选项
 RESOLVE_REASON = "已解决"
 
-#: 要用到的字段,按显示名查 key。值是(用途,是否必需)
+#: 缺陷里要用到的字段:用途 -> 飞书里的显示名。真实的 key 从 meta-fields 读
 _FIELD_NAMES = {
-    "name": "缺陷名称",
-    "description": "缺陷描述",
+    "name": "名称",
+    "description": "任务描述",
     "type": "缺陷类型",
     "priority": "优先级",
     "requirement": "关联需求",
-    "requirement_project": "关联需求的所属项目",
-    "planned_version": "关联需求的规划版本",
-    "version_no": "版本号",
-    "reporter": "报告人",
+    "version": "规划版本",
+    "created": "提出时间",
+    "own_project": "所属项目",
     "resolve_reason": "Resolve状态",
 }
+_REQUIRED_FIELDS = ("name", "type", "priority", "requirement")
+#: 需求里标明所属项目的字段(显示名)
+_STORY_PROJECT_FIELD = "所属项目"
 
-_DEFECT_TYPES: set[str] = {"Bug", "建议", "测试需求", "历史遗留问题"}
-_PRIORITIES: set[str] = {"Blocker", "Critical", "Major", "Minor"}
+_PRIORITIES = {"Blocker", "Critical", "Major", "Minor"}
+_TYPES = {"Bug", "建议", "测试需求"}
+#: 飞书里这个类型叫「历史遗留问题/老功能线上问题」,FixMate 里叫「历史遗留问题」
+_LEGACY_TYPE_PREFIX = "历史遗留问题"
 
 #: 一次 meegle 调用最多等多久(秒)。网络慢或飞书卡住时不要一直等
 CALL_TIMEOUT = 60.0
+#: 查询每页最多返回多少条(飞书的限制)
+PAGE_SIZE = 50
 
 
 class FeishuError(Exception):
@@ -74,15 +83,38 @@ async def _run_meegle(args: list[str], timeout: float) -> CommandResult:
     return await run(["meegle", *args], timeout=timeout)
 
 
+@dataclass
+class _Meta:
+    """从飞书读出来的、这个空间里缺陷和需求的配置。按空间缓存。"""
+
+    project: str
+    #: 用途 -> 缺陷字段 key
+    fields: dict[str, str]
+    #: 角色显示名 -> role_id(报告人列的名字要用它拼)
+    roles: dict[str, str]
+    #: 「Resolve 状态」里「已解决」的选项 id。没有这个字段或这个选项时为空
+    resolve_option: str | None
+    #: 需求里「所属项目」字段的 key。需求没有这个字段时为空
+    story_project_field: str | None
+
+
 class FeishuProject:
-    def __init__(self, *, space: Callable[[], str], runner: Runner = _run_meegle, page_pause: float = 0.0):
+    def __init__(
+        self,
+        *,
+        space: Callable[[], str],
+        projects: Callable[[], list[str]] = list,
+        runner: Runner = _run_meegle,
+        page_pause: float = 0.0,
+    ):
         #: 空间名或 key,每次读取最新的设置
         self._space = space
+        #: 已配置的项目名(Jenkins 项目的标识)。需求名称里出现其中之一,就认为缺陷属于它
+        self._projects = projects
         self._run = runner
         self._page_pause = page_pause
-        self._fields: dict[str, str] | None = None  # 字段用途 -> 飞书里的真实 key
         self._project: tuple[str, str] | None = None  # (设置里写的空间名, 查到的 project_key)
-        self._assignee_column: str | None = None  # 「经办人」角色在查询里的列名
+        self._meta: dict[str, _Meta] = {}
         self._me: str | None = None
 
     # ------------------------------------------------------------ 调用 meegle
@@ -97,9 +129,9 @@ class FeishuProject:
             ) from e
         except CommandTimeout as e:
             raise FeishuError(f"飞书没有及时响应(超过 {int(timeout)} 秒)。请检查网络后重试。") from e
-        text = result.out.strip()
         if not result.ok:
             raise FeishuError(_explain_failure(result))
+        text = result.out.strip()
         try:
             return json.loads(text) if text else {}
         except json.JSONDecodeError as e:
@@ -116,8 +148,7 @@ class FeishuProject:
         except FeishuError as e:
             return CheckResult(status="failed", detail=str(e))
         if not status.get("authenticated"):
-            reason = status.get("reason") or ""
-            hint = "令牌已失效" if "rejected" in reason else "还没有登录"
+            hint = "令牌已失效" if "rejected" in (status.get("reason") or "") else "还没有登录"
             return CheckResult(
                 status="failed", detail=f"meegle {hint}。请在终端运行:meegle auth login --host project.feishu.cn"
             )
@@ -135,15 +166,15 @@ class FeishuProject:
         if self._project and self._project[0] == space:
             return self._project[1]
         data = await self._call(["project", "search", "--project-key", space, "--page-num", "1"])
-        projects = _items(data)
-        exact = [p for p in projects if space in (p.get("name"), p.get("project_key"), p.get("simple_name"))]
-        found = exact or projects
+        found = _items(data)
+        exact = [p for p in found if space in (p.get("name"), p.get("project_key"), p.get("simple_name"))]
+        found = exact or found
         if not found:
             raise FeishuError(f"找不到飞书空间「{space}」。请确认名称,以及你的账号有这个空间的权限。")
         if len(found) > 1:
             names = "、".join(str(p.get("name") or p.get("project_key")) for p in found[:5])
             raise FeishuError(f"飞书空间「{space}」匹配到多个:{names}。请改用更准确的名称或空间 key。")
-        key = found[0].get("project_key") or found[0].get("key")
+        key = found[0].get("project_key")
         if not key:
             raise FeishuError("飞书没有返回空间 key。请确认 meegle 是最新版本。")
         self._project = (space, str(key))
@@ -151,90 +182,114 @@ class FeishuProject:
 
     async def _current_user(self) -> str:
         if self._me is None:
-            data = await self._call(["user", "me"])
-            key = data.get("user_key") or (data.get("user") or {}).get("user_key")
+            key = (await self._call(["user", "me"])).get("user_key")
             if not key:
                 raise FeishuError("无法确定当前登录的飞书用户。请重新登录:meegle auth login")
             self._me = str(key)
         return self._me
 
-    # ------------------------------------------------------------ 字段元数据
+    # ------------------------------------------------------------ 配置(字段、角色、选项)
 
-    async def _field_keys(self, project: str) -> dict[str, str]:
-        """按显示名查出用到的字段在飞书里的真实 key。查不到的必需字段明确报错。"""
-        if self._fields is not None:
-            return self._fields
-        data = await self._call(
-            ["workitem", "meta-fields", "--page-num", "1", "--project-key", project, "--work-item-type", WORK_ITEM_TYPE]
-        )
-        by_name: dict[str, str] = {}
-        for f in _items(data):
-            name, key = f.get("field_name") or f.get("name"), f.get("field_key") or f.get("key")
-            if name and key:
-                by_name.setdefault(str(name), str(key))
-        found = {use: by_name[label] for use, label in _FIELD_NAMES.items() if label in by_name}
-        required = ("name", "type", "priority", "reporter")
-        missing = [_FIELD_NAMES[u] for u in required if u not in found]
+    async def _meta_for(self, project: str) -> _Meta:
+        """读出这个空间里缺陷和需求的配置。查不到必需的字段就明确报错,不用猜的 key。"""
+        if project in self._meta:
+            return self._meta[project]
+        by_name = {f["field_name"]: f for f in await self._all_fields(project, WORK_ITEM_TYPE) if f.get("field_name")}
+        fields = {use: by_name[label]["field_key"] for use, label in _FIELD_NAMES.items() if label in by_name}
+        missing = [_FIELD_NAMES[use] for use in _REQUIRED_FIELDS if use not in fields]
         if missing:
             raise FeishuError(f"在飞书缺陷里找不到这些字段:{'、'.join(missing)}。请确认空间和缺陷类型是否正确。")
-        self._fields = found
-        return found
 
-    async def _assignee(self, project: str) -> str:
-        """「经办人」角色在 MQL 里的列名 `__<角色名>`。角色名取自 meta-roles,不是 role_id。"""
-        if self._assignee_column is None:
-            data = await self._call(
-                [
-                    "workitem",
-                    "meta-roles",
-                    "--page-num",
-                    "1",
-                    "--project-key",
-                    project,
-                    "--work-item-type",
-                    WORK_ITEM_TYPE,
-                ]
-            )
-            names = [str(r.get("role_name") or r.get("name")) for r in _items(data)]
-            if ASSIGNEE_ROLE not in names:
-                raise FeishuError(f"在飞书缺陷里找不到角色「{ASSIGNEE_ROLE}」。请确认空间和缺陷类型是否正确。")
-            self._assignee_column = f"__{ASSIGNEE_ROLE}"
-        return self._assignee_column
+        roles_data = await self._call(
+            ["workitem", "meta-roles", "--page-num", "1", "--project-key", project, "--work-item-type", WORK_ITEM_TYPE]
+        )
+        roles = {str(r["role_name"]): str(r["role_id"]) for r in _items(roles_data) if r.get("role_name")}
+        if ASSIGNEE_ROLE not in roles:
+            raise FeishuError(f"在飞书缺陷里找不到角色「{ASSIGNEE_ROLE}」。请确认空间和缺陷类型是否正确。")
+
+        options = (by_name.get(_FIELD_NAMES["resolve_reason"]) or {}).get("option") or []
+        resolve_option = next((o["option_id"] for o in options if o.get("option_name") == RESOLVE_REASON), None)
+
+        story_fields = await self._all_fields(project, STORY_TYPE, query=_STORY_PROJECT_FIELD)
+        story_project = next(
+            (f["field_key"] for f in story_fields if f.get("field_name") == _STORY_PROJECT_FIELD), None
+        )
+
+        meta = _Meta(project, fields, roles, resolve_option, story_project)
+        self._meta[project] = meta
+        return meta
+
+    async def _all_fields(self, project: str, work_item_type: str, *, query: str | None = None) -> list[dict]:
+        """一个工作项类型的字段配置,分页取全。"""
+        found: list[dict] = []
+        page = 1
+        while True:
+            args = ["workitem", "meta-fields", "--page-num", str(page), "--project-key", project]
+            args += ["--work-item-type", work_item_type]
+            if query:
+                args += ["--field-query", query]
+            data = await self._call(args)
+            found.extend(_items(data))
+            if not (isinstance(data, dict) and (data.get("pagination") or {}).get("has_more")):
+                return found
+            page += 1
 
     # ------------------------------------------------------------ 拉取缺陷
 
     async def fetch_assigned(self) -> list[Defect]:
         project = await self._resolve_space()
-        fields = await self._field_keys(project)
-        me = await self._current_user()
-        mql = _build_query(project, fields, await self._assignee(project), me)
+        meta = await self._meta_for(project)
+        rows = await self._query_all(project, _build_query(project, meta, await self._current_user()))
 
-        rows: list[dict] = []
-        first = await self._call(["workitem", "query", "--project-key", project, "--mql", mql])
-        rows.extend(_rows(first))
-        session, total, group = _paging(first)
-        pages = -(-total // 50) if total else 1
-        for page in range(2, pages + 1):
-            if not session:
-                break
-            await asyncio.sleep(self._page_pause)
-            data = await self._call(
-                [
-                    "workitem", "query", "--project-key", project, "--session-id", session,
-                    "--group-pagination-list", json.dumps([{"group_id": group, "page_num": page}]),
-                ]
-            )  # fmt: skip
-            rows.extend(_rows(data))
-
+        known = self._projects()
+        story_projects: dict[str, str | None] = {}  # 同一个需求下常有好几个缺陷,只查一次
         defects, skipped = [], []
         for row in rows:
             try:
-                defects.append(_to_defect(row, fields))
+                story = row.get(meta.fields["requirement"]) or {}
+                story_project = await self._story_project(project, meta, story.get("key"), story_projects)
+                defects.append(_to_defect(row, meta, known, story_project))
             except ValueError as e:
                 skipped.append(str(e))
         if skipped:
             log.warning("有 %d 条飞书缺陷无法导入:%s", len(skipped), "; ".join(skipped[:5]))
         return defects
+
+    async def _query_all(self, project: str, mql: str) -> list[dict[str, Any]]:
+        """执行查询并分页取全。首查带总数和 session_id,翻页只传 session_id 和页码(官方用法)。"""
+        first = await self._call(["workitem", "query", "--project-key", project, "--mql", mql])
+        rows = _query_rows(first)
+        session, total, group = _paging(first)
+        pages = -(-total // PAGE_SIZE) if total else 1
+        for page in range(2, pages + 1):
+            if not session:
+                break
+            await asyncio.sleep(self._page_pause)
+            paging = json.dumps([{"group_id": group, "page_num": page}])
+            args = ["workitem", "query", "--project-key", project, "--session-id", session]
+            rows += _query_rows(await self._call([*args, "--group-pagination-list", paging]))
+        return rows
+
+    async def _story_project(
+        self, project: str, meta: _Meta, story_id: Any, cache: dict[str, str | None]
+    ) -> str | None:
+        """需求的「所属项目」。需求没有这个字段、没填,或者填了多个(无法确定)都是 None。"""
+        if not story_id or not meta.story_project_field:
+            return None
+        story_id = str(story_id)
+        if story_id not in cache:
+            args = ["workitem", "get", "--work-item-id", story_id, "--project-key", project]
+            detail = await self._call([*args, "--fields", json.dumps([meta.story_project_field])])
+            value = next(
+                (
+                    f.get("value")
+                    for f in detail.get("work_item_fields", [])
+                    if f.get("key") == meta.story_project_field
+                ),
+                None,
+            )
+            cache[story_id] = None if isinstance(value, list) and len(value) > 1 else (_label(value) or None)
+        return cache[story_id]
 
     # ------------------------------------------------------------ 回写
 
@@ -245,16 +300,18 @@ class FeishuProject:
         """
         work_item = _feishu_id(defect_id)
         project = await self._resolve_space()
+        meta = await self._meta_for(project)
         current = await self._work_item_status(project, work_item)
         if current == RESOLVED_STATUS:
             return  # 已经是已解决,回写这一步会直接跳过
+        _resolve_option(meta)
         if await self._resolve_transition(project, work_item) is None:
             raise FeishuError(_cannot_resolve(current))
 
     async def mark_resolved(self, defect_id: str) -> None:
         work_item = _feishu_id(defect_id)  # 先校验:不是飞书导入的缺陷,不发起任何调用
         project = await self._resolve_space()
-        fields = await self._field_keys(project)
+        meta = await self._meta_for(project)
 
         current = await self._work_item_status(project, work_item)
         if current == RESOLVED_STATUS:
@@ -263,21 +320,22 @@ class FeishuProject:
         if transition is None:
             raise FeishuError(_cannot_resolve(current))
 
-        args = ["workflow", "transition-state", "--project-key", project, "--work-item-id", work_item]
-        args += ["--transition-id", str(transition)]
-        reason_key = fields.get("resolve_reason")  # 流转到 RESOLVED 的必填项,接受后填「已解决」
+        # 流转到 RESOLVED 要求「Resolve 状态」已填。命令行的流转命令不带表单,所以先写这个字段,再流转
+        reason_key = meta.fields.get("resolve_reason")
         if reason_key:
-            reason = [{"field_key": reason_key, "field_value": RESOLVE_REASON}]
-            args += ["--fields", json.dumps(reason, ensure_ascii=False)]
-        await self._call(args)
+            fields = [{"field_key": reason_key, "field_value": _resolve_option(meta)}]
+            args = ["workitem", "update", "--work-item-id", work_item, "--project-key", project]
+            await self._call([*args, "--fields", json.dumps(fields)])
+        args = ["workflow", "transition-state", "--project-key", project, "--work-item-id", work_item]
+        await self._call([*args, "--transition-id", str(transition)])
 
     async def _work_item_status(self, project: str, work_item: str) -> str | None:
         args = ["workitem", "get", "--work-item-id", work_item, "--project-key", project]
         detail = await self._call([*args, "--fields", '["work_item_status"]'])
-        return _status_label(detail)
+        return _status_name(detail)
 
     async def _resolve_transition(self, project: str, work_item: str) -> Any:
-        """从当前状态流转到已解决的 transition_id;不能流转就是 None。"""
+        """从当前状态流转到已解决的 transition id;不能流转就是 None。"""
         me = await self._current_user()
         args = ["workflow", "list-state-transitions", "--project-key", project, "--work-item-id", work_item]
         transitions = await self._call([*args, "--work-item-type", WORK_ITEM_TYPE, "--user-key", me])
@@ -286,7 +344,8 @@ class FeishuProject:
     async def comment(self, defect_id: str, text: str) -> None:
         work_item = _feishu_id(defect_id)
         project = await self._resolve_space()
-        await self._call(["comment", "add", "--project-key", project, "--work-item-id", work_item, "--content", text])
+        content = f"【FixMate】\n\n{text}"
+        await self._call(["comment", "add", "--project-key", project, "--work-item-id", work_item, "--content", content])
 
 
 # ---------------------------------------------------------------- 编号
@@ -301,135 +360,211 @@ def _feishu_id(defect_id: str) -> str:
 # ---------------------------------------------------------------- 查询
 
 
-def _build_query(project: str, fields: dict[str, str], assignee_column: str, me: str) -> str:
+def _role_column(role: str) -> str:
+    return f"__{role}"
+
+
+def _build_query(project: str, meta: _Meta, me: str) -> str:
     """和「待处理」视图一致:经办人包含我,状态在四个选项里。已终止的默认就不会返回。
 
-    人员值用 <id:userkey>,状态用显示名(官方资料:枚举值优先用 label,先经 meta-fields 确认存在)。
+    人员值用 <id:userkey>,状态用显示名。
     """
+    wanted = ("name", "description", "type", "priority", "requirement", "version", "created", "own_project")
+    columns = ["work_item_id", *(meta.fields[u] for u in wanted if u in meta.fields)]
+    if REPORTER_ROLE in meta.roles:
+        columns.append(_role_column(REPORTER_ROLE))
     statuses = ", ".join(f"'{s}'" for s in ACTIVE_STATUSES)
-    select = ", ".join(f"`{k}`" for k in ["work_item_id", "created_at", *fields.values()])
+    select = ", ".join(f"`{c}`" for c in columns)
     return (
         f"SELECT {select} FROM `{project}`.`{WORK_ITEM_TYPE}` "
-        f"WHERE array_contains(`{assignee_column}`, '<id:{me}>') AND `work_item_status` IN ({statuses})"
+        f"WHERE array_contains(`{_role_column(ASSIGNEE_ROLE)}`, '<id:{me}>') AND `work_item_status` IN ({statuses})"
     )
 
 
 def _items(data: Any) -> list[dict]:
-    """列表型响应:可能直接是数组,也可能包在 list / data / items 里。"""
+    """列表型响应:可能直接是数组,也可能包在 list / projects 里。"""
     if isinstance(data, list):
         return [x for x in data if isinstance(x, dict)]
     if isinstance(data, dict):
-        for key in ("list", "data", "items", "fields", "projects"):
+        for key in ("list", "projects"):
             if isinstance(data.get(key), list):
                 return [x for x in data[key] if isinstance(x, dict)]
     return []
-
-
-def _rows(data: Any) -> list[dict]:
-    return _items(data)
 
 
 def _paging(first: Any) -> tuple[str | None, int, str]:
     """首查返回的翻页信息:session_id、总数、分组 id(无分组时是 "1")。"""
     if not isinstance(first, dict):
         return None, 0, "1"
-    groups = first.get("list") if isinstance(first.get("list"), list) else []
-    head = groups[0] if groups and isinstance(groups[0], dict) else {}
-    infos = head.get("group_infos") or []
-    group = str(infos[0].get("group_id")) if infos and isinstance(infos[0], dict) else "1"
-    return first.get("session_id"), int(head.get("count") or 0), group
+    head = (first.get("list") or [{}])[0]
+    infos = head.get("group_infos") or [{}]
+    return first.get("session_id"), int(head.get("count") or 0), str(infos[0].get("group_id") or "1")
+
+
+def _query_rows(data: Any) -> list[dict[str, Any]]:
+    """查询结果:data 按分组放着一行行 `moql_field_list`。每行转成 {字段 key: 值}。"""
+    groups = (data or {}).get("data") or {}
+    return [
+        {f["key"]: _decode(f) for f in row.get("moql_field_list", []) if f.get("key")}
+        for rows in groups.values()
+        for row in rows
+    ]
+
+
+def _decode(f: dict) -> Any:
+    """一个字段的值。选项和关联项变成 {key, label},人员变成 {key, label=姓名},文本和数字原样。"""
+    value = f.get("value") or {}
+    match f.get("value_type"):
+        case "string_value" | "long_value" as kind:
+            return value.get(kind)
+        case "key_label_value":
+            return _pair(value.get("key_label_value"))
+        case "key_label_value_list":
+            return [_pair(v) for v in value.get("key_label_value_list", [])]
+        case "user_value":
+            return _person(value.get("user_value"))
+        case "user_value_list":
+            return [_person(u) for u in value.get("user_value_list", [])]
+        case _:
+            return None
+
+
+def _pair(v: dict | None) -> dict:
+    v = v or {}
+    return {"key": v.get("key"), "label": v.get("label")}
+
+
+def _person(u: dict | None) -> dict:
+    u = u or {}
+    return {"key": u.get("user_key"), "label": u.get("name_cn")}
+
+
+def _label(value: Any) -> str:
+    """值的显示文字:选项、关联项、人员取名字,列表用顿号连起来。"""
+    if value is None:
+        return ""
+    if isinstance(value, dict):
+        return str(value.get("label") or value.get("name") or "").strip()
+    if isinstance(value, list):
+        return "、".join(filter(None, (_label(v) for v in value)))
+    return str(value).strip()
 
 
 # ---------------------------------------------------------------- 映射
 
 
-def _value(row: dict, key: str | None) -> Any:
-    """一行里取某个字段的值。字段值可能直接是值,也可能是 {label/value/name} 这样的结构。"""
-    if not key:
-        return None
-    raw = row.get(key)
-    if raw is None and isinstance(row.get("fields"), list):
-        for f in row["fields"]:
-            if isinstance(f, dict) and f.get("field_key") == key:
-                raw = f.get("field_value")
-                break
-    return _plain(raw)
-
-
-def _plain(raw: Any) -> Any:
-    if isinstance(raw, dict):
-        for key in ("label", "name", "name_cn", "value"):
-            if raw.get(key) not in (None, ""):
-                return _plain(raw[key])
-        return None
-    if isinstance(raw, list):
-        parts = [p for p in (_plain(x) for x in raw) if p not in (None, "")]
-        return parts[0] if len(parts) == 1 else (", ".join(map(str, parts)) if parts else None)
-    return raw
-
-
-def _text(row: dict, key: str | None, default: str = "") -> str:
-    value = _value(row, key)
-    return str(value).strip() if value not in (None, "") else default
-
-
-def _to_defect(row: dict, fields: dict[str, str]) -> Defect:
-    raw_id = row.get("work_item_id") or row.get("id")
+def _to_defect(row: dict[str, Any], meta: _Meta, known: list[str], story_project: str | None) -> Defect:
+    """一行查询结果 -> 缺陷。认不出的类型或优先级抛 ValueError(这条缺陷不导入,其余照常)。"""
+    f = meta.fields
+    raw_id = row.get("work_item_id")
     if not raw_id:
         raise ValueError("缺少缺陷编号")
     defect_id = f"{ID_PREFIX}{raw_id}"
-    kind, priority = _text(row, fields.get("type")), _text(row, fields.get("priority"))
-    if kind not in _DEFECT_TYPES:
-        raise ValueError(f"{defect_id} 的缺陷类型「{kind}」不在支持的范围内")
+
+    raw_type = _label(row.get(f["type"]))
+    kind, priority = _defect_type(raw_type), _label(row.get(f["priority"]))
+    if kind is None:
+        raise ValueError(f"{defect_id} 的缺陷类型「{raw_type}」不在支持的范围内")
     if priority not in _PRIORITIES:
         raise ValueError(f"{defect_id} 的优先级「{priority}」不在支持的范围内")
-    project = _text(row, fields.get("requirement_project")) or None
+
+    requirement = _label(row.get(f["requirement"]))
+    own_project = _single(row.get(f.get("own_project", "")))
+    project, skip_reason = decide_project(story_project, requirement, own_project, known)
+    reporter_role = meta.roles.get(REPORTER_ROLE)
+    reporter = row.get(f"__role_{meta.project}_{WORK_ITEM_TYPE}_{reporter_role}") if reporter_role else None
     return Defect(
         id=defect_id,
-        title=_text(row, fields.get("name"), default=defect_id),
+        title=_label(row.get(f["name"])) or defect_id,
         type=kind,  # type: ignore[arg-type]
         priority=priority,  # type: ignore[arg-type]
-        requirement=_text(row, fields.get("requirement")),
-        version=_text(row, fields.get("planned_version")) or _text(row, fields.get("version_no")),
-        reporter=_text(row, fields.get("reporter"), default="未知"),
-        created_at=_created_at(row),
-        description=_text(row, fields.get("description")),
+        requirement=requirement,
+        version=_label(row.get(f.get("version", ""))),
+        reporter=_label(reporter) or "未知",
+        created_at=_date(row.get(f.get("created", ""))),
+        description=_label(row.get(f.get("description", ""))),
         state="queued",
         project=project,
+        skip_reason=skip_reason,
     )
 
 
-def _created_at(row: dict) -> datetime:
-    raw = row.get("created_at") or row.get("create_time")
+def _defect_type(label: str) -> str | None:
+    if label in _TYPES:
+        return label
+    return _LEGACY_TYPE_PREFIX if label.startswith(_LEGACY_TYPE_PREFIX) else None
+
+
+def _single(value: Any) -> str | None:
+    """多选字段里只选了一个才算数。没选,或者选了多个(无法确定)都是 None。"""
+    labels = [_label(v) for v in value] if isinstance(value, list) else [_label(value)]
+    labels = [x for x in labels if x]
+    return labels[0] if len(labels) == 1 else None
+
+
+def _date(value: Any) -> datetime:
+    """「提出时间」只精确到天(如 2026-07-30)。取不到就用现在。"""
     try:
-        return datetime.fromtimestamp(int(raw) / 1000, tz=UTC)
+        return datetime.fromisoformat(str(value)).replace(tzinfo=UTC)
     except (TypeError, ValueError):
         return datetime.now(UTC)
+
+
+def decide_project(
+    story_project: str | None, requirement: str, own_project: str | None, known: list[str]
+) -> tuple[str | None, str | None]:
+    """缺陷属于哪个项目。返回(项目, 无法处理的原因),两者只会有一个有值。
+
+    规则(用户定的),按顺序:
+      1. 关联需求的「所属项目」
+      2. 否则,需求名称里出现了已配置的项目名(如「【TP1】赛季29…」里的 TP1)
+      3. 否则,缺陷自己的「所属项目」字段(没有关联需求的缺陷常常只填了这个)
+      4. 都没有,就是缺少所属项目信息,处理到它时自动跳过并说明原因
+
+    不同项目对应 Jenkins 上不同的 job,猜错了会打错包,所以宁可跳过也不猜。
+    """
+    if story_project:
+        return story_project, None
+
+    hits = [k for k in known if k and k.casefold() in requirement.casefold()]
+    hits = [k for k in hits if not any(k != other and k in other for other in hits)]  # TP1 和 TP10 同时命中,取更长的
+    if len(hits) == 1:
+        return hits[0], None
+    if len(hits) > 1:
+        return None, f"无法确定所属项目:需求名称里同时出现了多个项目名({'、'.join(hits)})。已自动跳过。"
+
+    if own_project:
+        return own_project, None
+
+    why = "关联需求没有标明所属项目" if requirement else "没有关联需求"
+    configured = f"已配置的项目:{'、'.join(known)}" if known else "还没有配置任何项目"
+    return None, (
+        f"缺少所属项目信息:{why},需求名称里没有已配置的项目名({configured}),缺陷自己的「所属项目」也没有填。"
+        "无法确定用哪个 Jenkins job 打包,已自动跳过。"
+    )
 
 
 # ---------------------------------------------------------------- 流转
 
 
-def _status_label(detail: Any) -> str | None:
-    """从 workitem get 的返回里取当前状态的显示名。"""
-    if not isinstance(detail, dict):
-        return None
-    status = detail.get("work_item_status") or (detail.get("work_item_attribute") or {}).get("work_item_status")
-    if isinstance(status, dict):
-        return status.get("label") or status.get("name") or status.get("state_key")
-    for f in detail.get("fields") or detail.get("work_item_fields") or []:
-        if isinstance(f, dict) and f.get("field_key") == "work_item_status":
-            return _plain(f.get("field_value"))
-    return status if isinstance(status, str) else None
+def _status_name(detail: Any) -> str | None:
+    """从 workitem get 的返回里取当前状态。"""
+    status = ((detail or {}).get("work_item_attribute") or {}).get("work_item_status") or {}
+    return status.get("name") or status.get("key")
 
 
 def _find_transition(data: Any, target: str) -> Any:
-    """可流转的方向里,找到目标状态对应的 transition_id。"""
-    for c in _items(data) or (data.get("connections", []) if isinstance(data, dict) else []):
-        names = {str(c.get("target_state_key")), str(c.get("target_state_name")), str(c.get("target_name"))}
-        if target in names or target.lower() in {n.lower() for n in names}:
-            return c.get("transition_id")
+    """可流转的方向里,找到目标状态对应的 transition id。"""
+    for t in (data or {}).get("transition") or []:
+        if target in (t.get("state_key"), t.get("state_name")):
+            return t.get("id")
     return None
+
+
+def _resolve_option(meta: _Meta) -> str:
+    if not meta.resolve_option:
+        raise FeishuError(f"「Resolve状态」里找不到选项「{RESOLVE_REASON}」。请确认飞书缺陷的配置。")
+    return meta.resolve_option
 
 
 def _cannot_resolve(current: str | None) -> str:

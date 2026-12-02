@@ -34,6 +34,68 @@ class TestAiProgress:
         assert d.outcome.kind == "passed" and d.outcome.auto is True
 
 
+class TestSkipBeforeRunning:
+    """导入时就发现处理不了的缺陷(比如缺少所属项目):轮到它时直接跳过并写明原因,不交给 AI,也不堵住队列。"""
+
+    REASON = "缺少所属项目信息:没有关联需求。无法确定用哪个 Jenkins job 打包,已自动跳过。"
+
+    async def test_it_is_skipped_with_its_reason_and_the_next_one_runs(self, world):
+        from tests.conftest import make_defect
+
+        no_project = make_defect("BUG-9001", skip_reason=self.REASON)
+        fine = make_defect("BUG-9002", project="TP1")
+        await world.commands.add_defects([no_project, fine])
+        list_id = await world.commands.create_list("新来的", ["BUG-9001", "BUG-9002"])
+        await world.commands.prioritize_list(list_id)
+        await world.settle()
+
+        skipped = world.defect("BUG-9001")
+        assert skipped.state == "passed"
+        assert skipped.outcome.kind == "passed" and skipped.outcome.auto is True
+        assert skipped.outcome.reason == self.REASON  # 原因原样写在缺陷上
+        assert world.defect("BUG-9002").state == "analyzing"  # 没有堵住队列:下一个已经开始
+
+    async def test_the_ai_never_sees_it(self, world):
+        from tests.conftest import make_defect
+
+        received: list[str] = []
+        real_start = world.executor.start
+        world.executor.start = lambda run, defect, *rest: (received.append(defect.id), real_start(run, defect, *rest))[
+            1
+        ]
+
+        await world.commands.add_defects([make_defect("BUG-9001", skip_reason=self.REASON)])
+        list_id = await world.commands.create_list("新来的", ["BUG-9001"])
+        await world.commands.prioritize_list(list_id)
+        await world.settle()
+        assert "BUG-9001" not in received  # 执行器从来没有收到过它
+
+        await world.commands.add_defects([make_defect("BUG-9002", project="TP1")])  # 对照:正常的缺陷照常交给执行器
+        list_id = await world.commands.create_list("正常的", ["BUG-9002"])
+        await world.commands.prioritize_list(list_id)
+        await world.settle()
+        assert "BUG-9002" in received
+
+    async def test_the_user_is_told_why(self, world):
+        from tests.conftest import make_defect
+
+        await world.commands.add_defects([make_defect("BUG-9001", skip_reason=self.REASON)])
+        list_id = await world.commands.create_list("新来的", ["BUG-9001"])
+        await world.commands.prioritize_list(list_id)
+        await world.settle()
+        assert any(n.title == "已跳过 BUG-9001" and self.REASON in n.body for n in world.notifications())
+
+    async def test_a_list_of_only_unprocessable_defects_finishes(self, world):
+        from tests.conftest import make_defect
+
+        await world.commands.add_defects([make_defect(f"BUG-90{i}", skip_reason=self.REASON) for i in range(3)])
+        list_id = await world.commands.create_list("都不能处理", ["BUG-900", "BUG-901", "BUG-902"])
+        await world.commands.prioritize_list(list_id)
+        await world.settle()
+        assert all(world.defect(f"BUG-90{i}").state == "passed" for i in range(3))
+        assert world.list_state(list_id) == "done"
+
+
 class TestUrgent:
     async def test_front_interrupts_the_running_defect(self, world):
         await world.commands.set_urgent("BUG-2438", "front")

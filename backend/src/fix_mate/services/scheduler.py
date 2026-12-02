@@ -235,7 +235,9 @@ class Scheduler:
                     await self.pause_now(defects[pause.defect_id], pause.cause)
                 continue  # 旧的停下之后,再决定一次
             if decision.start:
-                self._start(decision.start, defects[decision.start.defect_id])
+                started = self._start(decision.start, defects[decision.start.defect_id])
+                if not started:
+                    continue  # 这个缺陷直接跳过了,没有占用执行者:接着选下一个
             break
         self._announce_transitions()
         self._bus.changed()
@@ -264,7 +266,11 @@ class Scheduler:
         )
         self._repo.save_defect(defect)
 
-    def _start(self, start: Start, defect: Defect) -> None:
+    def _start(self, start: Start, defect: Defect) -> bool:
+        """开始处理一个缺陷。返回 False 表示它处理不了、已直接跳过,没有占用执行者。"""
+        if defect.skip_reason:  # 导入时就知道处理不了(比如缺少所属项目):不浪费 AI,直接跳过并说明原因
+            self._skip_before_running(defect)
+            return False
         snapshot = defect.model_copy(deep=True)  # 给执行器的是启动前的样子,里面有暂停信息
         if not start.resume:
             defect.step = 0
@@ -274,6 +280,16 @@ class Scheduler:
         self._run_seq += 1
         self._current = RunRef(defect.id, self._run_seq)
         self._runner.start(self._current, snapshot, start.resume, self)
+        return True
+
+    def _skip_before_running(self, defect: Defect) -> None:
+        """轮到它但处理不了:标为已跳过。reconcile 的循环会接着选下一个。"""
+        reason = defect.skip_reason or ""
+        defect.state = "passed"
+        defect.pause = None
+        defect.outcome = Passed(auto=True, reason=reason)
+        self._repo.save_defect(defect)
+        self._notifier.notify(f"已跳过 {defect.id}", reason, "skip", defect.id)
 
     # ---------------------------------------------------------------- 状态变化时的通知
 

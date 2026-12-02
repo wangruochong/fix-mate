@@ -95,6 +95,8 @@ export interface Defect {
   state: DefectState
   /** 缺陷属于哪个项目,决定接受后用 Jenkins 的哪个 job 打包;没有时只配置了一个项目就用那一个 */
   project?: string
+  /** 导入时就发现无法处理的原因(如缺少所属项目)。有值时轮到它会直接跳过并写明原因 */
+  skipReason?: string
   /** analyzing / paused 时所处的步骤,从 0 开始 */
   step?: number
   pause?: PauseInfo
