@@ -328,6 +328,22 @@ export class Engine {
     this.tick()
   }
 
+  /** 重新处理:已跳过或已拒绝的缺陷清掉上次的结论,重新排队(模拟里不会真的读飞书)。 */
+  reprocess(id: string) {
+    const d = this.defect(id)
+    if (d.state !== 'passed' && d.state !== 'rejected') throw new Error('只有已跳过或已拒绝的缺陷可以重新处理')
+    d.state = 'queued'
+    d.outcome = undefined
+    d.fix = undefined
+    d.step = undefined
+    d.pause = undefined
+    d.needsRecheck = undefined
+    d.cached = undefined
+    d.acceptError = undefined
+    this.notify(`已重新处理 ${id}`, '已按飞书上的最新内容重新排队', 'ok', id)
+    this.tick()
+  }
+
   /** 接受流程共 7 步,通过 accept-progress 事件逐步汇报,最后一步完成后缺陷变为已接受。 */
   accept(id: string) {
     const d = this.defect(id)

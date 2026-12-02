@@ -235,7 +235,7 @@ class Runtime:
 
         scheduler = Scheduler(self._repo, runner or stub, self._bus, notifier, self._clock)
         commands = Commands(
-            self._repo, scheduler, accepter or stub, rechecker or stub, self._bus, notifier, self._clock
+            self._repo, scheduler, accepter or stub, rechecker or stub, self._bus, notifier, self._clock, feishu
         )
         await scheduler.start()
         await commands.recover_accepts()

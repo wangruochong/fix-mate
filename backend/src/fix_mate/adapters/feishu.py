@@ -240,7 +240,18 @@ class FeishuProject:
         project = await self._resolve_space()
         meta = await self._meta_for(project)
         rows = await self._query_all(project, _build_query(project, meta, await self._current_user()))
+        return await self._to_defects(project, meta, rows)
 
+    async def fetch_one(self, defect_id: str) -> Defect | None:
+        """重新读取这一条缺陷的最新内容。飞书里它已经不在「待处理」里(被改派、关闭、终止等)时返回 None。"""
+        work_item = _feishu_id(defect_id)
+        project = await self._resolve_space()
+        meta = await self._meta_for(project)
+        query = _build_query(project, meta, await self._current_user(), work_item)
+        found = await self._to_defects(project, meta, await self._query_all(project, query))
+        return found[0] if found else None
+
+    async def _to_defects(self, project: str, meta: _Meta, rows: list[dict[str, Any]]) -> list[Defect]:
         known = self._projects()
         story_projects: dict[str, str | None] = {}  # 同一个需求下常有好几个缺陷,只查一次
         defects, skipped = [], []
@@ -366,10 +377,10 @@ def _role_column(role: str) -> str:
     return f"__{role}"
 
 
-def _build_query(project: str, meta: _Meta, me: str) -> str:
+def _build_query(project: str, meta: _Meta, me: str, work_item_id: str | None = None) -> str:
     """和「待处理」视图一致:经办人包含我,状态在四个选项里。已终止的默认就不会返回。
 
-    人员值用 <id:userkey>,状态用显示名。
+    人员值用 <id:userkey>,状态用显示名。work_item_id 有值时只查这一条(重新处理时刷新用,条件不变)。
     """
     wanted = ("name", "description", "type", "priority", "requirement", "version", "created", "own_project")
     columns = ["work_item_id", *(meta.fields[u] for u in wanted if u in meta.fields)]
@@ -377,9 +388,11 @@ def _build_query(project: str, meta: _Meta, me: str) -> str:
         columns.append(_role_column(REPORTER_ROLE))
     statuses = ", ".join(f"'{s}'" for s in ACTIVE_STATUSES)
     select = ", ".join(f"`{c}`" for c in columns)
+    only = f" AND `work_item_id` = {int(work_item_id)}" if work_item_id else ""
     return (
         f"SELECT {select} FROM `{project}`.`{WORK_ITEM_TYPE}` "
         f"WHERE array_contains(`{_role_column(ASSIGNEE_ROLE)}`, '<id:{me}>') AND `work_item_status` IN ({statuses})"
+        f"{only}"
     )
 
 

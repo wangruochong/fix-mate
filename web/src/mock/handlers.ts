@@ -92,6 +92,7 @@ export const handlers = [
     const body = (await request.json()) as { keepChanges: boolean; reason?: string }
     return run(() => engine.reject(String(params.id), body))
   }),
+  http.post('*/api/defects/:id/reprocess', ({ params }) => run(() => engine.reprocess(String(params.id)))),
   http.post('*/api/defects/:id/pass', async ({ params, request }) => {
     const body = (await request.json()) as { reason: string }
     return run(() => engine.pass(String(params.id), body.reason))

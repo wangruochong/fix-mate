@@ -495,6 +495,38 @@ def resolvable(state="OPEN", **extra):
     })  # fmt: skip
 
 
+class TestFetchOne:
+    """重新处理时只读这一条的最新内容,条件和「待处理」视图一致,所以飞书里不在待处理的就读不到。"""
+
+    async def test_queries_only_that_defect_with_the_same_conditions(self):
+        fake = FakeMeegle()
+        defect = await feishu(fake).fetch_one("BUG-7062131562")
+        mql = option(fake.args_of("workitem query")[0], "--mql")
+        assert "`work_item_id` = 7062131562" in mql
+        assert f"array_contains(`__经办人`, '<id:{ME}>')" in mql and "'OPEN'" in mql  # 仍是待处理视图的条件
+        assert defect is not None and defect.id == "BUG-7062131562"
+
+    async def test_returns_the_latest_content(self):
+        fake = FakeMeegle(**{"workitem query": ok(result(row(name="【Journey】pepper_path 入口红点不显示")))})
+        defect = await feishu(fake).fetch_one("BUG-7062131562")
+        assert defect is not None and defect.title == "【Journey】pepper_path 入口红点不显示"
+
+    async def test_a_defect_no_longer_pending_is_none(self):
+        fake = FakeMeegle(**{"workitem query": ok(result())})  # 被改派、关闭或终止:查不到
+        assert await feishu(fake).fetch_one("BUG-7062131562") is None
+
+    async def test_a_defect_that_did_not_come_from_feishu_is_refused_before_any_call(self):
+        fake = FakeMeegle()
+        with pytest.raises(FeishuError, match="不是从飞书导入的"):
+            await feishu(fake).fetch_one("X-1")
+        assert fake.calls == []
+
+    async def test_fetch_assigned_still_reads_everything_assigned(self):
+        fake = FakeMeegle()
+        await feishu(fake).fetch_assigned()
+        assert "`work_item_id` =" not in option(fake.args_of("workitem query")[0], "--mql")
+
+
 class TestMarkResolved:
     async def test_fills_the_required_resolve_status_and_then_transitions(self):
         fake = resolvable()

@@ -155,6 +155,9 @@ class Feishu(Protocol):
     async def fetch_assigned(self) -> list[Defect]:
         """拉取分配给当前用户的、还没有解决的缺陷。"""
 
+    async def fetch_one(self, defect_id: str) -> Defect | None:
+        """重新读取这一条缺陷的最新内容。飞书里它已经不在「待处理」里时返回 None。"""
+
     async def mark_resolved(self, defect_id: str) -> None:
         """把缺陷标记为已解决。"""
 

@@ -208,6 +208,12 @@ async def pass_defect(defect_id: str, body: PassInput, commands: CommandsDep):
     return OK
 
 
+@router.post("/defects/{defect_id}/reprocess")
+async def reprocess(defect_id: str, commands: CommandsDep):
+    await commands.reprocess(defect_id)
+    return OK
+
+
 # ---------------------------------------------------------------- 事件流
 
 KEEPALIVE_SECONDS = 15

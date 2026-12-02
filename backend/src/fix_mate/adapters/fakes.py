@@ -83,6 +83,11 @@ class FakeFeishu:
         self._maybe_fail("fetch_assigned")
         return [d.model_copy(deep=True) for d in self.inbox]
 
+    async def fetch_one(self, defect_id: str) -> Defect | None:
+        self._maybe_fail("fetch_one")
+        found = next((d for d in self.inbox if d.id == defect_id), None)
+        return found.model_copy(deep=True) if found else None
+
     async def mark_resolved(self, defect_id: str) -> None:
         self._maybe_fail("mark_resolved")
         self.resolved.append(defect_id)

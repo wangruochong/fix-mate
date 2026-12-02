@@ -1,4 +1,4 @@
-import { Check, ChevronRight, Pause, Play, SkipForward, X } from 'lucide-react'
+import { Check, ChevronRight, Pause, Play, RotateCcw, SkipForward, X } from 'lucide-react'
 import { actions } from '@/api/actions'
 import { Button } from '@/components/ui/button'
 import { isFinal, listsOf, STEPS } from '@/lib/defect'
@@ -35,16 +35,32 @@ export function ActionBar({ defect, lists, defectMap }: { defect: Defect; lists:
   })
   const id = defect.id
 
+  // 已跳过、已拒绝:信息补充后(或 AI 判断错了)可以重新处理。已接受的已经 push 并打了包,不能重来
+  const canReprocess = defect.state === 'passed' || defect.state === 'rejected'
   // 终态之后,如果同一清单里还有待审核的缺陷,引导去下一个
   if (isFinal(defect)) {
     const r = nextReviewFor(defect, lists, defectMap, viewListId)
-    if (!r) return null
+    if (!r && !canReprocess) return null
     return (
-      <Bar hint={`「${r.list.name}」还有 ${r.count} 个待审核的缺陷`}>
-        <Button onClick={() => openDetail(r.next.id)}>
-          下一个待审核
-          <ChevronRight />
-        </Button>
+      <Bar
+        hint={
+          canReprocess || !r
+            ? '在飞书补充信息后,点「重新处理」,会按飞书上的最新内容从头再来一遍'
+            : `「${r.list.name}」还有 ${r.count} 个待审核的缺陷`
+        }
+      >
+        {canReprocess && (
+          <Button variant="outline" onClick={() => void actions.reprocess(id)}>
+            <RotateCcw />
+            重新处理
+          </Button>
+        )}
+        {r && (
+          <Button onClick={() => openDetail(r.next.id)}>
+            下一个待审核
+            <ChevronRight />
+          </Button>
+        )}
       </Bar>
     )
   }

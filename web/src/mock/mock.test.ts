@@ -175,6 +175,27 @@ describe('审核流程', () => {
   })
 })
 
+describe('重新处理', () => {
+  it('已跳过的缺陷清掉结论后重新排队', () => {
+    const e = make()
+    e.pass('BUG-2481', '描述太少')
+    e.reprocess('BUG-2481')
+    expect(d(e, 'BUG-2481').outcome).toBeUndefined()
+    expect(['queued', 'analyzing']).toContain(d(e, 'BUG-2481').state)
+  })
+  it('已拒绝的缺陷也可以重新处理', () => {
+    const e = make()
+    e.reject('BUG-2481', { keepChanges: false })
+    e.reprocess('BUG-2481')
+    expect(d(e, 'BUG-2481').outcome).toBeUndefined()
+  })
+  it('待审核、处理中和已接受的缺陷不能重新处理', () => {
+    const e = make()
+    expect(() => e.reprocess('BUG-2481')).toThrow('只有已跳过或已拒绝')
+    expect(() => e.reprocess('BUG-2455')).toThrow('只有已跳过或已拒绝')
+  })
+})
+
 describe('通知与新缺陷', () => {
   it('收到新缺陷时默认不在任何清单里,并产生一条通知', () => {
     const e = make()

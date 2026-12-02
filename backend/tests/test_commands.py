@@ -274,6 +274,95 @@ class TestReview:
         assert world.defect("BUG-2481").outcome.reason == "无法复现"
 
 
+class TestReprocess:
+    """重新处理:提交缺陷的人补充了信息后,从飞书重读最新内容,清掉上次的结论,重新排队。"""
+
+    @staticmethod
+    def with_feishu(world, **updates):
+        """给命令层接上假飞书。飞书上的这条缺陷已经改过(比如补了描述)。"""
+        from fix_mate.adapters.fakes import FakeFeishu
+
+        latest = world.defect("BUG-2481").model_copy(update=updates)
+        feishu = FakeFeishu([latest])
+        world.commands._feishu = feishu
+        return feishu
+
+    async def skip(self, world, defect_id="BUG-2481"):
+        await world.commands.pass_(defect_id, "描述太少")
+        assert world.defect(defect_id).state == "passed"
+
+    async def test_a_skipped_defect_is_refreshed_from_feishu_and_requeued(self, world):
+        self.with_feishu(
+            world, title="【Journey】pepper_path 活动入口不显示红点", description="补充:点开活动后红点没了"
+        )
+        await self.skip(world)
+        await world.commands.reprocess("BUG-2481")
+        d = world.defect("BUG-2481")
+        assert d.title == "【Journey】pepper_path 活动入口不显示红点" and d.description == "补充:点开活动后红点没了"
+        assert d.outcome is None and d.fix is None
+        assert d.state in ("queued", "analyzing")  # 它仍在清单里,清单在处理时会立刻轮到它
+
+    async def test_a_rejected_defect_can_be_reprocessed_too(self, world):
+        self.with_feishu(world)
+        await world.commands.reject("BUG-2481", False, "判断错了")
+        await world.commands.reprocess("BUG-2481")
+        assert world.defect("BUG-2481").outcome is None
+
+    async def test_only_the_feishu_fields_are_overwritten(self, world):
+        """处理状态和所在清单是 FixMate 的,以本地为准。"""
+        self.with_feishu(world, state="accepted", id="BUG-2481")  # 飞书侧的字段里不应该有「状态」的概念
+        await self.skip(world)
+        in_lists = {r.id for r in world.commands.lists() if "BUG-2481" in r.defect_ids}
+        await world.commands.reprocess("BUG-2481")
+        assert world.defect("BUG-2481").state != "accepted"
+        assert {r.id for r in world.commands.lists() if "BUG-2481" in r.defect_ids} == in_lists
+
+    @pytest.mark.parametrize("state", ["review", "analyzing", "queued"])
+    async def test_only_skipped_or_rejected_defects_can_be_reprocessed(self, world, state):
+        self.with_feishu(world)
+        d = world.defect("BUG-2481")
+        d.state = state
+        world.repo.save_defect(d)
+        with pytest.raises(DomainError, match="只有已跳过或已拒绝"):
+            await world.commands.reprocess("BUG-2481")
+
+    async def test_an_accepted_defect_cannot_be_reprocessed(self, world):
+        """已接受的已经 push 并打了包,不能重来。"""
+        self.with_feishu(world)
+        assert world.defect("BUG-2455").state == "accepted"
+        with pytest.raises(DomainError, match="只有已跳过或已拒绝"):
+            await world.commands.reprocess("BUG-2455")
+
+    async def test_a_defect_that_left_the_feishu_queue_is_refused_and_left_as_it_was(self, world):
+        from fix_mate.adapters.fakes import FakeFeishu
+
+        world.commands._feishu = FakeFeishu([])  # 飞书里这条已经被改派、关闭或终止
+        await self.skip(world)
+        with pytest.raises(DomainError, match="已经不在你的待处理里"):
+            await world.commands.reprocess("BUG-2481")
+        assert world.defect("BUG-2481").state == "passed"  # 保持原状
+
+    async def test_a_feishu_failure_is_reported_and_the_old_state_is_kept(self, world):
+        """读不到最新内容时不能悄悄用旧内容重来:AI 会基于同样的信息再次跳过。"""
+        feishu = self.with_feishu(world)
+        feishu.failures["fetch_one"] = RuntimeError("网络不通")
+        await self.skip(world)
+        with pytest.raises(DomainError, match=r"读取飞书上的最新内容失败.*网络不通"):
+            await world.commands.reprocess("BUG-2481")
+        assert world.defect("BUG-2481").state == "passed"
+
+    async def test_without_feishu_it_only_resets_the_local_state(self, world):
+        await self.skip(world)
+        before = world.defect("BUG-2481").title
+        await world.commands.reprocess("BUG-2481")
+        d = world.defect("BUG-2481")
+        assert d.title == before and d.outcome is None
+
+    async def test_an_unknown_defect_is_not_found(self, world):
+        with pytest.raises(NotFound):
+            await world.commands.reprocess("BUG-0")
+
+
 class TestNotifications:
     async def test_a_new_defect_is_not_in_any_list_and_notifies(self, world):
         before = len(world.notifications())

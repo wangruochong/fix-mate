@@ -176,3 +176,14 @@ async def test_without_a_build_the_root_is_not_found(tmp_path):
         httpx.AsyncClient(transport=transport, base_url="http://localhost") as c,
     ):
         assert (await c.get("/")).status_code == 404
+
+
+async def test_reprocess_requeues_a_skipped_defect_and_refuses_the_wrong_states(client):
+    assert (await client.post("/api/defects/BUG-2481/pass", json={"reason": "描述太少"})).status_code == 200
+    assert (await client.post("/api/defects/BUG-2481/reprocess")).status_code == 200
+    defect = (await client.get("/api/defects/BUG-2481")).json()
+    assert defect["state"] in ("queued", "analyzing") and "outcome" not in defect
+
+    refused = await client.post("/api/defects/BUG-2455/reprocess")  # 已接受的不能重来
+    assert refused.status_code == 400 and "只有已跳过或已拒绝" in refused.json()["message"]
+    assert (await client.post("/api/defects/NOPE-1/reprocess")).status_code == 404
