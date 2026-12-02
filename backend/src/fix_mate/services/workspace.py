@@ -27,6 +27,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from fix_mate.adapters.git import main_refspec
 from fix_mate.adapters.shell import CommandNotFound, CommandResult, CommandTimeout, run
 from fix_mate.domain.settings import WorkspaceState, WorkspaceStatus
 
@@ -163,7 +164,7 @@ class WorkspaceManager:
             await self._git(paths.repo, "config", "user.email", email)
             await self._git(paths.repo, "config", "commit.gpgsign", "false")
 
-        await self._fetch(paths.repo)
+        await self._fetch(paths.repo, main_branch)
         if not (await run(["git", "rev-parse", "--verify", f"origin/{main_branch}"], cwd=paths.repo)).ok:
             raise WorkspaceError(f"远端没有分支「{main_branch}」。请检查主分支名。")
         if allow_reset:
@@ -220,9 +221,13 @@ class WorkspaceManager:
 
     # ------------------------------------------------------------ 第 3 步:取最新并整理
 
-    async def _fetch(self, repo: Path) -> None:
+    async def _fetch(self, repo: Path, main_branch: str) -> None:
+        """只取主分支(见 main_refspec)。远端没有这个分支时,git 会报找不到引用,转成更明确的提示。"""
         self._set("initializing", "正在取最新…")
-        result = await run(["git", "fetch", "--prune", "origin"], cwd=repo, timeout=FETCH_TIMEOUT_SECONDS)
+        args = ["git", "fetch", "--no-tags", "origin", main_refspec("origin", main_branch)]
+        result = await run(args, cwd=repo, timeout=FETCH_TIMEOUT_SECONDS)
+        if not result.ok and "couldn't find remote ref" in result.err:
+            raise WorkspaceError(f"远端没有分支「{main_branch}」。请检查主分支名。")
         if not result.ok:
             raise WorkspaceError(
                 f"无法从远端获取更新:{result.err.strip()[:200]}。请检查网络和 Git 凭据(SSH 密钥或凭据助手)。"

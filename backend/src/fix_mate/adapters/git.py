@@ -24,6 +24,11 @@ from fix_mate.engine.external import FinishedBranch, PreparedBranch
 _DEFECT_ID = re.compile(r"[A-Za-z]+-\d+")
 
 
+def main_refspec(remote: str, branch: str) -> str:
+    """只取主分支的引用。FixMate 只用 <远端>/<主分支>:大项目有几十个分支和上千个标签,全取会很慢甚至超时。"""
+    return f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}"
+
+
 class GitError(Exception):
     """git 命令失败。"""
 
@@ -63,7 +68,7 @@ class GitWorkspace:
     async def prepare(self, defect_id: str) -> PreparedBranch:
         branch, path = self._names(defect_id)
         async with self._lock:
-            await self._git("fetch", self._remote)
+            await self._fetch_main()
             await self._git("worktree", "prune")  # 清掉上次异常退出留下的失效记录
             origin_main = await self._rev(f"{self._remote}/{self._main}")
             if path.exists():
@@ -122,7 +127,7 @@ class GitWorkspace:
 
     async def sync_main(self) -> None:
         async with self._lock:
-            await self._git("fetch", self._remote)
+            await self._fetch_main()
             await self._git("checkout", self._main)
             await self._git("merge", "--ff-only", f"{self._remote}/{self._main}")
 
@@ -142,7 +147,7 @@ class GitWorkspace:
             except PushRejected:
                 # 远端在这期间有了新提交。把本地 main 对齐到远端,再把我们的提交放一次,重试一次。
                 # 不强推:强推会覆盖别人的提交。
-                await self._git("fetch", self._remote)
+                await self._fetch_main()
                 await self._git("reset", "--hard", f"{self._remote}/{self._main}")
                 await self._cherry_pick(commit)
                 await self._push()
@@ -210,6 +215,9 @@ class GitWorkspace:
     async def _branch_exists(self, branch: str) -> bool:
         out = await self._git("branch", "--list", branch)
         return bool(out.strip())
+
+    async def _fetch_main(self) -> None:
+        await self._git("fetch", "--no-tags", self._remote, main_refspec(self._remote, self._main))
 
     async def _rev(self, ref: str, cwd: Path | None = None) -> str:
         return (await self._git("rev-parse", ref, cwd=cwd)).strip()

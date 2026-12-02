@@ -231,6 +231,37 @@ class TestNormalizingAnExistingRepo:
         assert run(repo, "rev-parse", "HEAD") != fix
 
 
+class TestOnlyTheMainBranchIsFetched:
+    """大项目有几十个分支和上千个标签,全取会超时。FixMate 只用主分支,所以只取它。"""
+
+    async def test_other_branches_and_tags_on_the_remote_are_not_downloaded(self, repos, data_dir):
+        manager = make_manager(data_dir)
+        await manager.prepare(repos.clone, "main")
+        # 同事在远端开了别的分支、打了标签
+        run(repos.clone, "checkout", "-q", "-b", "feature/other")
+        run(repos.clone, "commit", "-q", "--allow-empty", "-m", "别的分支上的提交")
+        run(repos.clone, "push", "-q", "origin", "feature/other")
+        run(repos.clone, "tag", "v1")
+        run(repos.clone, "push", "-q", "origin", "v1")
+        run(repos.clone, "checkout", "-q", "main")
+        repos.colleague_commit("a.txt", "新内容", "主分支的新提交")
+
+        assert (await manager.prepare(repos.clone, "main")).status == "ready"
+        repo = repo_of(manager)
+        assert run(repo, "rev-parse", "origin/main") == repos.origin_main()  # 主分支是最新的
+        assert "origin/feature/other" not in run(repo, "branch", "-r")  # 别的分支没有取
+        assert run(repo, "tag") == ""  # 标签也没有取
+
+    async def test_fetching_does_not_prune(self, repos, data_dir):
+        """只取一个分支时 --prune 没有意义,而且会把其它分支的引用当成「已删除」。"""
+        manager = make_manager(data_dir)
+        await manager.prepare(repos.clone, "main")
+        repo = repo_of(manager)
+        run(repo, "update-ref", "refs/remotes/origin/keep-me", "HEAD")
+        assert (await manager.prepare(repos.clone, "main")).status == "ready"
+        assert "origin/keep-me" in run(repo, "branch", "-r")
+
+
 class TestFailures:
     async def test_no_project_directory_yet(self, data_dir):
         state = await make_manager(data_dir).prepare(None, "main")
