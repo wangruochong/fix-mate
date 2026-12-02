@@ -93,8 +93,8 @@ def validate_settings(s: AppSettings) -> None:
     if s.jenkins_url and not s.jenkins_url.startswith(("http://", "https://")):
         raise DomainError("Jenkins 地址要以 http:// 或 https:// 开头")
     keys = [p.key for p in s.jenkins_projects]
-    if any(not p.key or not p.job or not p.commit_param for p in s.jenkins_projects):
-        raise DomainError("每个 Jenkins 项目都要填写项目标识、job 名称和提交号参数")
+    if any(not p.key or not p.job for p in s.jenkins_projects):
+        raise DomainError("每个 Jenkins 项目都要填写项目标识和 job 名称")
     if len(set(keys)) != len(keys):
         raise DomainError("Jenkins 项目的标识不能重复")
 

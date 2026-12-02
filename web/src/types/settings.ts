@@ -4,7 +4,7 @@ export interface JenkinsProject {
   key: string
   /** 打 OTA 的 job;放在文件夹里时写 folder/job */
   job: string
-  /** 触发构建时,提交号用哪个构建参数传 */
+  /** 触发构建时,提交号用哪个构建参数传。为空表示不传,由 job 自己拉最新代码 */
   commitParam: string
 }
 

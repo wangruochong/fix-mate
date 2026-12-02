@@ -169,10 +169,10 @@ function SettingsForm({ setup }: { setup: SetupState }) {
               <LabeledField label="Jenkins 地址">
                 <Input className={fieldClass} value={draft.jenkinsUrl} onChange={(e) => set({ jenkinsUrl: e.target.value })} placeholder="https://jenkins.example.com" />
               </LabeledField>
-              <LabeledField label="用户名">
+              <LabeledField label="用户名(可选,不需要登录就留空)">
                 <Input className={fieldClass} value={draft.jenkinsUser} onChange={(e) => set({ jenkinsUser: e.target.value })} />
               </LabeledField>
-              <LabeledField label={setup.hasJenkinsToken ? 'API Token(已保存到系统钥匙串,留空表示不改)' : 'API Token(会保存到系统钥匙串)'}>
+              <LabeledField label={setup.hasJenkinsToken ? 'API Token(已保存到系统钥匙串,留空表示不改)' : 'API Token(可选,会保存到系统钥匙串)'}>
                 <Input className={fieldClass} type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder={setup.hasJenkinsToken ? '••••••••' : ''} autoComplete="off" />
               </LabeledField>
               {setup.hasJenkinsToken && (
@@ -183,12 +183,12 @@ function SettingsForm({ setup }: { setup: SetupState }) {
                 </div>
               )}
               <div className="col-span-2 flex flex-col gap-2">
-                <span className="text-xs text-muted-foreground">项目与 job(缺陷的项目标识要和这里一致;只配置一个项目时,没有标明项目的缺陷用它)</span>
+                <span className="text-xs text-muted-foreground">项目与 job(项目标识要和飞书里的项目名一致,可以和 job 名不同;提交号参数留空表示不传,由 job 自己拉最新代码;只配置一个项目时,没有标明项目的缺陷用它)</span>
                 {draft.jenkinsProjects.map((p, i) => (
                   <div key={i} className="grid grid-cols-[1fr_1.4fr_1fr_auto] items-center gap-2">
                     <Input className={fieldClass} value={p.key} onChange={(e) => setProject(i, { key: e.target.value })} placeholder="项目标识" aria-label="项目标识" />
                     <Input className={fieldClass} value={p.job} onChange={(e) => setProject(i, { job: e.target.value })} placeholder="Job 名称,如 android-ota" aria-label="Job 名称" />
-                    <Input className={fieldClass} value={p.commitParam} onChange={(e) => setProject(i, { commitParam: e.target.value })} placeholder="提交号参数" aria-label="提交号参数" />
+                    <Input className={fieldClass} value={p.commitParam} onChange={(e) => setProject(i, { commitParam: e.target.value })} placeholder="提交号参数(可选)" aria-label="提交号参数" />
                     <Button size="icon" variant="ghost" aria-label="删除这个项目" onClick={() => removeProject(i)}>
                       <Trash2 />
                     </Button>

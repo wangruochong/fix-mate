@@ -22,7 +22,7 @@ class JenkinsProject(ApiModel):
     key: str
     #: 打 OTA 的 job;放在文件夹里时写 folder/job
     job: str
-    #: 触发构建时,提交号用哪个构建参数传
+    #: 触发构建时,提交号用哪个构建参数传。留空表示不传:job 自己拉最新代码,参数用 job 的默认值
     commit_param: str = "COMMIT"
 
 
@@ -48,6 +48,7 @@ class AppSettings(ApiModel):
     feishu_space: str = "TP项目管理"
 
     jenkins_url: str = ""
+    #: 用户名和 Token(在钥匙串里)都是可选的,内网 Jenkins 不需要登录时留空
     jenkins_user: str = ""
     jenkins_projects: list[JenkinsProject] = Field(default_factory=list)
 

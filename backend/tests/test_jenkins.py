@@ -107,6 +107,49 @@ class TestBuild:
         assert await make(FakeJenkinsServer(routes)).build_ota("android", "abc") == "3.8.0.2401"
 
 
+class TestWithoutLogin:
+    """内网的 Jenkins 不需要登录:不填用户名和 Token 就不带认证,但 POST 要先取 CSRF crumb。"""
+
+    def anonymous(self, server, project=ANDROID):
+        client = httpx.AsyncClient(transport=httpx.MockTransport(server))
+        s = settings(project).model_copy(update={"jenkins_user": ""})
+        return JenkinsClient(settings=lambda: s, token=lambda: None, client=client, poll_interval=0)
+
+    async def test_builds_without_credentials_using_a_crumb(self):
+        routes = success_routes() | {
+            "GET /crumbIssuer/api/json": httpx.Response(200, json={"crumbRequestField": "Jenkins-Crumb", "crumb": "c1"})
+        }
+        server = FakeJenkinsServer(routes)
+        assert await self.anonymous(server).build_ota("android", "abc1234") == "3.8.0.2401"
+        assert all("authorization" not in r.headers for r in server.requests)
+        trigger = next(r for r in server.requests if r.method == "POST")
+        assert trigger.headers["Jenkins-Crumb"] == "c1"
+        assert server.paths()[0] == "GET /crumbIssuer/api/json"  # crumb 在触发之前取
+
+    async def test_a_jenkins_without_csrf_protection_needs_no_crumb(self):
+        server = FakeJenkinsServer(success_routes())  # 没有 crumbIssuer 路由 -> 404
+        assert await self.anonymous(server).build_ota("android", "abc") == "3.8.0.2401"
+        assert "Jenkins-Crumb" not in server.requests[1].headers
+
+    async def test_credentials_are_used_when_given_and_no_crumb_is_fetched(self):
+        server = FakeJenkinsServer(success_routes())
+        await make(server).build_ota("android", "abc")
+        assert "GET /crumbIssuer/api/json" not in server.paths()
+
+
+class TestNoCommitParameter:
+    async def test_an_empty_parameter_name_sends_no_parameters(self):
+        project = JenkinsProject(key="journey", job="Tripeaks1_OTA", commit_param="")
+        server = FakeJenkinsServer(success_routes("Tripeaks1_OTA"))
+        await make(server, project).build_ota("journey", "abc1234")
+        assert server.requests[0].content == b""  # job 自己拉最新代码,参数用默认值
+        assert server.requests[0].url.path == "/job/Tripeaks1_OTA/buildWithParameters"
+
+    async def test_a_leading_hash_is_removed_from_the_display_name(self):
+        server = FakeJenkinsServer(success_routes(version="#226407"))
+        assert await make(server).build_ota("android", "abc") == "226407"  # 评论会自己加 #
+
+
 class TestProjectResolution:
     async def test_a_defect_without_a_project_uses_the_only_configured_one(self):
         server = FakeJenkinsServer(success_routes())
@@ -120,18 +163,26 @@ class TestProjectResolution:
         with pytest.raises(JenkinsError, match="项目「web」还没有配置"):
             make(FakeJenkinsServer({})).check_project("web")
 
-    @pytest.mark.parametrize("missing", ["url", "user", "token"])
-    async def test_incomplete_configuration_is_reported_before_anything_is_sent(self, missing):
+    async def test_a_missing_address_is_reported_before_anything_is_sent(self):
         server = FakeJenkinsServer({})
-        s = settings(ANDROID).model_copy(update={"jenkins_url": ""} if missing == "url" else {})
-        if missing == "user":
-            s = s.model_copy(update={"jenkins_user": ""})
         client = JenkinsClient(
-            settings=lambda: s,
-            token=lambda: None if missing == "token" else "t",
+            settings=lambda: settings(ANDROID).model_copy(update={"jenkins_url": ""}),
+            token=lambda: "t",
             client=httpx.AsyncClient(transport=httpx.MockTransport(server)),
         )
         with pytest.raises(JenkinsError, match="还没有配置完整"):
+            await client.build_ota("android", "abc")
+        assert server.requests == []
+
+    @pytest.mark.parametrize("user,token", [("bot", None), ("", "t")])
+    async def test_only_one_of_user_and_token_is_reported_before_anything_is_sent(self, user, token):
+        server = FakeJenkinsServer({})
+        client = JenkinsClient(
+            settings=lambda: settings(ANDROID).model_copy(update={"jenkins_user": user}),
+            token=lambda: token,
+            client=httpx.AsyncClient(transport=httpx.MockTransport(server)),
+        )
+        with pytest.raises(JenkinsError, match="要一起填写"):
             await client.build_ota("android", "abc")
         assert server.requests == []
 
@@ -218,8 +269,16 @@ class TestConnectivityCheck:
     async def test_not_configured(self):
         assert (await check_jenkins(AppSettings(), None)).status == "not_connected"
 
-    async def test_missing_credentials(self):
-        assert (await self.check(FakeJenkinsServer({}), token=None)).status == "failed"
+    async def test_only_a_user_without_a_token_is_not_enough(self):
+        result = await self.check(FakeJenkinsServer({}), token=None)
+        assert result.status == "failed" and "要一起填写" in result.detail
+
+    async def test_works_without_any_credentials(self):
+        routes = {"GET /job/android-ota/api/json": httpx.Response(200, json={})}
+        server = FakeJenkinsServer(routes)
+        s = settings(ANDROID).model_copy(update={"jenkins_user": ""})
+        assert (await self.check(server, s, token=None)).status == "ok"
+        assert all("authorization" not in r.headers for r in server.requests)
 
     async def test_every_job_is_found(self):
         routes = {"GET /job/android-ota/api/json": httpx.Response(200, json={})}

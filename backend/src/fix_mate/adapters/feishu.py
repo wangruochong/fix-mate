@@ -345,7 +345,9 @@ class FeishuProject:
         work_item = _feishu_id(defect_id)
         project = await self._resolve_space()
         content = f"【FixMate】\n\n{text}"
-        await self._call(["comment", "add", "--project-key", project, "--work-item-id", work_item, "--content", content])
+        await self._call(
+            ["comment", "add", "--project-key", project, "--work-item-id", work_item, "--content", content]
+        )
 
 
 # ---------------------------------------------------------------- 编号

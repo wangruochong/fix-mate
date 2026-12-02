@@ -96,6 +96,7 @@ class TestValidation:
             {"claude_timeout": 10},
             {"poll_seconds": 0},
             {"jenkins_url": "ftp://x"},
+            {"jenkins_projects": [JenkinsProject(key="a", job="")]},
         ],
     )
     def test_rejected_settings(self, change):
