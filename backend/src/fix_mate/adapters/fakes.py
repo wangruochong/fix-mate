@@ -93,8 +93,11 @@ class FakeFeishu:
 
 
 class FakeJenkins:
-    def __init__(self, *, delay: float = 0.0):
+    def __init__(self, *, delay: float = 0.0, version: str = "3.8.0.{n}", first: int = 2401):
         self._delay = delay
+        #: 版本号的格式,{n} 是版本序号,第一次打包是 first。联调时用一眼能看出是假的号(如 999{n:03d},从 1 起)
+        self._version = version
+        self._first = first
         self.builds: list[str] = []
         #: 每次打包用的项目,和 builds 一一对应
         self.projects: list[str | None] = []
@@ -109,7 +112,7 @@ class FakeJenkins:
         await asyncio.sleep(self._delay)
         self.builds.append(commit)
         self.projects.append(project)
-        return f"3.8.0.{2400 + len(self.builds)}"
+        return self._version.format(n=self._first + len(self.builds) - 1)
 
 
 class DevFakes:

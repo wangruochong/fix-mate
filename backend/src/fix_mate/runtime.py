@@ -107,6 +107,8 @@ class Runtime:
         self.engine: Engine | None = None
         # 开发模式下的假飞书和假 Jenkins:重新装配时保持同一份,收件箱里的缺陷和注入的故障不丢
         self._dev_jenkins = FakeJenkins(delay=1.0 / startup.stub_speed)
+        # 联调开关:真实模式下只把 Jenkins 换成假的,版本号 999001、999002…,一眼能看出不是真包
+        self._fake_jenkins = FakeJenkins(delay=1.0 / startup.stub_speed, version="999{n:03d}", first=1)
         self._dev_feishu = FakeFeishu()
         self.dev_fakes = DevFakes(self._dev_jenkins, self._dev_feishu)
         self.feishu = self._new_feishu()
@@ -277,11 +279,16 @@ class Runtime:
             repo_dir=repo_dir,
         )
 
-        # 开发模式用假的 Jenkins 和飞书;其它模式用真实的(设置每次使用时才读取)
+        # 开发模式用假的 Jenkins 和飞书;其它模式用真实的(设置每次使用时才读取)。
+        # 联调开关 FIXMATE_FAKE_JENKINS=1 只替换 Jenkins:不打真包,其它仍是真实的
         if self._startup.dev:
             jenkins, feishu = self._dev_jenkins, self._dev_feishu
         else:
-            jenkins = JenkinsClient(settings=self.setup.settings, token=lambda: self._secrets.get(JENKINS_TOKEN))
+            if self._startup.fake_jenkins:
+                log.warning("FIXMATE_FAKE_JENKINS 已开启:接受时不会触发真实的 Jenkins 打包,版本号是假的")
+                jenkins = self._fake_jenkins
+            else:
+                jenkins = JenkinsClient(settings=self.setup.settings, token=lambda: self._secrets.get(JENKINS_TOKEN))
             feishu = self.feishu
         accepter = GraphAccepter(
             workspace=workspace,

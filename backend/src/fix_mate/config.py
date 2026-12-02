@@ -35,6 +35,9 @@ class Settings:
     claude_assess_budget: float = 0.5
     claude_fix_budget: float = 3.0
     claude_timeout: float = 1200
+    #: 真实模式下只把 Jenkins 换成假的(不触发真实打包,版本号是一眼能看出的假号 999xxx),飞书、git、Claude 仍是真实的。
+    #: 用于不想真的打 OTA 时联调接受流程。开发模式本来就用假的 Jenkins,不受这个开关影响
+    fake_jenkins: bool = False
     #: 模拟执行器和假改代码的速度倍数,测试里调大让它瞬间完成
     stub_speed: float = 1.0
 
@@ -76,5 +79,6 @@ class Settings:
             claude_assess_budget=float(env.get("FIXMATE_CLAUDE_ASSESS_BUDGET", cls.claude_assess_budget)),
             claude_fix_budget=float(env.get("FIXMATE_CLAUDE_FIX_BUDGET", cls.claude_fix_budget)),
             claude_timeout=float(env.get("FIXMATE_CLAUDE_TIMEOUT", cls.claude_timeout)),
+            fake_jenkins=env.get("FIXMATE_FAKE_JENKINS", "0") == "1",
             stub_speed=float(env.get("FIXMATE_STUB_SPEED", cls.stub_speed)),
         )

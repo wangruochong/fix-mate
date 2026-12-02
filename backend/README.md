@@ -58,6 +58,7 @@ uv run fix-mate
 | `FIXMATE_CLAUDE_MODEL` | 默认模型 | 例如 `haiku`(便宜,适合试用) |
 | `FIXMATE_CLAUDE_ASSESS_BUDGET` / `_FIX_BUDGET` | `0.5` / `3.0` | 判断、改代码各自的费用上限(美元) |
 | `FIXMATE_CLAUDE_TIMEOUT` | `1200` | 单次改代码的整体超时(秒) |
+| `FIXMATE_FAKE_JENKINS` | `0` | 设为 `1`:真实模式下只把 Jenkins 换成假的,接受时不打真包,版本号是 `999001` 这样的假号;飞书、git、Claude 仍是真实的 |
 | `FIXMATE_STUB_SPEED` | `1` | 假执行器的速度倍数,测试里调大 |
 
 > 仓库、改代码方式、Claude 参数、同步间隔、Jenkins、通知偏好这些**使用中的设置**现在在界面里改,存在业务库里

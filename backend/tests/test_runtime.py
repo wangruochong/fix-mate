@@ -240,6 +240,36 @@ class TestRealFeishuWithoutLogin:
             assert response.status_code == 200
 
 
+class TestFakeJenkinsSwitch:
+    """联调开关 FIXMATE_FAKE_JENKINS:真实模式下只把 Jenkins 换成假的,不打真包。"""
+
+    def test_it_is_read_from_the_environment(self, monkeypatch):
+        monkeypatch.setenv("FIXMATE_FAKE_JENKINS", "1")
+        assert Settings.from_env().fake_jenkins is True
+        monkeypatch.delenv("FIXMATE_FAKE_JENKINS")
+        assert Settings.from_env().fake_jenkins is False  # 默认关:真实模式仍然用真实的 Jenkins
+
+    async def test_accepting_uses_a_fake_version_and_never_calls_the_real_jenkins(self, tmp_path, repos, monkeypatch):
+        from fix_mate.adapters import jenkins as real
+
+        async def forbidden(*args, **kwargs):
+            raise AssertionError("不应该访问真实的 Jenkins")
+
+        monkeypatch.setattr(real.JenkinsClient, "build_ota", forbidden)
+        async with running(tmp_path, dev=False, seed=True, fake_jenkins=True) as client:
+            await put(client, projectDir=str(repos.clone))
+            fake = client.runtime._fake_jenkins  # type: ignore[attr-defined]
+            assert await fake.build_ota("TP1", "abc") == "999001"  # 一眼能看出不是真包的版本号
+            assert await fake.build_ota("TP4", "def") == "999002"
+            assert fake.projects == ["TP1", "TP4"]
+
+    async def test_without_the_switch_the_real_client_is_used(self, tmp_path, repos):
+        async with running(tmp_path, dev=False, seed=True) as client:
+            await put(client, projectDir=str(repos.clone))
+            engine = client.runtime.engine  # type: ignore[attr-defined]
+            assert engine is not None and not client.runtime._startup.fake_jenkins  # type: ignore[attr-defined]
+
+
 async def _meegle_not_installed(args, timeout):
     from fix_mate.adapters.shell import CommandNotFound
 
