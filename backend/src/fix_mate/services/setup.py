@@ -92,6 +92,9 @@ def validate_settings(s: AppSettings) -> None:
         raise DomainError("同步间隔不能少于 1 秒")
     if s.jenkins_url and not s.jenkins_url.startswith(("http://", "https://")):
         raise DomainError("Jenkins 地址要以 http:// 或 https:// 开头")
+    if s.diff_tool and (len(s.diff_tool) > 200 or s.diff_tool.startswith("-") or not s.diff_tool.isprintable()):
+        # 以 - 开头会被 open 当成选项;不可打印字符(换行、控制符)没有合法的应用名会用到
+        raise DomainError("外部 diff 工具填写不合法:应用名不能以 - 开头,也不能含换行或控制字符")
     keys = [p.key for p in s.jenkins_projects]
     if any(not p.key or not p.job for p in s.jenkins_projects):
         raise DomainError("每个 Jenkins 项目都要填写项目标识和 job 名称")

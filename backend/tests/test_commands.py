@@ -274,6 +274,44 @@ class TestReview:
         assert world.defect("BUG-2481").outcome.reason == "无法复现"
 
 
+class TestOpenReview:
+    """去审核:只对待审核的缺陷,接受中不能切分支,没有打开器就说明当前不支持。"""
+
+    class Reviewer:
+        def __init__(self):
+            self.opened: list[str] = []
+
+        async def open(self, defect_id):
+            self.opened.append(defect_id)
+
+    def attach(self, world):
+        reviewer = self.Reviewer()
+        world.commands._reviewer = reviewer
+        return reviewer
+
+    async def test_opens_the_review_for_a_defect_waiting_for_review(self, world):
+        reviewer = self.attach(world)
+        await world.commands.open_review("BUG-2481")
+        assert reviewer.opened == ["BUG-2481"]
+
+    async def test_only_defects_waiting_for_review_can_be_opened(self, world):
+        reviewer = self.attach(world)
+        with pytest.raises(DomainError, match="只有待审核"):
+            await world.commands.open_review("BUG-2455")  # 已接受
+        assert reviewer.opened == []
+
+    async def test_it_is_allowed_while_an_accept_is_running(self, world):
+        """审核目录是独立的 worktree,不碰接受流程用的主工作区,所以不需要互斥。"""
+        reviewer = self.attach(world)
+        world.commands._accepting.add("BUG-2462")
+        await world.commands.open_review("BUG-2481")
+        assert reviewer.opened == ["BUG-2481"]
+
+    async def test_without_an_opener_it_explains_the_mode_does_not_support_it(self, world):
+        with pytest.raises(DomainError, match="当前模式不支持"):
+            await world.commands.open_review("BUG-2481")
+
+
 class TestReprocess:
     """重新处理:提交缺陷的人补充了信息后,从飞书重读最新内容,清掉上次的结论,重新排队。"""
 

@@ -39,6 +39,7 @@ export const actions = {
   reject: (id: string, input: { keepChanges: boolean; reason?: string }) => call(`/defects/${id}/reject`, 'POST', input),
   pass: (id: string, reason: string) => call(`/defects/${id}/pass`, 'POST', { reason }),
   reprocess: (id: string) => call(`/defects/${id}/reprocess`, 'POST'),
+  openReview: (id: string) => call(`/defects/${id}/open-review`, 'POST'),
 
   markNotificationsRead: () => call('/notifications/read'),
 

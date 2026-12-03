@@ -14,6 +14,7 @@ const defaults: AppSettings = {
   jenkinsUrl: 'https://jenkins.mbo.local',
   jenkinsUser: 'ci-bot',
   jenkinsProjects: [{ key: 'android', job: 'android-ota', commitParam: 'COMMIT' }],
+  diffTool: '',
   notifyNewDefect: true,
   notifyListDone: true,
 }

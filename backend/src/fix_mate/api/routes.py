@@ -213,6 +213,12 @@ async def pass_defect(defect_id: str, body: PassInput, commands: CommandsDep):
     return OK
 
 
+@router.post("/defects/{defect_id}/open-review")
+async def open_review(defect_id: str, commands: CommandsDep):
+    await commands.open_review(defect_id)
+    return OK
+
+
 @router.post("/defects/{defect_id}/reprocess")
 async def reprocess(defect_id: str, commands: CommandsDep):
     await commands.reprocess(defect_id)

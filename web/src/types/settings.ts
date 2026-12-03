@@ -29,6 +29,8 @@ export interface AppSettings {
   jenkinsUrl: string
   jenkinsUser: string
   jenkinsProjects: JenkinsProject[]
+  /** 审核时用来打开修复分支的外部 git 客户端:macOS 应用名(如 Fork)或 .app 路径。留空表示没有设置 */
+  diffTool: string
   notifyNewDefect: boolean
   notifyListDone: boolean
 }

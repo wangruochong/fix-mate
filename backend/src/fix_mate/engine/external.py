@@ -102,6 +102,10 @@ class Workspace(Protocol):
         """丢弃一个缺陷的分支和目录(没有则忽略)。"""
 
     # ---- 接受阶段:在专用克隆的主工作区里,把分支上的提交放进 main
+    async def checkout_for_review(self, defect_id: str) -> Path:
+        """把主工作区切到这个缺陷的修复分支,供用户用外部 git 客户端查看,返回仓库路径。
+        之后接受、丢弃、恢复暂停都会先自己切回主分支。分支不存在时抛出 GitError。"""
+
     async def sync_main(self) -> None:
         """切到 main,并与远端对齐。"""
 

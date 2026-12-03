@@ -187,3 +187,9 @@ async def test_reprocess_requeues_a_skipped_defect_and_refuses_the_wrong_states(
     refused = await client.post("/api/defects/BUG-2455/reprocess")  # 已接受的不能重来
     assert refused.status_code == 400 and "只有已跳过或已拒绝" in refused.json()["message"]
     assert (await client.post("/api/defects/NOPE-1/reprocess")).status_code == 404
+
+
+async def test_open_review_reports_when_the_mode_does_not_support_it(client):
+    refused = await client.post("/api/defects/BUG-2481/open-review")  # 开发模式没有真实的专属仓库
+    assert refused.status_code == 400 and "当前模式不支持" in refused.json()["message"]
+    assert (await client.post("/api/defects/NOPE-1/open-review")).status_code in (400, 404)

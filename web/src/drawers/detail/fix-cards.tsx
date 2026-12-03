@@ -1,6 +1,7 @@
-import { AlertTriangle, ChevronRight, File, GitBranch, Layers, RefreshCw, Sparkles } from 'lucide-react'
+import { AlertTriangle, ChevronRight, ExternalLink, File, GitBranch, Layers, RefreshCw, Sparkles } from 'lucide-react'
 import { useState } from 'react'
 import { cn } from 'cn'
+import { actions } from '@/api/actions'
 import { Card, CardTitle, Mono } from '@/components/common/feedback'
 import { Rich } from '@/components/common/rich'
 import { Stepper } from '@/components/common/stepper'
@@ -10,7 +11,7 @@ import type { Fix, FixFile } from '@/types/defect'
 const chip = 'inline-flex h-7 items-center gap-1.5 rounded-md bg-subtle px-2.5 text-[12.5px] text-muted-foreground'
 
 /** 待审核缺陷的 AI 判断、修复方案(含可折叠的代码对比)、复核结果和关联提示。 */
-export function FixCards({ fix }: { fix: Fix }) {
+export function FixCards({ defectId, fix }: { defectId: string; fix: Fix }) {
   const additions = fix.files.reduce((a, f) => a + f.additions, 0)
   const deletions = fix.files.reduce((a, f) => a + f.deletions, 0)
   return (
@@ -43,7 +44,19 @@ export function FixCards({ fix }: { fix: Fix }) {
           </span>
           <span className={cn(chip, 'font-mono text-xs')}>{fix.commit}</span>
           <span className={chip}>基于 main</span>
+          <button
+            type="button"
+            className={cn(chip, 'cursor-pointer transition-colors hover:bg-panel-2 hover:text-foreground')}
+            title="用设置里指定的外部 git 客户端查看这个修复的改动"
+            onClick={() => void actions.openReview(defectId).catch(() => {})}
+          >
+            <ExternalLink className="size-[13px]" />
+            去审核
+          </button>
         </div>
+        <p className="mt-2 text-xs text-faint">
+          打开的是 FixMate 专门的审核目录,只用来查看。请不要在里面修改,下次点「去审核」时会被覆盖。
+        </p>
         <div className="mt-3 rounded-lg border border-dashed bg-panel-2 px-3 py-2.5 text-[13px] text-muted-foreground">
           <b className="text-foreground">结论摘要</b>(已缓存,供后续缺陷参考):
           <Rich text={fix.conclusion} />

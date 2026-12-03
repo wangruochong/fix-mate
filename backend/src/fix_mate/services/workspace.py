@@ -48,6 +48,8 @@ class WorkspacePaths:
     root: Path
     repo: Path
     worktrees: Path
+    #: 用户「去审核」时用的专门目录(一个独立的 worktree)。和 repo、worktrees 平级,不会被它们的清理碰到
+    review: Path
 
 
 def normalize_remote(url: str) -> str:
@@ -67,7 +69,7 @@ def project_key(project_name: str, origin_url: str) -> str:
 
 def paths_for(data_dir: Path, project_name: str, origin_url: str) -> WorkspacePaths:
     root = data_dir / "projects" / project_key(project_name, origin_url)
-    return WorkspacePaths(root=root, repo=root / "repo", worktrees=root / "worktrees")
+    return WorkspacePaths(root=root, repo=root / "repo", worktrees=root / "worktrees", review=root / "review")
 
 
 class WorkspaceManager:

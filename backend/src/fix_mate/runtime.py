@@ -24,6 +24,7 @@ from fix_mate.adapters.fakes import DevFakes, FakeCodeFixer, FakeFeishu, FakeJen
 from fix_mate.adapters.feishu import FeishuProject
 from fix_mate.adapters.git import GitWorkspace, fixmate_author
 from fix_mate.adapters.jenkins import JenkinsClient
+from fix_mate.adapters.review import ReviewOpener
 from fix_mate.adapters.sandbox import SANDBOX_IDENTITY
 from fix_mate.adapters.secrets import JENKINS_TOKEN, KeychainSecrets, MemorySecrets, SecretStore
 from fix_mate.adapters.shell import run
@@ -50,7 +51,14 @@ from fix_mate.store.repository import Repository, RepositoryAcceptProgress, Repo
 log = logging.getLogger(__name__)
 
 #: 这些设置保存后不需要重新装配引擎:通知偏好,以及每次打包时才读取的 Jenkins 设置(见 adapters/jenkins.py)
-_NO_RELOAD_FIELDS = {"notify_new_defect", "notify_list_done", "jenkins_url", "jenkins_user", "jenkins_projects"}
+_NO_RELOAD_FIELDS = {
+    "notify_new_defect",
+    "notify_list_done",
+    "jenkins_url",
+    "jenkins_user",
+    "jenkins_projects",
+    "diff_tool",
+}
 #: 这些缺陷状态说明旧仓库里还有进行中的工作(分支、临时提交),此时不能换仓库
 _IN_FLIGHT_STATES = ("analyzing", "paused", "review")
 
@@ -223,6 +231,7 @@ class Runtime:
         stub = StubExecutor(speed=self._startup.stub_speed)  # 没有换成真实引擎的部分,用定时器模拟
         ov = self._overrides
         runner, accepter, rechecker, feishu = ov.runner, ov.accepter, ov.rechecker, None
+        self._reviewer = None  # 真实引擎装配时才有:假的引擎没有真实的专属仓库可打开
 
         if runner is None and self._startup.engine == "graph":
             try:
@@ -236,7 +245,15 @@ class Runtime:
 
         scheduler = Scheduler(self._repo, runner or stub, self._bus, notifier, self._clock)
         commands = Commands(
-            self._repo, scheduler, accepter or stub, rechecker or stub, self._bus, notifier, self._clock, feishu
+            self._repo,
+            scheduler,
+            accepter or stub,
+            rechecker or stub,
+            self._bus,
+            notifier,
+            self._clock,
+            feishu,
+            self._reviewer,
         )
         await scheduler.start()
         await commands.recover_accepts()
@@ -266,8 +283,10 @@ class Runtime:
         # 接受时提交的作者:`用户名-fixmate`。开发沙盒用固定的身份,不取本机的 git 配置
         author = None if self.setup.uses_sandbox() else fixmate_author(await self._git_user_name())
         workspace = GitWorkspace(
-            repo_dir, paths.worktrees, main_branch=settings.main_branch, author=author
+            repo_dir, paths.worktrees, main_branch=settings.main_branch, author=author, review_dir=paths.review
         )  # 修复和接受共用
+
+        self._reviewer = ReviewOpener(workspace, self.setup.settings)  # 审核时跳转到外部 git 客户端
 
         def load_defect(defect_id: str) -> Defect:
             defect = self._repo.get_defect(defect_id)

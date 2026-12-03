@@ -96,6 +96,9 @@ class TestValidation:
             {"claude_timeout": 10},
             {"poll_seconds": 0},
             {"jenkins_url": "ftp://x"},
+            {"diff_tool": "-n"},
+            {"diff_tool": "Fork\nevil"},
+            {"diff_tool": "x" * 201},
             {"jenkins_projects": [JenkinsProject(key="a", job="")]},
         ],
     )

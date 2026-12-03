@@ -1,5 +1,7 @@
 """真实 git 的测试:在临时目录里建一个裸 origin、一个 FixMate 专用克隆、一个模拟同事的克隆。"""
 
+import shutil
+
 import pytest
 
 from fix_mate.adapters.git import ConflictError, GitError
@@ -244,3 +246,113 @@ class TestCommitMessageAndAuthor:
         with pytest.raises(ConflictError):
             await repos.workspace.cherry_pick(done.commit, "[BUG-1]标题")
         assert run(repos.clone, "status", "--porcelain") == ""  # 没有留下半成品
+
+
+class TestReviewDirectory:
+    """「去审核」用一个专门的审核目录(独立的 worktree,游离 HEAD),不占用主工作区,也不占用修复分支。"""
+
+    @staticmethod
+    def with_review(repos):
+        from fix_mate.adapters.git import GitWorkspace
+
+        review = repos.clone.parent / "review"
+        return GitWorkspace(repos.clone, repos.clone.parent / "worktrees", env=IDENTITY, review_dir=review), review
+
+    async def test_the_review_directory_stops_on_the_fix_commit_without_taking_the_branch(self, repos):
+        workspace, review = self.with_review(repos)
+        done = await self.fixed(workspace, repos)
+        path = await workspace.checkout_for_review("BUG-1")
+        assert path == review
+        assert run(review, "rev-parse", "HEAD") == done.commit  # 停在修复分支的最新提交
+        assert run(review, "branch", "--show-current") == ""  # 游离 HEAD:不占分支名
+        assert run(repos.clone, "branch", "--show-current") == "main"  # 主工作区没被动
+
+    @staticmethod
+    async def fixed(workspace, repos, defect_id="BUG-1", content="line1\nFIXED\nline3\n"):
+        prepared = await workspace.prepare(defect_id)
+        (prepared.path / "a.txt").write_text(content)
+        return await workspace.finish(defect_id, f"fix: {defect_id}")
+
+    async def test_a_missing_fix_branch_is_explained_and_no_directory_is_created(self, repos):
+        workspace, review = self.with_review(repos)
+        with pytest.raises(GitError, match="修复分支不存在"):
+            await workspace.checkout_for_review("BUG-1")
+        assert not review.exists()
+
+    async def test_a_bad_defect_id_is_refused(self, repos):
+        workspace, _ = self.with_review(repos)
+        with pytest.raises(ValueError, match="不合法的缺陷编号"):
+            await workspace.checkout_for_review("../x")
+
+    async def test_without_a_review_directory_it_is_refused(self, repos):
+        with pytest.raises(GitError, match="没有配置审核目录"):
+            await repos.workspace.checkout_for_review("BUG-1")
+
+    async def test_accepting_works_while_the_review_directory_sits_on_the_fix(self, repos):
+        """核心:接受最后要删临时分支。审核目录若检出的是分支,这里会失败;游离 HEAD 就不会。"""
+        workspace, review = self.with_review(repos)
+        done = await self.fixed(workspace, repos)
+        await workspace.checkout_for_review("BUG-1")
+        await workspace.sync_main()
+        await workspace.cherry_pick(done.commit)
+        await workspace.delete_branch("BUG-1")
+        await workspace.push_main(done.commit)
+        assert repos.origin_file("a.txt") == "line1\nFIXED\nline3"
+        assert run(repos.clone, "branch", "--list", "fixmate/BUG-1") == ""
+        assert run(repos.clone, "branch", "--show-current") == "main"
+        assert run(review, "rev-parse", "HEAD") == done.commit  # 分支删了,审核目录里的提交还在
+
+    async def test_discarding_works_while_the_review_directory_sits_on_the_fix(self, repos):
+        workspace, _ = self.with_review(repos)
+        await self.fixed(workspace, repos)
+        await workspace.checkout_for_review("BUG-1")
+        await workspace.discard("BUG-1")
+        assert run(repos.clone, "branch", "--list", "fixmate/BUG-1") == ""
+
+    async def test_resuming_a_paused_defect_works_while_the_review_directory_sits_on_it(self, repos):
+        workspace, _ = self.with_review(repos)
+        prepared = await workspace.prepare("BUG-1")
+        (prepared.path / "a.txt").write_text("line1\nHALF\nline3\n")
+        await workspace.save_progress("BUG-1")  # 暂停:分支保留,目录删除
+        await workspace.checkout_for_review("BUG-1")
+        again = await workspace.prepare("BUG-1")  # 恢复:要在目录里再检出这个分支,审核目录没占着它
+        assert again.path.exists()
+
+    async def test_the_main_checkout_is_untouched_even_with_uncommitted_edits_in_the_review_directory(self, repos):
+        workspace, review = self.with_review(repos)
+        done = await self.fixed(workspace, repos)
+        await workspace.checkout_for_review("BUG-1")
+        (review / "a.txt").write_text("用户在 Fork 里随手改的\n")
+        await workspace.sync_main()
+        await workspace.cherry_pick(done.commit)
+        await workspace.push_main(done.commit)
+        assert repos.origin_file("a.txt") == "line1\nFIXED\nline3"  # 随手改的没有混进去
+
+    async def test_switching_to_another_defect_reuses_the_directory_and_drops_edits(self, repos):
+        workspace, review = self.with_review(repos)
+        first = await self.fixed(workspace, repos, "BUG-1")
+        second = await self.fixed(workspace, repos, "BUG-2", "line1\nOTHER\nline3\n")
+        await workspace.checkout_for_review("BUG-1")
+        (review / "a.txt").write_text("留在里面的改动\n")
+        await workspace.checkout_for_review("BUG-2")  # 强制切换,不会被未提交的改动挡住
+        assert run(review, "rev-parse", "HEAD") == second.commit and run(review, "status", "--porcelain") == ""
+        assert first.commit != second.commit
+        assert run(repos.clone, "worktree", "list").count("review") == 1  # 复用,没有越建越多
+
+    async def test_a_deleted_review_directory_is_recreated(self, repos):
+        workspace, review = self.with_review(repos)
+        done = await self.fixed(workspace, repos)
+        await workspace.checkout_for_review("BUG-1")
+        shutil.rmtree(review)  # 用户手动删了它,git 里还留着失效的记录
+        await workspace.checkout_for_review("BUG-1")
+        assert run(review, "rev-parse", "HEAD") == done.commit
+
+    async def test_pruning_and_cleaning_the_main_repo_do_not_remove_a_live_review_directory(self, repos):
+        """开始修复会 worktree prune,准备仓库会 reset --hard 和 clean -ffdx,都不能误删正在用的审核目录。"""
+        workspace, review = self.with_review(repos)
+        done = await self.fixed(workspace, repos)
+        await workspace.checkout_for_review("BUG-1")
+        await workspace.prepare("BUG-2")  # 里面会 worktree prune
+        run(repos.clone, "reset", "--hard")
+        run(repos.clone, "clean", "-ffdx")
+        assert run(review, "rev-parse", "HEAD") == done.commit

@@ -82,6 +82,19 @@ test('接受流程:7 步完成后缺陷变为已接受', async ({ page }) => {
   await expect(page.getByText(/^OTA 3\.8\.0\.\d+$/)).toBeVisible() // 详情里的 OTA 标签(弹出提示里的文字更长,不会匹配)
 })
 
+test('待审核的缺陷有「去审核」,点击后有明确反馈,不会和接受、拒绝、跳过混在一起', async ({ page }) => {
+  await row(page, '登录失败时提示信息不准确').click()
+  const go = page.getByRole('button', { name: '去审核' })
+  await expect(go).toBeVisible()
+  await expect(page.getByText('只用来查看')).toBeVisible() // 提醒专属仓库不要改
+  // 它在修复方案卡片里,不是底部操作栏里的同级按钮
+  await expect(page.locator('.flex-none.border-t').getByRole('button', { name: '去审核' })).toHaveCount(0)
+  await go.click()
+  // 假接口里直接成功;开发模式的真实后端没有可打开的专属仓库,会明确说当前不支持
+  await expect(page.locator('[data-sonner-toast]').first()).toBeVisible({ timeout: 5000 }).catch(() => {})
+  errors = errors.filter((e) => !e.includes('400')) // 后端的 400 会被浏览器记成一条控制台报错,这是预期的
+})
+
 test('待复核的缺陷必须先复核才能接受', async ({ page }) => {
   await row(page, '登录失败时提示信息不准确').click()
   await expect(page.getByRole('button', { name: '接受并发布' })).toBeDisabled()

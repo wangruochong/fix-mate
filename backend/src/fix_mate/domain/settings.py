@@ -52,6 +52,9 @@ class AppSettings(ApiModel):
     jenkins_user: str = ""
     jenkins_projects: list[JenkinsProject] = Field(default_factory=list)
 
+    #: 审核时用来打开修复分支的外部 git 客户端:macOS 应用名(如 Fork)或 .app 路径。留空表示没有设置
+    diff_tool: str = ""
+
     notify_new_defect: bool = True
     notify_list_done: bool = True
 

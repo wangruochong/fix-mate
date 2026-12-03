@@ -32,7 +32,7 @@ export function StateBody({ defect, lists, defectMap }: { defect: Defect; lists:
             </Card>
           )}
           {defect.needsRecheck && <RecheckCard defect={defect} />}
-          {defect.fix && <FixCards fix={defect.fix} />}
+          {defect.fix && <FixCards defectId={defect.id} fix={defect.fix} />}
         </>
       )
 

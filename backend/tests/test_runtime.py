@@ -184,6 +184,15 @@ class TestSettings:
                 await asyncio.sleep(0.1)
             assert defect["state"] == "review" and defect["fix"]["files"]
 
+    async def test_changing_the_diff_tool_does_not_reload_the_engine(self, tmp_path):
+        """外部 diff 工具每次点「去审核」时才读,改它不应该打断正在处理的缺陷。"""
+        async with running(tmp_path, sandbox=True, seed=True) as client:
+            await put(client, pollSeconds=30)  # 先保存一次,建立基线(第一次保存会因为别的字段变化而重装)
+            old_engine = client.runtime.engine
+            await put(client, pollSeconds=30, diffTool="Fork")
+            assert client.runtime.engine is old_engine
+            assert (await client.get("/api/setup")).json()["settings"]["diffTool"] == "Fork"
+
     async def test_the_repository_cannot_be_changed_while_work_is_in_flight(self, tmp_path, repos):
         async with running(tmp_path, seed=True) as client:  # 演示数据里有待审核的缺陷
             await put(client, projectDir=str(repos.clone))

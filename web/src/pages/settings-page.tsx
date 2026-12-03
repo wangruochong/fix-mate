@@ -1,4 +1,4 @@
-import { Bell, Bot, MessageSquare, PartyPopper, Plus, RefreshCw, Rocket, Trash2, User } from 'lucide-react'
+import { Bell, Bot, GitCompare, MessageSquare, PartyPopper, Plus, RefreshCw, Rocket, Trash2, User } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { actions } from '@/api/actions'
@@ -117,6 +117,20 @@ function SettingsForm({ setup }: { setup: SetupState }) {
                 <Input className={fieldClass} type="number" min="60" step="60" value={draft.claudeTimeout} onChange={(e) => set({ claudeTimeout: num(e.target.value) })} />
               </LabeledField>
             </div>
+          }
+        />
+      </Section>
+
+      <SectionTitle>审核</SectionTitle>
+      <Section>
+        <SettingRow
+          icon={GitCompare}
+          title="外部 diff 工具"
+          desc="待审核的缺陷可以点「去审核」,用它打开修复分支查看改动。填 macOS 应用名,例如 Fork、Sublime Merge;留空就不显示这个功能的效果。"
+          below={
+            <LabeledField label="应用名或 .app 路径">
+              <Input className={`${fieldClass} w-72`} value={draft.diffTool} onChange={(e) => set({ diffTool: e.target.value })} placeholder="Fork" />
+            </LabeledField>
           }
         />
       </Section>

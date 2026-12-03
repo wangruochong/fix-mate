@@ -71,7 +71,10 @@ class GitWorkspace:
         remote: str = "origin",
         env: dict[str, str] | None = None,
         author: str | None = None,
+        review_dir: Path | None = None,
     ):
+        #: 给用户「去审核」用的专门目录:一个独立的 worktree,和 repo、worktrees 平级。不给就不能去审核
+        self._review_dir = review_dir
         #: 接受时提交的作者名(同时是提交者)。邮箱沿用 git 配置里用户自己的,所以提交仍归在用户账号名下
         self._author = author
         self._repo = repo
@@ -141,6 +144,30 @@ class GitWorkspace:
             await self._git("worktree", "prune")
             if await self._branch_exists(branch):
                 await self._git("branch", "-D", branch)
+
+    async def checkout_for_review(self, defect_id: str) -> Path:
+        """让专门的审核目录停在这个缺陷修复分支的最新提交上,供用户用外部 git 客户端查看。返回这个目录。
+
+        审核目录是一个独立的 worktree,所以不碰主工作区(接受流程在那里操作),也不碰每个缺陷处理时的目录。
+        它用**游离 HEAD**停在提交上,而不是检出分支:一个分支同一时间只能在一个目录里检出,检出了就删不掉它,
+        接受、拒绝丢弃时删临时分支,以及暂停后恢复时在另一个目录再检出它,都会因此失败。游离 HEAD 不占分支名,
+        用户在外部工具里看到的提交和改动是一样的。分支删除后,审核目录的 HEAD 仍然引用着那个提交,所以它还在。
+        专属仓库只用来查看:每次切换都是强制的,用户在审核目录里留下的改动会被丢掉。
+        """
+        if self._review_dir is None:
+            raise GitError("没有配置审核目录,不能去审核。")
+        branch, _ = self._names(defect_id)
+        async with self._lock:
+            if not await self._branch_exists(branch):
+                raise GitError(f"修复分支不存在:{branch}。可能已经被接受或丢弃了。")
+            commit = await self._rev(branch)
+            if (self._review_dir / ".git").exists():
+                await self._git("checkout", "-f", "--detach", commit, cwd=self._review_dir)
+            else:
+                await self._git("worktree", "prune")  # 目录被手动删掉过时,先清掉残留的记录,否则 add 会失败
+                self._review_dir.parent.mkdir(parents=True, exist_ok=True)
+                await self._git("worktree", "add", "--detach", "--force", str(self._review_dir), commit)
+            return self._review_dir
 
     # ---------------------------------------------------------------- 接受阶段(在专用克隆的主工作区)
 
