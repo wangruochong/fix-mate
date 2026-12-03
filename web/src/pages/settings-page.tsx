@@ -48,23 +48,23 @@ function DiffToolField({
   const showIcon = !!path && isAppPath(path) && failed !== path // 手填的应用名没有图标,不去请求
   return (
     <div className="max-w-[560px]">
-      <div className="flex min-h-[52px] items-center gap-3 rounded-md border border-input bg-card px-3 py-2" title={path}>
+      <div className="flex min-h-[64px] items-center gap-3.5 rounded-md border border-input bg-card px-3.5 py-3" title={path}>
         {path ? (
           <>
             {showIcon ? (
               <img
                 src={diffToolIconUrl(path)}
                 alt=""
-                className="size-7 shrink-0 rounded-md"
+                className="size-10 shrink-0 rounded-[9px]"
                 onError={() => setFailed(path)}
               />
             ) : (
-              <div className="grid size-7 shrink-0 place-items-center rounded-md bg-primary-soft text-primary">
-                <GitCompare className="size-4" />
+              <div className="grid size-10 shrink-0 place-items-center rounded-[9px] bg-primary-soft text-primary">
+                <GitCompare className="size-5" />
               </div>
             )}
             <div className="min-w-0 flex-1">
-              <div className="text-sm leading-tight font-semibold">{appName(path)}</div>
+              <div className="text-[15px] leading-tight font-semibold">{appName(path)}</div>
               {/* 路径:看得见但不抢眼,和页面里其它说明文字同一档;过长时截断,完整路径在悬停提示里 */}
               <div className="mt-0.5 truncate font-mono text-xs text-muted-foreground">{path}</div>
             </div>
