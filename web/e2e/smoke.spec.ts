@@ -101,14 +101,32 @@ test('设置里用选择器选外部 diff 工具,而不是手填;可以清除', 
   await expect(page.getByText('还没有选择')).toBeVisible()
   await expect(page.getByPlaceholder('Fork')).toHaveCount(0) // 不再有可以手填的输入框
   await page.getByRole('button', { name: '选择应用…' }).click()
-  await expect(page.getByText('Fork', { exact: true })).toBeVisible() // 显示的是应用名,不是路径
-  await expect(page.getByText('「保存设置」后生效')).toBeVisible() // 只是草稿,还没保存
-  await page.getByRole('button', { name: '保存设置' }).click()
-  await expect(page.getByText('有尚未保存的修改')).toHaveCount(0)
-  await expect(page.getByText('「保存设置」后生效')).toHaveCount(0)
+  await expect(page.getByText('Fork', { exact: true })).toBeVisible() // 显示的是应用名,不是路径;选完立即保存
+  await expect(page.getByRole('button', { name: '保存设置' })).toHaveCount(0) // 不再有保存栏
   // 刷新后是否保留由后端测试覆盖:假接口的设置只存在页面内存里,刷新就回到默认值
   await page.getByRole('button', { name: '清除' }).click()
   await expect(page.getByText('还没有选择')).toBeVisible()
+})
+
+test('选了不认识的应用要先确认,确认才保存;已知的应用直接保存', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'mock', '真实后端会弹出 macOS 的选择窗口,无法在自动化里操作')
+  await nav(page, '设置').click()
+  // 假接口的选择器默认选 Fork(已知),直接保存,不弹确认
+  await page.getByRole('button', { name: '选择应用…' }).click()
+  await expect(page.getByText('确定用')).toHaveCount(0)
+  await expect(page.getByText('Fork', { exact: true })).toBeVisible()
+  // 换成一个不认识的应用:先问一句;取消就什么都不变
+  // 假接口跑在浏览器的 Service Worker 里,page.route 拦不到,所以改页面上的开关
+  await page.evaluate(() => ((window as unknown as { __mockPick: unknown }).__mockPick = { path: '/Applications/Calculator.app', known: false }))
+  await page.getByRole('button', { name: '重新选择…' }).click()
+  await expect(page.getByText('确定用「Calculator」来审核吗?')).toBeVisible()
+  await page.getByRole('button', { name: '重新选择' }).click() // 弹窗里的「重新选择」= 取消
+  await expect(page.getByText('确定用')).toHaveCount(0)
+  await expect(page.getByText('Fork', { exact: true })).toBeVisible() // 没有被换掉
+  // 再选一次并确认:才保存
+  await page.getByRole('button', { name: '重新选择…' }).click()
+  await page.getByRole('button', { name: '仍然使用' }).click()
+  await expect(page.getByText('Calculator', { exact: true })).toBeVisible()
 })
 
 test('待复核的缺陷必须先复核才能接受', async ({ page }) => {

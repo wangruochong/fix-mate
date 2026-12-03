@@ -95,6 +95,9 @@ def validate_settings(s: AppSettings) -> None:
     if s.diff_tool and (len(s.diff_tool) > 200 or s.diff_tool.startswith("-") or not s.diff_tool.isprintable()):
         # 以 - 开头会被 open 当成选项;不可打印字符(换行、控制符)没有合法的应用名会用到
         raise DomainError("外部 diff 工具填写不合法:应用名不能以 - 开头,也不能含换行或控制字符")
+    if s.diff_tool.startswith(("/", "~")) and not Path(s.diff_tool).expanduser().is_dir():
+        # 选择器选到的一定存在;这里挡的是路径写进设置后应用被卸载、或者手改了设置。手填的应用名(不是路径)仍然放行
+        raise DomainError(f"找不到这个应用:{s.diff_tool}")
     keys = [p.key for p in s.jenkins_projects]
     if any(not p.key or not p.job for p in s.jenkins_projects):
         raise DomainError("每个 Jenkins 项目都要填写项目标识和 job 名称")

@@ -85,4 +85,6 @@ export interface SetupState {
   repoName: string
   /** 引擎已经在运行 */
   engineRunning: boolean
+  /** 这次保存让引擎重新装配了(只在保存设置的返回里有意义),界面据此提示一句 */
+  reloaded: boolean
 }

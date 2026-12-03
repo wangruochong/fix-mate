@@ -63,27 +63,49 @@ test('从零开始:检查、准备专属仓库、开始使用、保存设置、�
   await page.locator('nav').getByRole('button', { name: '设置' }).click()
   await expect(page.getByRole('switch', { name: '收到新缺陷时通知' })).toHaveAttribute('aria-checked', 'false')
 
-  // 5. Jenkins:填写后点保存;Token 进钥匙串,刷新后只显示「已保存」,看不到内容
+  // 4b. 自动保存失败时:输入框标红、显示原因,用户输入的值保持不变;改对后回车保存
+  const budget = page.getByRole('spinbutton', { name: '判断费用上限(美元)' })
+  await budget.fill('0') // 后端:费用上限必须大于 0
+  await budget.blur()
+  await expect(page.getByText('费用上限必须大于 0')).toBeVisible()
+  await expect(budget).toHaveAttribute('aria-invalid', 'true')
+  await expect(budget).toHaveValue('0') // 值保持用户输入的,不回退,方便接着改
+  await budget.fill('0.7')
+  await budget.press('Enter') // 回车和失焦走同一条路
+  await expect(page.getByText('费用上限必须大于 0')).toHaveCount(0)
+  await page.reload()
+  await page.locator('nav').getByRole('button', { name: '设置' }).click()
+  await expect(page.getByRole('spinbutton', { name: '判断费用上限(美元)' })).toHaveValue('0.7')
+
+  // 5. Jenkins:填完离开输入框就自动保存,没有「保存」按钮;Token 进钥匙串,刷新后只显示「已保存」,看不到内容
+  await expect(page.getByRole('button', { name: '保存设置' })).toHaveCount(0)
   await page.getByPlaceholder('https://jenkins.example.com').fill('https://ci.example.com')
+  await page.getByPlaceholder('https://jenkins.example.com').blur()
+  await expect(page.getByLabel('已保存', { exact: true })).toBeVisible() // 输入框旁边的对勾
   await page.getByLabel(/API Token/).fill('super-secret-token')
-  await expect(page.getByText('有尚未保存的修改')).toBeVisible()
-  await page.getByRole('button', { name: '保存设置' }).click()
-  await expect(page.getByText('有尚未保存的修改')).toHaveCount(0)
+  await page.getByLabel(/API Token/).blur()
+  await expect(page.getByLabel(/已保存到系统钥匙串/)).toBeVisible()
   await page.reload()
   await page.locator('nav').getByRole('button', { name: '设置' }).click()
   await expect(page.getByPlaceholder('https://jenkins.example.com')).toHaveValue('https://ci.example.com')
   await expect(page.getByLabel(/已保存到系统钥匙串/)).toBeVisible()
   expect(await page.content()).not.toContain('super-secret-token')
 
-  // 5b. 不同项目对应不同的 Jenkins job:添加两个项目,保存后刷新仍在;项目标识重复会被拒绝
+  // 5b. 不同项目对应不同的 Jenkins job:添加两个项目,刷新后仍在。
+  //     新加的空行只在页面上,标识和 job 都填完才保存(后端要求两项都有);填到一半时不能报错
   await page.getByRole('button', { name: '添加项目' }).click()
   await page.getByLabel('项目标识').last().fill('android')
+  await page.getByLabel('项目标识').last().blur() // 只填了标识:不保存,也不报错
+  await expect(page.getByText('每个 Jenkins 项目都要填写')).toHaveCount(0)
   await page.getByLabel('Job 名称').last().fill('android-ota')
+  await page.getByLabel('Job 名称').last().blur() // 两项都填了:保存
+  await expect(page.getByLabel('已保存', { exact: true }).first()).toBeVisible()
   await page.getByRole('button', { name: '添加项目' }).click()
   await page.getByLabel('项目标识').last().fill('ios')
+  await page.getByLabel('项目标识').last().blur()
   await page.getByLabel('Job 名称').last().fill('mobile/ios-ota')
-  await page.getByRole('button', { name: '保存设置' }).click()
-  await expect(page.getByText('有尚未保存的修改')).toHaveCount(0)
+  await page.getByLabel('Job 名称').last().blur()
+  await expect(page.getByLabel('已保存', { exact: true }).first()).toBeVisible()
   await page.reload()
   await page.locator('nav').getByRole('button', { name: '设置' }).click()
   await expect(page.getByLabel('Job 名称')).toHaveCount(2)

@@ -7,6 +7,12 @@ import type { AppSettings } from '@/types/settings'
 /** 模拟网络延迟,让加载状态也能被看到。 */
 const LATENCY = 120
 
+/** 假的应用选择器的结果。默认是已知的 Fork;端到端测试通过 window.__mockPick 改它,模拟选了不认识的应用 */
+const mockPick = (): { path: string | null; known: boolean } =>
+  (globalThis as { __mockPick?: { path: string | null; known: boolean } }).__mockPick ?? {
+    path: '/Applications/Fork.app',
+    known: true,
+  }
 const ok = () => HttpResponse.json({ ok: true })
 const PLACEHOLDER_ICON = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0))
 const notFound = (message: string) => HttpResponse.json({ message }, { status: 404 })
@@ -94,7 +100,8 @@ export const handlers = [
     return run(() => engine.reject(String(params.id), body))
   }),
   http.get('*/api/setup/diff-tool-icon', () => new HttpResponse(PLACEHOLDER_ICON, { headers: { 'Content-Type': 'image/png' } })), // 假接口没有真实的应用图标,给一个 1 像素的占位
-  http.post('*/api/setup/pick-app', () => HttpResponse.json({ path: '/Applications/Fork.app' })), // 假接口里直接「选中」Fork
+  // 假接口里直接「选中」一个应用。默认是已知的 Fork;测试可以改 mockPick 来模拟选了不认识的应用
+  http.post('*/api/setup/pick-app', () => HttpResponse.json(mockPick())),
   http.post('*/api/defects/:id/open-review', () => run(() => undefined)), // 假接口里没有真实的仓库可打开
   http.post('*/api/defects/:id/reprocess', ({ params }) => run(() => engine.reprocess(String(params.id)))),
   http.post('*/api/defects/:id/pass', async ({ params, request }) => {

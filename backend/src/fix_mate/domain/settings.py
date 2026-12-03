@@ -143,3 +143,5 @@ class SetupState(ApiModel):
     repo_name: str
     #: 引擎已经在运行
     engine_running: bool
+    #: 这次保存让引擎重新装配了(进行中的缺陷先安全暂停再自动恢复)。只在保存设置的返回里有意义
+    reloaded: bool = False

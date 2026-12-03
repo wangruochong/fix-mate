@@ -184,6 +184,22 @@ class TestSettings:
                 await asyncio.sleep(0.1)
             assert defect["state"] == "review" and defect["fix"]["files"]
 
+    async def test_a_save_reports_whether_it_reloaded_the_engine(self, tmp_path):
+        """前端据此提示「AI 已用新设置重新准备」,不用自己重复一份哪些设置会重装的清单。"""
+        async with running(tmp_path, sandbox=True, seed=True) as client:
+
+            async def save(**changes):
+                settings = (await client.get("/api/setup")).json()["settings"]
+                response = await client.put("/api/settings", json={"settings": {**settings, **changes}})
+                await client.runtime.wait_prepared()
+                return response.json()
+
+            assert (await save(pollSeconds=30))["reloaded"] is True  # 同步间隔会让引擎重新装配
+            assert (await save(pollSeconds=45))["reloaded"] is True
+            assert (await save(pollSeconds=45))["reloaded"] is False  # 什么都没变
+            assert (await save(notifyNewDefect=False))["reloaded"] is False  # 通知偏好不需要重装
+            assert (await save(jenkinsUrl="https://ci.example.com"))["reloaded"] is False  # Jenkins 每次打包时才读
+
     async def test_changing_the_diff_tool_does_not_reload_the_engine(self, tmp_path):
         """外部 diff 工具每次点「去审核」时才读,改它不应该打断正在处理的缺陷。"""
         async with running(tmp_path, sandbox=True, seed=True) as client:

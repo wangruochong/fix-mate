@@ -357,6 +357,7 @@ class Runtime:
     ) -> SetupState:
         old = self.setup.settings()
         project_changed = (old.project_dir, old.main_branch) != (new.project_dir.strip(), new.main_branch.strip())
+        reloaded = False
         if project_changed:
             self._guard_repository_change()
         saved = await self.setup.save(new, jenkins_token=jenkins_token, clear_jenkins_token=clear_jenkins_token)
@@ -372,7 +373,10 @@ class Runtime:
             )
             if needs_reload:
                 await self.reload()
-        return await self.setup.state()
+                reloaded = True
+        state = await self.setup.state()
+        state.reloaded = reloaded  # 前端据此提示「AI 已用新设置重新准备」,不用自己重复一份哪些设置会重装的清单
+        return state
 
     async def sync_now(self) -> int:
         if self.engine is None or self.engine.poller is None:

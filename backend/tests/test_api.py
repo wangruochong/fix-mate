@@ -202,9 +202,9 @@ async def test_pick_app_returns_the_chosen_path_or_null_when_cancelled(client, m
         return chosen["value"]
 
     monkeypatch.setattr(routes, "pick_app", fake_pick)
-    assert (await client.post("/api/setup/pick-app")).json() == {"path": "/Applications/Fork.app"}
+    assert (await client.post("/api/setup/pick-app")).json()["path"] == "/Applications/Fork.app"
     chosen["value"] = None  # 用户点了取消
-    assert (await client.post("/api/setup/pick-app")).json() == {"path": None}
+    assert (await client.post("/api/setup/pick-app")).json()["path"] is None
 
 
 async def test_diff_tool_icon_is_404_when_nothing_usable_is_set_and_never_takes_a_path(client):
@@ -224,3 +224,25 @@ async def test_diff_tool_icon_returns_the_png_of_the_saved_app(client, monkeypat
     response = await client.get("/api/setup/diff-tool-icon")
     assert response.status_code == 200 and response.headers["content-type"] == "image/png"
     assert response.content == b"\x89PNG-fake"
+
+
+async def test_pick_app_tells_whether_the_app_is_a_known_review_tool(client, monkeypatch, tmp_path):
+    import plistlib
+
+    def make(name, bundle_id):
+        app = tmp_path / f"{name}.app"
+        (app / "Contents").mkdir(parents=True)
+        (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": bundle_id}))
+        return str(app)
+
+    chosen = {"value": make("Fork", "com.DanPristupov.Fork")}
+
+    async def fake_pick():
+        return chosen["value"]
+
+    monkeypatch.setattr(routes, "pick_app", fake_pick)
+    assert (await client.post("/api/setup/pick-app")).json() == {"path": chosen["value"], "known": True}
+    chosen["value"] = make("Calculator", "com.apple.calculator")
+    assert (await client.post("/api/setup/pick-app")).json()["known"] is False
+    chosen["value"] = None  # 取消
+    assert (await client.post("/api/setup/pick-app")).json() == {"path": None, "known": False}

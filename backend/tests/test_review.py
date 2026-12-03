@@ -224,3 +224,47 @@ class TestAppIcon:
         app = self.make_app(tmp_path)
         assert await app_icon_png(str(app), runner=FakeRun(CommandResult(1, "", "bad"))) is None
         assert str(app) not in _icon_cache
+
+
+class TestKnownReviewApps:
+    """只用来决定「选完要不要问一句」,不拦截。无法可靠判断一个应用能不能当 diff 工具,所以宁可多问一句。"""
+
+    @staticmethod
+    def make_app(tmp_path, name, bundle_id):
+        import plistlib
+
+        app = tmp_path / f"{name}.app"
+        (app / "Contents").mkdir(parents=True)
+        if bundle_id is not None:
+            (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": bundle_id}))
+        return str(app)
+
+    @pytest.mark.parametrize(
+        "bundle_id",
+        ["com.DanPristupov.Fork", "com.sublimemerge", "com.ScooterSoftware.BeyondCompare", "com.microsoft.VSCode"],
+    )
+    def test_known_tools_are_recognised_by_bundle_id_whatever_the_app_is_named(self, tmp_path, bundle_id):
+        from fix_mate.adapters.review import is_known_review_app
+
+        assert is_known_review_app(self.make_app(tmp_path, "Renamed By The User", bundle_id)) is True
+
+    @pytest.mark.parametrize(
+        "name,bundle_id",
+        [("Calculator", "com.apple.calculator"), ("Terminal", "com.apple.Terminal"), ("Safari", "com.apple.Safari")],
+    )
+    def test_unrelated_apps_are_unknown(self, tmp_path, name, bundle_id):
+        from fix_mate.adapters.review import is_known_review_app
+
+        assert is_known_review_app(self.make_app(tmp_path, name, bundle_id)) is False
+
+    @pytest.mark.parametrize("name", ["Tower", "GitKraken", "Sourcetree", "Some Merge Tool", "My Git Client"])
+    def test_common_git_clients_are_recognised_by_name_when_the_bundle_id_is_not_known(self, tmp_path, name):
+        from fix_mate.adapters.review import is_known_review_app
+
+        assert is_known_review_app(self.make_app(tmp_path, name, "com.example.unknown")) is True
+
+    def test_an_app_without_an_info_plist_is_unknown_not_an_error(self, tmp_path):
+        from fix_mate.adapters.review import is_known_review_app
+
+        assert is_known_review_app(self.make_app(tmp_path, "Mystery", None)) is False
+        assert is_known_review_app(str(tmp_path / "NoSuchApp.app")) is False

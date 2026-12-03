@@ -248,3 +248,20 @@ class TestProjectDirectory:
         monkeypatch.setenv("GIT_CONFIG_SYSTEM", "/dev/null")
         service = make_service(tmp_path, dev=True)[0]
         assert (await service.checks()).git.ok
+
+
+class TestDiffToolValidation:
+    def test_a_path_to_an_app_that_does_not_exist_is_refused(self):
+        with pytest.raises(DomainError, match="找不到这个应用"):
+            validate_settings(AppSettings(diff_tool="/Applications/NoSuchApp.app"))
+
+    def test_an_existing_app_directory_is_accepted(self, tmp_path):
+        app = tmp_path / "Fork.app"
+        app.mkdir()
+        validate_settings(AppSettings(diff_tool=str(app)))
+
+    def test_an_app_name_typed_in_by_hand_in_an_older_version_is_still_accepted(self):
+        validate_settings(AppSettings(diff_tool="Fork"))  # 不是路径:不去查文件系统,别破坏旧设置
+
+    def test_empty_means_not_configured(self):
+        validate_settings(AppSettings(diff_tool=""))

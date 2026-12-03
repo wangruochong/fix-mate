@@ -3,14 +3,19 @@ import type { AppSettings, CheckResult, SetupState } from '@/types/settings'
 import { api } from './client'
 import { queryClient } from './queryClient'
 
-/** 发出请求并刷新数据;失败时弹出错误提示。 */
-async function call<T = unknown>(path: string, method: 'POST' | 'PUT' | 'PATCH' | 'DELETE' = 'POST', body?: unknown) {
+/** 发出请求并刷新数据;失败时弹出错误提示(quiet 时不弹,由调用方自己就地显示原因)。 */
+async function call<T = unknown>(
+  path: string,
+  method: 'POST' | 'PUT' | 'PATCH' | 'DELETE' = 'POST',
+  body?: unknown,
+  quiet = false,
+) {
   try {
     const res = await api<T>(path, { method, body: body === undefined ? undefined : JSON.stringify(body) })
     void queryClient.invalidateQueries()
     return res
   } catch (e) {
-    toast.error(e instanceof Error ? e.message : '操作失败')
+    if (!quiet) toast.error(e instanceof Error ? e.message : '操作失败')
     throw e
   }
 }
@@ -40,14 +45,19 @@ export const actions = {
   pass: (id: string, reason: string) => call(`/defects/${id}/pass`, 'POST', { reason }),
   reprocess: (id: string) => call(`/defects/${id}/reprocess`, 'POST'),
   openReview: (id: string) => call(`/defects/${id}/open-review`, 'POST'),
-  /** 弹出系统的选择窗口让用户选一个应用;取消返回 null。浏览器拿不到本机路径,所以由后端调起 */
-  pickApp: () => call<{ path: string | null }>('/setup/pick-app', 'POST').then((r) => r.path),
+  /** 弹出系统的选择窗口让用户选一个应用;取消时 path 为 null。known 表示是不是已知适合审核改动的工具(不是的话要问用户一句)。浏览器拿不到本机路径,所以由后端调起 */
+  pickApp: () => call<{ path: string | null; known: boolean }>('/setup/pick-app', 'POST'),
 
   markNotificationsRead: () => call('/notifications/read'),
 
   /** 保存设置。jenkinsToken 为空表示不改;它会写进系统钥匙串,不会出现在任何返回里 */
-  saveSettings: (settings: AppSettings, opts: { jenkinsToken?: string; clearJenkinsToken?: boolean } = {}) =>
-    call<SetupState>('/settings', 'PUT', { settings, ...opts }),
+  saveSettings: (
+    settings: AppSettings,
+    opts: { jenkinsToken?: string; clearJenkinsToken?: boolean; quiet?: boolean } = {},
+  ) => {
+    const { quiet, ...rest } = opts
+    return call<SetupState>('/settings', 'PUT', { settings, ...rest }, quiet)
+  },
   /** 重新准备专属工作仓库(失败后重试,或想重新整理时)。在后台进行,进度通过状态里的 workspace 看 */
   prepareWorkspace: () => call<SetupState>('/setup/workspace/prepare'),
   runCheck: (name: 'git' | 'claude') => call<CheckResult>('/setup/check', 'POST', { name }),

@@ -64,6 +64,38 @@ class ReviewOpener:
             raise DomainError(f"打开「{tool}」失败:{result.err.strip()[:200]}")
 
 
+#: 已知适合拿来审核改动的 git 客户端、diff 工具和编辑器,按 bundle id 匹配(都是在本机核对过的)。
+#: 没法可靠地判断「一个应用能不能当 diff 工具」:Sublime Merge、Beyond Compare 既没声明类别也没声明能打开文件夹,
+#: 而终端两个条件都满足却不是 diff 工具。所以只用来决定「选完要不要问一句」,不拦截。漏放的只是多问一句。
+KNOWN_REVIEW_APPS = frozenset(
+    {
+        "com.DanPristupov.Fork",
+        "com.sublimemerge",
+        "com.ScooterSoftware.BeyondCompare",
+        "com.microsoft.VSCode",
+        "com.todesktop.230313mzl4w4u92",  # Cursor
+        "com.araxis.merge",
+        "com.sublimetext.4",
+        "com.apple.FileMerge",
+    }
+)
+#: 应用名里带这些词的也当作已知(覆盖没法核实 bundle id 的常见 git 客户端,如 Tower、GitKraken、Sourcetree)
+_KNOWN_NAME_HINTS = ("git", "merge", "diff", "compare", "tower", "kraken", "sourcetree", "kaleidoscope")
+
+
+def is_known_review_app(app_path: str) -> bool:
+    """这个应用是不是已知适合审核改动的工具。读不到 Info.plist 时按应用名判断,都不像就是未知(不是错误)。"""
+    app = Path(app_path).expanduser()
+    try:
+        bundle_id = str(plistlib.loads((app / "Contents" / "Info.plist").read_bytes()).get("CFBundleIdentifier") or "")
+    except (OSError, plistlib.InvalidFileException, ValueError):
+        bundle_id = ""
+    if bundle_id in KNOWN_REVIEW_APPS:
+        return True
+    name = app.name.lower().removesuffix(".app")
+    return any(hint in name for hint in _KNOWN_NAME_HINTS)
+
+
 #: 弹出 macOS 自带的选择窗口,只能选应用。脚本是固定的,不拼接任何外部输入
 _PICK_APP_SCRIPT = (
     'POSIX path of (choose file with prompt "选择用来审核的 git 客户端" '
@@ -73,6 +105,7 @@ _PICK_APP_SCRIPT = (
 
 async def pick_app(*, runner: Runner = run, platform: str | None = None) -> str | None:
     """让用户在 macOS 的选择窗口里选一个应用,返回它的 .app 路径;用户取消就返回 None。
+    是不是已知的审核工具由 `is_known_review_app` 另行判断(只用来决定要不要提示,不拦截)。
 
     浏览器拿不到本机文件的路径,所以由后端调起系统自带的选择窗口。用户只能选已存在的应用,
     不会拼错名字,也不会不小心改动。等待用户操作的时间不设上限太久:超过 10 分钟就当作放弃。

@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from fix_mate.adapters.review import app_icon_png, pick_app
+from fix_mate.adapters.review import app_icon_png, is_known_review_app, pick_app
 from fix_mate.domain.models import ApiModel
 from fix_mate.domain.settings import AppSettings, CheckResult, SetupState
 from fix_mate.runtime import Runtime
@@ -281,8 +281,12 @@ async def check_setup(body: CheckInput, runtime: RuntimeDep):
 
 @setup_router.post("/setup/pick-app")
 async def pick_app_route():
-    """弹出系统的选择窗口让用户选一个应用(用于设置「外部 diff 工具」)。返回 .app 路径;取消返回 null。"""
-    return {"path": await pick_app()}
+    """弹出系统的选择窗口让用户选一个应用(用于设置「外部 diff 工具」)。
+
+    返回 .app 路径和 known(是不是已知适合审核改动的工具,不是的话前端会问用户一句,但不拦截);取消返回 path 为 null。
+    """
+    path = await pick_app()
+    return {"path": path, "known": is_known_review_app(path) if path else False}
 
 
 @setup_router.get("/setup/diff-tool-icon")

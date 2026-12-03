@@ -54,6 +54,7 @@ export function setupState(): SetupState {
     sync: { connected: false },
     repoName: projectName(),
     engineRunning: true,
+    reloaded: false,
   }
 }
 
