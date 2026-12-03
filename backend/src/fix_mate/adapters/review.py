@@ -60,3 +60,31 @@ class ReviewOpener:
             if "Unable to find application" in result.err:
                 raise DomainError(f"找不到应用「{tool}」。请检查设置里的名字(应用名或 .app 路径)。")
             raise DomainError(f"打开「{tool}」失败:{result.err.strip()[:200]}")
+
+
+#: 弹出 macOS 自带的选择窗口,只能选应用。脚本是固定的,不拼接任何外部输入
+_PICK_APP_SCRIPT = (
+    'POSIX path of (choose file with prompt "选择用来审核的 git 客户端" '
+    'of type {"com.apple.application-bundle"} default location "/Applications")'
+)
+
+
+async def pick_app(*, runner: Runner = run, platform: str | None = None) -> str | None:
+    """让用户在 macOS 的选择窗口里选一个应用,返回它的 .app 路径;用户取消就返回 None。
+
+    浏览器拿不到本机文件的路径,所以由后端调起系统自带的选择窗口。用户只能选已存在的应用,
+    不会拼错名字,也不会不小心改动。等待用户操作的时间不设上限太久:超过 10 分钟就当作放弃。
+    """
+    if (platform or sys.platform) != "darwin":
+        raise DomainError("目前只支持在 macOS 上选择应用。")
+    try:
+        result = await runner(["osascript", "-e", _PICK_APP_SCRIPT], timeout=600)
+    except CommandNotFound as e:
+        raise DomainError("找不到 osascript,无法弹出选择窗口。") from e
+    except CommandTimeout:
+        return None
+    if not result.ok:
+        if "User canceled" in result.err or "(-128)" in result.err:  # 用户点了取消:不是错误
+            return None
+        raise DomainError(f"无法打开选择窗口:{result.err.strip()[:200]}")
+    return result.out.strip().rstrip("/") or None  # osascript 返回的路径以 / 结尾

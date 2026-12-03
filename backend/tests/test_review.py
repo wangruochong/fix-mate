@@ -104,3 +104,46 @@ async def test_a_missing_open_command_is_reported():
     o, _, _ = opener(runner=FakeRun(CommandNotFound("open")))
     with pytest.raises(DomainError, match="无法启动外部工具"):
         await o.open("BUG-1")
+
+
+class TestPickApp:
+    """让用户在 macOS 的选择窗口里选应用。测试里用假的运行器,不会真的弹出窗口。"""
+
+    async def test_returns_the_chosen_app_without_the_trailing_slash(self):
+        from fix_mate.adapters.review import pick_app
+
+        runner = FakeRun(CommandResult(0, "/Applications/Fork.app/\n", ""))
+        assert await pick_app(runner=runner, platform="darwin") == "/Applications/Fork.app"
+        assert runner.calls[0][:2] == ["osascript", "-e"]  # 参数数组,脚本是固定的
+
+    async def test_cancelling_is_not_an_error(self):
+        from fix_mate.adapters.review import pick_app
+
+        err = "execution error: User canceled. (-128)"
+        assert await pick_app(runner=FakeRun(CommandResult(1, "", err)), platform="darwin") is None
+
+    async def test_other_failures_are_reported(self):
+        from fix_mate.adapters.review import pick_app
+
+        with pytest.raises(DomainError, match="无法打开选择窗口:boom"):
+            await pick_app(runner=FakeRun(CommandResult(1, "", "boom")), platform="darwin")
+
+    async def test_other_platforms_are_refused(self):
+        from fix_mate.adapters.review import pick_app
+
+        runner = FakeRun()
+        with pytest.raises(DomainError, match="只支持在 macOS"):
+            await pick_app(runner=runner, platform="linux")
+        assert runner.calls == []
+
+    async def test_giving_up_waiting_is_treated_as_cancelling(self):
+        from fix_mate.adapters.review import pick_app
+        from fix_mate.adapters.shell import CommandTimeout
+
+        assert await pick_app(runner=FakeRun(CommandTimeout("osascript")), platform="darwin") is None
+
+    async def test_the_script_has_no_external_input_in_it(self):
+        """脚本是固定的常量:不拼接任何来自请求或设置的内容,所以没有注入面。"""
+        from fix_mate.adapters.review import _PICK_APP_SCRIPT
+
+        assert "choose file" in _PICK_APP_SCRIPT and "com.apple.application-bundle" in _PICK_APP_SCRIPT

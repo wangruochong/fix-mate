@@ -95,6 +95,20 @@ test('待审核的缺陷有「去审核」,点击后有明确反馈,不会和接
   errors = errors.filter((e) => !e.includes('400')) // 后端的 400 会被浏览器记成一条控制台报错,这是预期的
 })
 
+test('设置里用选择器选外部 diff 工具,而不是手填;可以清除', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'mock', '真实后端会弹出 macOS 的选择窗口,无法在自动化里操作')
+  await nav(page, '设置').click()
+  await expect(page.getByText('还没有选择')).toBeVisible()
+  await expect(page.getByPlaceholder('Fork')).toHaveCount(0) // 不再有可以手填的输入框
+  await page.getByRole('button', { name: '选择应用…' }).click()
+  await expect(page.getByText('已选择:')).toContainText('Fork') // 显示的是应用名,不是路径
+  await page.getByRole('button', { name: '保存设置' }).click()
+  await expect(page.getByText('有尚未保存的修改')).toHaveCount(0)
+  // 刷新后是否保留由后端测试覆盖:假接口的设置只存在页面内存里,刷新就回到默认值
+  await page.getByRole('button', { name: '清除' }).click()
+  await expect(page.getByText('还没有选择')).toBeVisible()
+})
+
 test('待复核的缺陷必须先复核才能接受', async ({ page }) => {
   await row(page, '登录失败时提示信息不准确').click()
   await expect(page.getByRole('button', { name: '接受并发布' })).toBeDisabled()

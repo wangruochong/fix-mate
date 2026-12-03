@@ -40,6 +40,8 @@ export const actions = {
   pass: (id: string, reason: string) => call(`/defects/${id}/pass`, 'POST', { reason }),
   reprocess: (id: string) => call(`/defects/${id}/reprocess`, 'POST'),
   openReview: (id: string) => call(`/defects/${id}/open-review`, 'POST'),
+  /** 弹出系统的选择窗口让用户选一个应用;取消返回 null。浏览器拿不到本机路径,所以由后端调起 */
+  pickApp: () => call<{ path: string | null }>('/setup/pick-app', 'POST').then((r) => r.path),
 
   markNotificationsRead: () => call('/notifications/read'),
 

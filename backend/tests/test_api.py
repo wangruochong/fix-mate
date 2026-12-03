@@ -193,3 +193,15 @@ async def test_open_review_reports_when_the_mode_does_not_support_it(client):
     refused = await client.post("/api/defects/BUG-2481/open-review")  # 开发模式没有真实的专属仓库
     assert refused.status_code == 400 and "当前模式不支持" in refused.json()["message"]
     assert (await client.post("/api/defects/NOPE-1/open-review")).status_code in (400, 404)
+
+
+async def test_pick_app_returns_the_chosen_path_or_null_when_cancelled(client, monkeypatch):
+    chosen = {"value": "/Applications/Fork.app"}
+
+    async def fake_pick():
+        return chosen["value"]
+
+    monkeypatch.setattr(routes, "pick_app", fake_pick)
+    assert (await client.post("/api/setup/pick-app")).json() == {"path": "/Applications/Fork.app"}
+    chosen["value"] = None  # 用户点了取消
+    assert (await client.post("/api/setup/pick-app")).json() == {"path": None}

@@ -1,4 +1,4 @@
-import { Bell, Bot, GitCompare, MessageSquare, PartyPopper, Plus, RefreshCw, Rocket, Trash2, User } from 'lucide-react'
+import { Bell, Bot, FolderOpen, GitCompare, MessageSquare, PartyPopper, Plus, RefreshCw, Rocket, Trash2, User } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { actions } from '@/api/actions'
@@ -8,7 +8,7 @@ import { Switch } from '@/components/common/switch'
 import { PageContainer, PageHeader } from '@/components/page'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { timeAgo } from '@/lib/format'
+import { appName, timeAgo } from '@/lib/format'
 import { useUi } from '@/store/ui'
 import type { AppSettings, JenkinsProject, SetupState } from '@/types/settings'
 import { CheckRow, fieldClass, Section, SectionTitle, SettingRow, StatusTag } from './settings/parts'
@@ -59,6 +59,19 @@ function SettingsForm({ setup }: { setup: SetupState }) {
       // 失败原因已经由 actions 弹出提示
     } finally {
       setSaving(false)
+    }
+  }
+  // 选择应用的窗口由后端调起(浏览器拿不到本机路径)。只改草稿,点「保存」才生效;取消选择就什么都不变
+  const [picking, setPicking] = useState(false)
+  const pickDiffTool = async () => {
+    setPicking(true)
+    try {
+      const path = await actions.pickApp()
+      if (path) set({ diffTool: path })
+    } catch {
+      // 失败原因已经由 actions 弹出提示
+    } finally {
+      setPicking(false)
     }
   }
   const sync = async () => {
@@ -126,13 +139,27 @@ function SettingsForm({ setup }: { setup: SetupState }) {
         <SettingRow
           icon={GitCompare}
           title="外部 diff 工具"
-          desc="待审核的缺陷可以点「去审核」,用它打开修复分支查看改动。填 macOS 应用名,例如 Fork、Sublime Merge;留空就不显示这个功能的效果。"
+          desc="待审核的缺陷可以点「去审核」,用它打开修复的改动,例如 Fork、Sublime Merge。"
           below={
-            <LabeledField label="应用名或 .app 路径">
-              <Input className={`${fieldClass} w-72`} value={draft.diffTool} onChange={(e) => set({ diffTool: e.target.value })} placeholder="Fork" />
-            </LabeledField>
+            draft.diffTool ? (
+              <p className="text-xs text-muted-foreground" title={draft.diffTool}>
+                已选择:<b className="text-foreground">{appName(draft.diffTool)}</b>
+              </p>
+            ) : (
+              <p className="text-xs text-muted-foreground">还没有选择。选好之后,待审核的缺陷里才能点「去审核」。</p>
+            )
           }
-        />
+        >
+          <Button size="sm" variant="outline" disabled={picking} onClick={() => void pickDiffTool()}>
+            {picking ? <Spinner className="size-3.5" /> : <FolderOpen />}
+            {draft.diffTool ? '重新选择…' : '选择应用…'}
+          </Button>
+          {draft.diffTool && (
+            <Button size="sm" variant="ghost" onClick={() => set({ diffTool: '' })}>
+              清除
+            </Button>
+          )}
+        </SettingRow>
       </Section>
 
       <SectionTitle>飞书和 Jenkins</SectionTitle>

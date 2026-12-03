@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from fix_mate.adapters.review import pick_app
 from fix_mate.domain.models import ApiModel
 from fix_mate.domain.settings import AppSettings, CheckResult, SetupState
 from fix_mate.runtime import Runtime
@@ -276,6 +277,12 @@ async def put_settings(body: SettingsInput, runtime: RuntimeDep):
 async def check_setup(body: CheckInput, runtime: RuntimeDep):
     result: CheckResult = await runtime.setup.check(body.name)
     return result.to_json()
+
+
+@setup_router.post("/setup/pick-app")
+async def pick_app_route():
+    """弹出系统的选择窗口让用户选一个应用(用于设置「外部 diff 工具」)。返回 .app 路径;取消返回 null。"""
+    return {"path": await pick_app()}
 
 
 @setup_router.post("/setup/workspace/prepare")

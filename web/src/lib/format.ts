@@ -1,6 +1,12 @@
 const MIN = 60_000
 
 /** 相对时间:刚刚、N 分钟前、N 小时前、昨天、N 天前。 */
+/** 应用的显示名:`/Applications/Fork.app` 显示成 `Fork`。不是 .app 路径(旧设置里手填的应用名)就原样显示。 */
+export function appName(path: string): string {
+  const last = path.replace(/\/+$/, '').split('/').pop() ?? ''
+  return last.replace(/\.app$/i, '') || path
+}
+
 export function timeAgo(iso: string, now = Date.now()) {
   const diff = now - new Date(iso).getTime()
   if (diff < MIN) return '刚刚'
