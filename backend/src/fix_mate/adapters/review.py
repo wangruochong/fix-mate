@@ -11,7 +11,9 @@
   - 要打开的路径只取服务端自己算出来的审核目录,不接受请求里的任何路径。
 """
 
+import plistlib
 import sys
+import tempfile
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Protocol
@@ -88,3 +90,54 @@ async def pick_app(*, runner: Runner = run, platform: str | None = None) -> str 
             return None
         raise DomainError(f"无法打开选择窗口:{result.err.strip()[:200]}")
     return result.out.strip().rstrip("/") or None  # osascript 返回的路径以 / 结尾
+
+
+# ---------------------------------------------------------------- 应用图标(设置页显示用)
+
+_ICON_SIZE = 128  # 设置页只显示 40px 左右,留够 3 倍屏的清晰度
+_icon_cache: dict[str, bytes] = {}
+
+
+def _icon_file(app: Path) -> Path | None:
+    """应用的图标文件(.icns)。文件名来自应用自己的 Info.plist,必须落在它的 Contents/Resources 里。"""
+    if app.suffix.lower() != ".app" or not app.is_dir():
+        return None
+    try:
+        info = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
+    except (OSError, plistlib.InvalidFileException, ValueError):
+        return None
+    name = str(info.get("CFBundleIconFile") or "")
+    if not name:
+        return None
+    resources = (app / "Contents" / "Resources").resolve()
+    icon = (resources / (name if name.lower().endswith(".icns") else f"{name}.icns")).resolve()
+    if not icon.is_relative_to(resources) or not icon.is_file():  # 挡住 .. 和指到别处的链接
+        return None
+    return icon
+
+
+async def app_icon_png(app_path: str, *, runner: Runner = run) -> bytes | None:
+    """设置里选中的应用的图标,PNG。找不到(不是 .app、没有图标、转换失败)返回 None。
+
+    路径不从请求里来,只用已保存的设置;结果按应用路径缓存在内存里,同一个应用只转换一次。
+    """
+    if app_path in _icon_cache:
+        return _icon_cache[app_path]
+    icon = _icon_file(Path(app_path).expanduser())
+    if icon is None:
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "icon.png"
+        size = str(_ICON_SIZE)
+        try:
+            result = await runner(
+                ["sips", "-s", "format", "png", str(icon), "--resampleHeightWidth", size, size, "--out", str(out)],
+                timeout=15,
+            )
+        except (CommandNotFound, CommandTimeout):
+            return None
+        if not result.ok or not out.is_file():
+            return None
+        data = out.read_bytes()
+    _icon_cache[app_path] = data
+    return data

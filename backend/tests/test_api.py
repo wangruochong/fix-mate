@@ -205,3 +205,22 @@ async def test_pick_app_returns_the_chosen_path_or_null_when_cancelled(client, m
     assert (await client.post("/api/setup/pick-app")).json() == {"path": "/Applications/Fork.app"}
     chosen["value"] = None  # 用户点了取消
     assert (await client.post("/api/setup/pick-app")).json() == {"path": None}
+
+
+async def test_diff_tool_icon_is_404_when_nothing_usable_is_set_and_never_takes_a_path(client):
+    assert (await client.get("/api/setup/diff-tool-icon")).status_code == 404  # 还没有设置
+    # 接口不接受任何参数:带上路径也没法让后端去读别的文件
+    assert (await client.get("/api/setup/diff-tool-icon", params={"path": "/etc/passwd"})).status_code == 404
+
+
+async def test_diff_tool_icon_returns_the_png_of_the_saved_app(client, monkeypatch):
+    async def fake_icon(app_path):
+        return b"\x89PNG-fake" if app_path == "/Applications/Fork.app" else None
+
+    monkeypatch.setattr(routes, "app_icon_png", fake_icon)
+    settings = (await client.get("/api/setup")).json()["settings"]
+    saved = await client.put("/api/settings", json={"settings": {**settings, "diffTool": "/Applications/Fork.app"}})
+    assert saved.status_code == 200
+    response = await client.get("/api/setup/diff-tool-icon")
+    assert response.status_code == 200 and response.headers["content-type"] == "image/png"
+    assert response.content == b"\x89PNG-fake"

@@ -1,6 +1,9 @@
 const MIN = 60_000
 
 /** 相对时间:刚刚、N 分钟前、N 小时前、昨天、N 天前。 */
+/** 是不是一个 .app 路径。只有这种才有图标可读;旧设置里手填的应用名没有,不用去请求。 */
+export const isAppPath = (path: string) => /^\/.+\.app\/?$/i.test(path)
+
 /** 应用的显示名:`/Applications/Fork.app` 显示成 `Fork`。不是 .app 路径(旧设置里手填的应用名)就原样显示。 */
 export function appName(path: string): string {
   const last = path.replace(/\/+$/, '').split('/').pop() ?? ''

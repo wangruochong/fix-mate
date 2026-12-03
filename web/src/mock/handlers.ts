@@ -8,6 +8,7 @@ import type { AppSettings } from '@/types/settings'
 const LATENCY = 120
 
 const ok = () => HttpResponse.json({ ok: true })
+const PLACEHOLDER_ICON = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0))
 const notFound = (message: string) => HttpResponse.json({ message }, { status: 404 })
 
 /** 先延迟,再执行,把引擎抛出的错误转成 400。 */
@@ -92,6 +93,7 @@ export const handlers = [
     const body = (await request.json()) as { keepChanges: boolean; reason?: string }
     return run(() => engine.reject(String(params.id), body))
   }),
+  http.get('*/api/setup/diff-tool-icon', () => new HttpResponse(PLACEHOLDER_ICON, { headers: { 'Content-Type': 'image/png' } })), // 假接口没有真实的应用图标,给一个 1 像素的占位
   http.post('*/api/setup/pick-app', () => HttpResponse.json({ path: '/Applications/Fork.app' })), // 假接口里直接「选中」Fork
   http.post('*/api/defects/:id/open-review', () => run(() => undefined)), // 假接口里没有真实的仓库可打开
   http.post('*/api/defects/:id/reprocess', ({ params }) => run(() => engine.reprocess(String(params.id)))),

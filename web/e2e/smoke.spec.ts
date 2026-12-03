@@ -101,9 +101,11 @@ test('设置里用选择器选外部 diff 工具,而不是手填;可以清除', 
   await expect(page.getByText('还没有选择')).toBeVisible()
   await expect(page.getByPlaceholder('Fork')).toHaveCount(0) // 不再有可以手填的输入框
   await page.getByRole('button', { name: '选择应用…' }).click()
-  await expect(page.getByText('已选择:')).toContainText('Fork') // 显示的是应用名,不是路径
+  await expect(page.getByText('Fork', { exact: true })).toBeVisible() // 显示的是应用名,不是路径
+  await expect(page.getByText('「保存设置」后生效')).toBeVisible() // 只是草稿,还没保存
   await page.getByRole('button', { name: '保存设置' }).click()
   await expect(page.getByText('有尚未保存的修改')).toHaveCount(0)
+  await expect(page.getByText('「保存设置」后生效')).toHaveCount(0)
   // 刷新后是否保留由后端测试覆盖:假接口的设置只存在页面内存里,刷新就回到默认值
   await page.getByRole('button', { name: '清除' }).click()
   await expect(page.getByText('还没有选择')).toBeVisible()

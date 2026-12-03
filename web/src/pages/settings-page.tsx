@@ -2,13 +2,14 @@ import { Bell, Bot, FolderOpen, GitCompare, MessageSquare, PartyPopper, Plus, Re
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { actions } from '@/api/actions'
+import { diffToolIconUrl } from '@/api/client'
 import { useSetup } from '@/api/queries'
 import { Spinner } from '@/components/common/feedback'
 import { Switch } from '@/components/common/switch'
 import { PageContainer, PageHeader } from '@/components/page'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { appName, timeAgo } from '@/lib/format'
+import { appName, isAppPath, timeAgo } from '@/lib/format'
 import { useUi } from '@/store/ui'
 import type { AppSettings, JenkinsProject, SetupState } from '@/types/settings'
 import { CheckRow, fieldClass, Section, SectionTitle, SettingRow, StatusTag } from './settings/parts'
@@ -22,6 +23,67 @@ function LabeledField({ label, children }: { label: string; children: React.Reac
       {label}
       {children}
     </label>
+  )
+}
+
+/**
+ * 外部 diff 工具的「已选值」:一个和输入框同类外观的容器,里面是应用图标、名字和路径,操作按钮在容器右侧。
+ * 图标来自后端对**已保存**设置的读取,所以刚选、还没点保存时先显示通用图标,保存之后才是应用自己的图标;
+ * 图标读不到(手填的旧应用名等)也退化成通用图标。没选时同样位置显示一个空框,选与没选的版本位置不跳。
+ */
+function DiffToolField({
+  path,
+  saved,
+  picking,
+  onPick,
+  onClear,
+}: {
+  path: string
+  saved: string
+  picking: boolean
+  onPick: () => void
+  onClear: () => void
+}) {
+  const [failed, setFailed] = useState<string | null>(null)
+  const showIcon = !!path && path === saved && isAppPath(path) && failed !== path // 手填的应用名没有图标,不去请求
+  return (
+    <div className="max-w-[560px]">
+      <div className="flex min-h-[52px] items-center gap-3 rounded-md border border-input bg-card px-3 py-2" title={path}>
+        {path ? (
+          <>
+            {showIcon ? (
+              <img
+                src={diffToolIconUrl(path)}
+                alt=""
+                className="size-7 shrink-0 rounded-md"
+                onError={() => setFailed(path)}
+              />
+            ) : (
+              <div className="grid size-7 shrink-0 place-items-center rounded-md bg-primary-soft text-primary">
+                <GitCompare className="size-4" />
+              </div>
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="text-sm leading-tight font-semibold">{appName(path)}</div>
+              {/* 路径:看得见但不抢眼,和页面里其它说明文字同一档;过长时截断,完整路径在悬停提示里 */}
+              <div className="mt-0.5 truncate font-mono text-xs text-muted-foreground">{path}</div>
+            </div>
+          </>
+        ) : (
+          <span className="min-w-0 flex-1 text-[13px] text-muted-foreground">还没有选择</span>
+        )}
+        <Button size="sm" variant="outline" disabled={picking} onClick={onPick}>
+          {picking ? <Spinner className="size-3.5" /> : <FolderOpen />}
+          {path ? '重新选择…' : '选择应用…'}
+        </Button>
+        {path && (
+          <Button size="sm" variant="ghost" onClick={onClear}>
+            清除
+          </Button>
+        )}
+      </div>
+      {path && path !== saved && <p className="mt-1.5 text-[12.5px] text-warning">点页面底部的「保存设置」后生效</p>}
+    </div>
   )
 }
 
@@ -141,25 +203,15 @@ function SettingsForm({ setup }: { setup: SetupState }) {
           title="外部 diff 工具"
           desc="待审核的缺陷可以点「去审核」,用它打开修复的改动,例如 Fork、Sublime Merge。"
           below={
-            draft.diffTool ? (
-              <p className="text-xs text-muted-foreground" title={draft.diffTool}>
-                已选择:<b className="text-foreground">{appName(draft.diffTool)}</b>
-              </p>
-            ) : (
-              <p className="text-xs text-muted-foreground">还没有选择。选好之后,待审核的缺陷里才能点「去审核」。</p>
-            )
+            <DiffToolField
+              path={draft.diffTool}
+              saved={setup.settings.diffTool}
+              picking={picking}
+              onPick={() => void pickDiffTool()}
+              onClear={() => set({ diffTool: '' })}
+            />
           }
-        >
-          <Button size="sm" variant="outline" disabled={picking} onClick={() => void pickDiffTool()}>
-            {picking ? <Spinner className="size-3.5" /> : <FolderOpen />}
-            {draft.diffTool ? '重新选择…' : '选择应用…'}
-          </Button>
-          {draft.diffTool && (
-            <Button size="sm" variant="ghost" onClick={() => set({ diffTool: '' })}>
-              清除
-            </Button>
-          )}
-        </SettingRow>
+        />
       </Section>
 
       <SectionTitle>飞书和 Jenkins</SectionTitle>

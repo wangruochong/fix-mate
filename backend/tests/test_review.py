@@ -147,3 +147,80 @@ class TestPickApp:
         from fix_mate.adapters.review import _PICK_APP_SCRIPT
 
         assert "choose file" in _PICK_APP_SCRIPT and "com.apple.application-bundle" in _PICK_APP_SCRIPT
+
+
+class TestAppIcon:
+    """设置页显示选中应用的图标。路径只来自已保存的设置,不从请求里来;找不到图标就返回 None,前端退化成通用图标。"""
+
+    @staticmethod
+    def make_app(tmp_path, *, icon_name="AppIcon", with_icon=True, plist=True):
+        import plistlib
+
+        app = tmp_path / "Fake.app"
+        (app / "Contents" / "Resources").mkdir(parents=True)
+        if plist:
+            (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIconFile": icon_name}))
+        if with_icon:
+            (app / "Contents" / "Resources" / "AppIcon.icns").write_bytes(b"icns")
+        return app
+
+    @staticmethod
+    def sips_writing(png: bytes):
+        """假的 sips:把 PNG 写到 --out 指定的位置。"""
+        calls = []
+
+        async def run_(args, **kw):
+            calls.append(args)
+            Path(args[args.index("--out") + 1]).write_bytes(png)
+            return CommandResult(0, "", "")
+
+        run_.calls = calls
+        return run_
+
+    async def test_converts_the_apps_icon_to_png_with_a_fixed_argument_list(self, tmp_path):
+        from fix_mate.adapters.review import app_icon_png
+
+        app = self.make_app(tmp_path)
+        runner = self.sips_writing(b"\x89PNG-data")
+        assert await app_icon_png(str(app), runner=runner) == b"\x89PNG-data"
+        assert runner.calls[0][:5] == ["sips", "-s", "format", "png", str(app / "Contents/Resources/AppIcon.icns")]
+
+    async def test_the_result_is_cached_so_each_app_is_converted_once(self, tmp_path):
+        from fix_mate.adapters.review import app_icon_png
+
+        app = self.make_app(tmp_path)
+        runner = self.sips_writing(b"\x89PNG")
+        await app_icon_png(str(app), runner=runner)
+        await app_icon_png(str(app), runner=runner)
+        assert len(runner.calls) == 1
+
+    @pytest.mark.parametrize("path", ["", "Fork", "/etc/passwd", "/no/such/Thing.app"])
+    async def test_things_that_are_not_an_existing_app_have_no_icon(self, path):
+        from fix_mate.adapters.review import app_icon_png
+
+        runner = FakeRun()
+        assert await app_icon_png(path, runner=runner) is None
+        assert runner.calls == []  # 没有去运行任何命令
+
+    async def test_an_app_without_an_info_plist_or_icon_has_no_icon(self, tmp_path):
+        from fix_mate.adapters.review import app_icon_png
+
+        assert await app_icon_png(str(self.make_app(tmp_path / "a", plist=False)), runner=FakeRun()) is None
+        assert await app_icon_png(str(self.make_app(tmp_path / "b", with_icon=False)), runner=FakeRun()) is None
+
+    async def test_an_icon_name_pointing_outside_the_app_is_refused(self, tmp_path):
+        """图标文件名来自应用自己的 Info.plist,不能借它读到应用目录之外的文件。"""
+        from fix_mate.adapters.review import app_icon_png
+
+        (tmp_path / "secret.icns").write_bytes(b"secret")
+        app = self.make_app(tmp_path / "x", icon_name="../../../secret")
+        runner = FakeRun()
+        assert await app_icon_png(str(app), runner=runner) is None
+        assert runner.calls == []
+
+    async def test_a_conversion_failure_means_no_icon_and_is_not_cached(self, tmp_path):
+        from fix_mate.adapters.review import _icon_cache, app_icon_png
+
+        app = self.make_app(tmp_path)
+        assert await app_icon_png(str(app), runner=FakeRun(CommandResult(1, "", "bad"))) is None
+        assert str(app) not in _icon_cache

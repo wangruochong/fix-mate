@@ -9,10 +9,10 @@ import json
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from fix_mate.adapters.review import pick_app
+from fix_mate.adapters.review import app_icon_png, pick_app
 from fix_mate.domain.models import ApiModel
 from fix_mate.domain.settings import AppSettings, CheckResult, SetupState
 from fix_mate.runtime import Runtime
@@ -283,6 +283,18 @@ async def check_setup(body: CheckInput, runtime: RuntimeDep):
 async def pick_app_route():
     """弹出系统的选择窗口让用户选一个应用(用于设置「外部 diff 工具」)。返回 .app 路径;取消返回 null。"""
     return {"path": await pick_app()}
+
+
+@setup_router.get("/setup/diff-tool-icon")
+async def diff_tool_icon(runtime: RuntimeDep):
+    """设置里选中的外部 diff 工具的图标(PNG)。没有设置、不是 .app 或找不到图标时返回 404,前端退化成通用图标。
+
+    不接受任何参数:要读哪个应用完全由已保存的设置决定,请求没法让后端去读别的文件。
+    """
+    icon = await app_icon_png(runtime.setup.settings().diff_tool)
+    if icon is None:
+        return error_response("没有可显示的图标", 404)
+    return Response(icon, media_type="image/png", headers={"Cache-Control": "no-cache"})
 
 
 @setup_router.post("/setup/workspace/prepare")
