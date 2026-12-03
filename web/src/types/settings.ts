@@ -85,6 +85,8 @@ export interface SetupState {
   repoName: string
   /** 引擎已经在运行 */
   engineRunning: boolean
+  /** 飞书项目空间的网址前缀,如 https://project.feishu.cn/tp000。没连上飞书时为空,此时不显示「在飞书中打开」 */
+  feishuUrl: string
   /** 这次保存让引擎重新装配了(只在保存设置的返回里有意义),界面据此提示一句 */
   reloaded: boolean
 }

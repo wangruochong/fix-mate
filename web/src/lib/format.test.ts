@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { appName, isAppPath } from './format'
+import { appName, feishuDefectUrl, isAppPath } from './format'
 
 describe('应用的显示名', () => {
   it('.app 路径显示成不带后缀的名字', () => {
@@ -24,5 +24,23 @@ describe('是不是 .app 路径', () => {
     expect(isAppPath('Fork')).toBe(false)
     expect(isAppPath('')).toBe(false)
     expect(isAppPath('/etc/passwd')).toBe(false)
+  })
+})
+
+describe('缺陷在飞书里的地址', () => {
+  const base = 'https://project.feishu.cn/tp000'
+  it('用飞书的缺陷类型和纯数字编号拼出详情页', () => {
+    expect(feishuDefectUrl(base, 'BUG-7192328198')).toBe('https://project.feishu.cn/tp000/issue/detail/7192328198')
+  })
+  it('网址前缀末尾有斜杠也不会拼出两个', () => {
+    expect(feishuDefectUrl(`${base}/`, 'BUG-1')).toBe('https://project.feishu.cn/tp000/issue/detail/1')
+  })
+  it('还没连上飞书(没有网址前缀)时没有地址', () => {
+    expect(feishuDefectUrl('', 'BUG-7192328198')).toBeNull()
+  })
+  it('不是从飞书导入的缺陷没有对应页面', () => {
+    expect(feishuDefectUrl(base, 'BUG-2481abc')).toBeNull() // 编号不是纯数字
+    expect(feishuDefectUrl(base, 'SUG-1120')).toBeNull() // 演示数据里的别的前缀
+    expect(feishuDefectUrl(base, '')).toBeNull()
   })
 })

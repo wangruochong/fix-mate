@@ -129,6 +129,12 @@ test('选了不认识的应用要先确认,确认才保存;已知的应用直接
   await expect(page.getByText('Calculator', { exact: true })).toBeVisible()
 })
 
+test('开发模式没有连真实的飞书,详情里不显示「在飞书中打开」,而不是跳到一个 404 页', async ({ page }) => {
+  await row(page, '登录失败时提示信息不准确').click()
+  await expect(page.getByRole('heading', { name: '登录失败时提示信息不准确' })).toBeVisible()
+  await expect(page.locator('a', { hasText: '在飞书中打开' })).toHaveCount(0)
+})
+
 test('待复核的缺陷必须先复核才能接受', async ({ page }) => {
   await row(page, '登录失败时提示信息不准确').click()
   await expect(page.getByRole('button', { name: '接受并发布' })).toBeDisabled()

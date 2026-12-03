@@ -527,6 +527,64 @@ class TestFetchOne:
         assert "`work_item_id` =" not in option(fake.args_of("workitem query")[0], "--mql")
 
 
+class TestWebBase:
+    """「在飞书中打开」的链接前缀:域名取自已登录的 meegle,空间简称取自空间查询,不写死、不猜。"""
+
+    async def checked(self, **auth):
+        fake = FakeMeegle(**{"auth status": ok({"authenticated": True, "host": "project.feishu.cn", **auth})})
+        adapter = feishu(fake)
+        await adapter.check()
+        return adapter
+
+    async def test_it_is_the_logged_in_host_plus_the_spaces_short_name(self):
+        assert (await self.checked()).web_base() == "https://project.feishu.cn/tp000"
+
+    async def test_it_follows_the_host_the_user_is_logged_in_to(self):
+        assert (await self.checked(host="meegle.com")).web_base() == "https://meegle.com/tp000"
+
+    async def test_it_is_none_before_anything_has_been_checked(self):
+        assert feishu(FakeMeegle()).web_base() is None
+
+    async def test_it_is_none_when_not_logged_in(self):
+        fake = FakeMeegle(**{"auth status": ok({"authenticated": False, "reason": "no local token"})})
+        adapter = feishu(fake)
+        await adapter.check()
+        assert adapter.web_base() is None
+
+    async def test_it_is_none_when_the_space_has_no_short_name(self):
+        project = {k: v for k, v in PROJECT.items() if k != "simple_name"}
+        fake = FakeMeegle(
+            **{
+                "auth status": ok({"authenticated": True, "host": "project.feishu.cn"}),
+                "project search": ok({"projects": [project], "pagination": {"has_more": False}}),
+            }
+        )
+        adapter = feishu(fake)
+        await adapter.check()
+        assert adapter.web_base() is None  # 不拿 project_key 代替简称:那样链接是错的
+
+    async def test_it_stops_applying_when_the_space_setting_is_changed(self):
+        space = {"name": "TP项目管理"}
+        fake = FakeMeegle(**{"auth status": ok({"authenticated": True, "host": "project.feishu.cn"})})
+        adapter = FeishuProject(space=lambda: space["name"], projects=lambda: [], runner=fake)
+        await adapter.check()
+        assert adapter.web_base() == "https://project.feishu.cn/tp000"
+        space["name"] = "另一个空间"  # 改了设置,旧空间的简称不能再用
+        assert adapter.web_base() is None
+
+    async def test_the_short_name_is_escaped_so_it_cannot_change_the_path(self):
+        project = {**PROJECT, "simple_name": "a/b?c"}
+        fake = FakeMeegle(
+            **{
+                "auth status": ok({"authenticated": True, "host": "project.feishu.cn"}),
+                "project search": ok({"projects": [project], "pagination": {"has_more": False}}),
+            }
+        )
+        adapter = feishu(fake)
+        await adapter.check()
+        assert adapter.web_base() == "https://project.feishu.cn/a%2Fb%3Fc"
+
+
 class TestMarkResolved:
     async def test_fills_the_required_resolve_status_and_then_transitions(self):
         fake = resolvable()

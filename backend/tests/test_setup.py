@@ -265,3 +265,26 @@ class TestDiffToolValidation:
 
     def test_empty_means_not_configured(self):
         validate_settings(AppSettings(diff_tool=""))
+
+
+class TestFeishuUrl:
+    """状态里的 feishuUrl:界面用它拼「在飞书中打开」的链接。没连上飞书时为空,界面就不显示按钮,而不是跳到 404。"""
+
+    async def test_it_is_empty_when_feishu_is_not_connected(self, tmp_path):
+        service, _, _ = make_service(tmp_path)
+        assert (await service.state()).feishu_url == ""
+
+    async def test_it_is_the_space_url_once_feishu_checks_pass(self, tmp_path):
+        async def meegle(args, timeout):
+            if args[:2] == ["auth", "status"]:
+                return CommandResult(0, json.dumps({"authenticated": True, "host": "project.feishu.cn"}), "")
+            project = {"name": "TP项目管理", "project_key": "k1", "simple_name": "tp000"}
+            return CommandResult(0, json.dumps({"projects": [project], "pagination": {}}), "")
+
+        service, _, _ = make_service(tmp_path, feishu=FeishuProject(space=lambda: "TP项目管理", runner=meegle))
+        state = await service.state()
+        assert state.checks.feishu.ok and state.feishu_url == "https://project.feishu.cn/tp000"
+
+    async def test_development_mode_uses_a_fake_feishu_and_has_no_page_to_open(self, tmp_path):
+        service, _, _ = make_service(tmp_path, dev=True)
+        assert (await service.state()).feishu_url == ""

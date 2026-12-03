@@ -22,6 +22,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import quote
 
 from fix_mate.adapters.shell import CommandNotFound, CommandResult, CommandTimeout, run
 from fix_mate.domain.models import Defect
@@ -114,6 +115,8 @@ class FeishuProject:
         self._run = runner
         self._page_pause = page_pause
         self._project: tuple[str, str] | None = None  # (设置里写的空间名, 查到的 project_key)
+        self._simple_name: str | None = None  # 空间的简称(网址里用的),和 _project 一起更新
+        self._host: str | None = None  # 已登录的飞书项目域名,如 project.feishu.cn
         self._meta: dict[str, _Meta] = {}
         self._me: str | None = None
 
@@ -152,11 +155,22 @@ class FeishuProject:
             return CheckResult(
                 status="failed", detail=f"meegle {hint}。请在终端运行:meegle auth login --host project.feishu.cn"
             )
+        self._host = str(status.get("host") or "") or None
         try:
             await self._resolve_space()
         except FeishuError as e:
             return CheckResult(status="failed", detail=str(e))
         return CheckResult(status="ok", detail=f"已登录,空间「{self._space()}」可访问")
+
+    def web_base(self) -> str | None:
+        """飞书项目空间的网址前缀,如 `https://project.feishu.cn/tp000`。还没查到域名或空间简称时是 None。
+
+        域名取自已登录的 meegle,空间简称取自空间查询,所以链接始终和用户实际登录的飞书、设置里的空间一致。
+        空间设置改了,缓存的简称就失效(见 _resolve_space 按空间名缓存),这里同样返回 None 直到重新检查。
+        """
+        if not (self._host and self._simple_name and self._project and self._project[0] == self._space().strip()):
+            return None
+        return f"https://{self._host}/{quote(self._simple_name, safe='')}"
 
     async def _resolve_space(self) -> str:
         """空间名 -> project_key。找不到、或者名称不唯一都要明确报错,不能猜。"""
@@ -178,6 +192,7 @@ class FeishuProject:
         if not key:
             raise FeishuError("飞书没有返回空间 key。请确认 meegle 是最新版本。")
         self._project = (space, str(key))
+        self._simple_name = str(found[0].get("simple_name") or "") or None
         return self._project[1]
 
     async def _current_user(self) -> str:

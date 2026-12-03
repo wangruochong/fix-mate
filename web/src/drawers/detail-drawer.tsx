@@ -1,5 +1,5 @@
 import { ExternalLink, MessageSquare, X } from 'lucide-react'
-import { useAppData } from '@/api/queries'
+import { useAppData, useSetup } from '@/api/queries'
 import { Card, CardTitle } from '@/components/common/feedback'
 import { PriorityDot, StateBadge } from '@/components/common/defect-bits'
 import { Tag } from '@/components/common/tag'
@@ -7,14 +7,12 @@ import { Drawer } from '@/components/drawer'
 import { Button } from '@/components/ui/button'
 import { UrgentButton } from '@/components/urgent-button'
 import { isInUrgent } from '@/lib/defect'
-import { timeAgo } from '@/lib/format'
+import { feishuDefectUrl, timeAgo } from '@/lib/format'
 import { useUi } from '@/store/ui'
-import { isUndone, type Defect } from '@/types/defect'
+import { isUndone } from '@/types/defect'
 import { ActionBar } from './detail/action-bar'
 import { ListBox } from './detail/list-box'
 import { StateBody } from './detail/state-body'
-
-const feishuUrl = (d: Defect) => `https://mbo.feishu.cn/project/bug/detail/${d.id}`
 
 /** 缺陷详情:占半屏的右侧侧栏,头部、可滚动主体和底部操作栏三段。 */
 export function DetailDrawer() {
@@ -23,6 +21,9 @@ export function DetailDrawer() {
   const { lists, defectMap } = useAppData()
   const open = drawer?.kind === 'detail'
   const defect = open ? defectMap.get(drawer.defectId) : undefined
+  // 链接的域名和空间来自后端(已登录的飞书和设置里的空间),没有对应页面时不显示按钮
+  const feishuUrl = useSetup().data?.feishuUrl ?? ''
+  const openUrl = defect ? feishuDefectUrl(feishuUrl, defect.id) : null
 
   return (
     <Drawer open={open && !!defect} onClose={closeDrawer}>
@@ -35,15 +36,17 @@ export function DetailDrawer() {
             {isInUrgent(lists, defect.id) && isUndone(defect) && <Tag tone="urgent">紧急</Tag>}
             <span className="flex-1" />
             <UrgentButton defect={defect} />
-            <Button
-              variant="outline"
-              size="sm"
-              nativeButton={false}
-              render={<a href={feishuUrl(defect)} target="_blank" rel="noreferrer" title={feishuUrl(defect)} />}
-            >
-              <ExternalLink />
-              在飞书中打开
-            </Button>
+            {openUrl && (
+              <Button
+                variant="outline"
+                size="sm"
+                nativeButton={false}
+                render={<a href={openUrl} target="_blank" rel="noreferrer" title={openUrl} />}
+              >
+                <ExternalLink />
+                在飞书中打开
+              </Button>
+            )}
             <Button variant="ghost" size="icon" onClick={closeDrawer} title="关闭 (Esc)" aria-label="关闭">
               <X />
             </Button>

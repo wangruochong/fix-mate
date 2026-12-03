@@ -141,6 +141,9 @@ class SetupState(ApiModel):
     sync: SyncStatus
     #: 仓库的名字(用于界面显示,比如缺陷页顶部),没有仓库时为空
     repo_name: str
+    #: 飞书项目空间的网址前缀,如 https://project.feishu.cn/tp000。界面用它拼出「在飞书中打开」的链接。
+    #: 还没连上飞书(没登录、开发模式用假飞书)时为空,此时界面不显示这个按钮,而不是跳到一个 404 页
+    feishu_url: str = ""
     #: 引擎已经在运行
     engine_running: bool
     #: 这次保存让引擎重新装配了(进行中的缺陷先安全暂停再自动恢复)。只在保存设置的返回里有意义

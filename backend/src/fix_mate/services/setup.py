@@ -173,6 +173,7 @@ class SetupService:
             sync=self._sync_status(),
             repo_name=project.name if project else "",
             engine_running=self._engine_running(),
+            feishu_url=(self._feishu.web_base() or "") if checks.feishu.ok else "",
         )
 
     @staticmethod

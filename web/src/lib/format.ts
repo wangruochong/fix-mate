@@ -1,6 +1,17 @@
 const MIN = 60_000
 
 /** 相对时间:刚刚、N 分钟前、N 小时前、昨天、N 天前。 */
+/**
+ * 缺陷在飞书项目里的页面地址。飞书的缺陷类型是 issue,编号是纯数字(FixMate 里叫 BUG-<数字>)。
+ * 不是从飞书导入的缺陷(比如开发模式的演示数据)、或者还没连上飞书(拿不到网址前缀)时返回 null,
+ * 界面就不显示「在飞书中打开」,而不是跳到一个 404 页。
+ */
+export function feishuDefectUrl(feishuUrl: string, defectId: string): string | null {
+  const m = /^BUG-(\d+)$/.exec(defectId)
+  if (!feishuUrl || !m) return null
+  return `${feishuUrl.replace(/\/+$/, '')}/issue/detail/${m[1]}`
+}
+
 /** 是不是一个 .app 路径。只有这种才有图标可读;旧设置里手填的应用名没有,不用去请求。 */
 export const isAppPath = (path: string) => /^\/.+\.app\/?$/i.test(path)
 
