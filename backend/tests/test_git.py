@@ -356,3 +356,61 @@ class TestReviewDirectory:
         run(repos.clone, "reset", "--hard")
         run(repos.clone, "clean", "-ffdx")
         assert run(review, "rev-parse", "HEAD") == done.commit
+
+
+class TestAuthorOnEveryFixMateCommit:
+    """FixMate 产生的每个提交作者都是 `用户名-fixmate`:审核时用户最先看到的是修复分支上的提交,
+    它如果是用户本人的名字,看起来就像手写的。邮箱沿用用户自己的,提交仍归在用户账号名下。"""
+
+    @staticmethod
+    def with_author(repos, name="王若冲-fixmate"):
+        from fix_mate.adapters.git import GitWorkspace
+
+        return GitWorkspace(
+            repos.clone, repos.clone.parent / "worktrees", env=IDENTITY | {"GIT_AUTHOR_EMAIL": "me@x.com"},
+            author=name,
+        )  # fmt: skip
+
+    @staticmethod
+    def who(repo, ref):
+        return run(repo, "log", "-1", "--format=%an|%cn|%ae", ref)
+
+    async def test_the_fix_commit_on_the_branch_has_the_fixmate_author(self, repos):
+        ws = self.with_author(repos)
+        prepared = await ws.prepare("BUG-1")
+        (prepared.path / "a.txt").write_text("line1\nFIXED\nline3\n")
+        done = await ws.finish("BUG-1", "fix: BUG-1")
+        assert self.who(repos.clone, done.commit) == "王若冲-fixmate|王若冲-fixmate|me@x.com"
+
+    async def test_the_temporary_commit_made_when_pausing_has_it_too(self, repos):
+        ws = self.with_author(repos)
+        prepared = await ws.prepare("BUG-1")
+        (prepared.path / "a.txt").write_text("line1\nHALF\nline3\n")
+        await ws.save_progress("BUG-1")
+        assert self.who(repos.clone, "fixmate/BUG-1").startswith("王若冲-fixmate|王若冲-fixmate|")
+
+    async def test_every_commit_on_the_branch_is_by_fixmate_even_after_a_pause_and_resume(self, repos):
+        ws = self.with_author(repos)
+        prepared = await ws.prepare("BUG-1")
+        (prepared.path / "a.txt").write_text("line1\nHALF\nline3\n")
+        await ws.save_progress("BUG-1")  # 暂停:临时提交
+        again = await ws.prepare("BUG-1")  # 恢复
+        (again.path / "a.txt").write_text("line1\nFIXED\nline3\n")
+        await ws.finish("BUG-1", "fix: BUG-1")
+        authors = run(repos.clone, "log", "main..fixmate/BUG-1", "--format=%an").splitlines()
+        assert authors and set(authors) == {"王若冲-fixmate"}  # 分支上没有任何一个提交是用户本人的名字
+
+    async def test_the_branch_commit_and_the_accepted_commit_have_the_same_author(self, repos):
+        ws = self.with_author(repos)
+        prepared = await ws.prepare("BUG-1")
+        (prepared.path / "a.txt").write_text("line1\nFIXED\nline3\n")
+        done = await ws.finish("BUG-1", "fix: BUG-1")
+        await ws.sync_main()
+        await ws.cherry_pick(done.commit, "[BUG-1]标题")
+        assert self.who(repos.clone, done.commit) == self.who(repos.clone, "main")  # 审核时和接受后看到的一致
+
+    async def test_without_an_author_the_commits_use_the_users_identity_as_before(self, repos):
+        prepared = await repos.workspace.prepare("BUG-1")
+        (prepared.path / "a.txt").write_text("line1\nFIXED\nline3\n")
+        done = await repos.workspace.finish("BUG-1", "fix: BUG-1")
+        assert self.who(repos.clone, done.commit).startswith("FixMate|FixMate|")  # 夹具的身份,没有被覆盖

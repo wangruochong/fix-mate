@@ -128,7 +128,7 @@ class GitWorkspace:
                 raise NothingChanged("AI 处理完了,但没有产生任何代码修改,没有可审核的内容。")
             # 把期间所有的临时提交压成一个:软重置回基线,再整体提交一次
             await self._git("reset", "--soft", base, cwd=path)
-            await self._git(*self._commit_args(message), cwd=path)
+            await self._git(*self._commit_args(message), cwd=path, env=self._author_env())
             commit = await self._rev("HEAD", cwd=path)
             await self._git("worktree", "remove", str(path))
             return FinishedBranch(commit=commit, base_commit=base)
@@ -259,9 +259,11 @@ class GitWorkspace:
         """把工作目录里所有修改(包括新文件)提交;没有修改就什么都不做。"""
         await self._git("add", "-A", cwd=path)
         if (await self._git("status", "--porcelain", cwd=path)).strip():
-            await self._git(*self._commit_args(message), cwd=path)
+            await self._git(*self._commit_args(message), cwd=path, env=self._author_env())
 
     def _author_env(self) -> dict[str, str]:
+        """FixMate 自己产生的每个提交(修复阶段分支上的、暂停时的临时提交、接受时放进主分支的)都用这个作者:
+        `用户名-fixmate`,邮箱沿用用户自己的。审核时用户最先看到的是修复分支上的提交,它要一眼看出是 FixMate 做的。"""
         if not self._author:
             return {}
         return {

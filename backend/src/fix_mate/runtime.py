@@ -281,7 +281,8 @@ class Runtime:
         if paths is None:
             raise RuntimeError("工作仓库还没有准备好")
         repo_dir = paths.repo
-        # 接受时提交的作者:`用户名-fixmate`。开发沙盒用固定的身份,不取本机的 git 配置
+        # FixMate 产生的每个提交(修复分支上的、暂停时的临时提交、接受时放进主分支的)的作者:`用户名-fixmate`。
+        # 开发沙盒用固定的身份,不取本机的 git 配置
         author = None if self.setup.uses_sandbox() else fixmate_author(await self._git_user_name())
         workspace = GitWorkspace(
             repo_dir, paths.worktrees, main_branch=settings.main_branch, author=author, review_dir=paths.review
