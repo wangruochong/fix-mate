@@ -82,17 +82,54 @@ test('接受流程:7 步完成后缺陷变为已接受', async ({ page }) => {
   await expect(page.getByText(/^OTA 3\.8\.0\.\d+$/)).toBeVisible() // 详情里的 OTA 标签(弹出提示里的文字更长,不会匹配)
 })
 
-test('待审核的缺陷有「去审核」,点击后有明确反馈,不会和接受、拒绝、跳过混在一起', async ({ page }) => {
+test('待审核时,「去审核」和「在编辑器中打开」在底部栏左侧,和右侧三个决策按钮分开,不用滚动就能看到', async ({ page }) => {
   await row(page, '登录失败时提示信息不准确').click()
-  const go = page.getByRole('button', { name: '去审核' })
-  await expect(go).toBeVisible()
-  await expect(page.getByText('只用来查看')).toBeVisible() // 提醒专属仓库不要改
-  // 它在修复方案卡片里,不是底部操作栏里的同级按钮
-  await expect(page.locator('.flex-none.border-t').getByRole('button', { name: '去审核' })).toHaveCount(0)
-  await go.click()
+  const bar = page.locator('.flex-none.border-t')
+  const review = bar.getByRole('button', { name: '去审核' })
+  const editor = bar.getByRole('button', { name: '在编辑器中打开' })
+  await expect(review).toBeVisible()
+  await expect(editor).toBeVisible()
+  // 在左边,决策按钮在右边:两组之间有明显的空隙,不会混在一起
+  const [r, e, accept, pass] = await Promise.all(
+    [review, editor, bar.getByRole('button', { name: '接受并发布' }), bar.getByRole('button', { name: '跳过' })].map((l) =>
+      l.boundingBox(),
+    ),
+  )
+  expect(e!.x + e!.width).toBeLessThan(pass!.x - 40)
+  expect(r!.x).toBeLessThan(e!.x)
+  expect(accept!.x).toBeGreaterThan(pass!.x)
+  // 不再放在修复方案卡片的最底部(那里要滚动才看得到)
+  await expect(page.locator('#page-scroll, .overflow-auto').getByRole('button', { name: '去审核' })).toHaveCount(0)
+  // 这条缺陷需要先复核:「接受并发布」是禁用的,悬停说明告诉用户为什么
+  await expect(bar.getByRole('button', { name: '接受并发布' })).toBeDisabled()
+  await expect(bar.getByRole('button', { name: '接受并发布' })).toHaveAttribute('title', '请先完成复核,再接受该方案')
+  // 复核之后,悬停说明变成接受前该知道的事(原来占着底部栏左侧的那句话)
+  await page.getByRole('button', { name: '立即复核' }).click()
+  await expect(page.getByText('复核结果')).toBeVisible({ timeout: 10_000 })
+  await expect(bar.getByRole('button', { name: '接受并发布' })).toHaveAttribute('title', /cherry-pick 到 main/)
+})
+
+test('点「去审核」「在编辑器中打开」后有明确反馈', async ({ page }) => {
+  await row(page, '登录失败时提示信息不准确').click()
+  const bar = page.locator('.flex-none.border-t')
+  await bar.getByRole('button', { name: '去审核' }).click()
   // 假接口里直接成功;开发模式的真实后端没有可打开的专属仓库,会明确说当前不支持
   await expect(page.locator('[data-sonner-toast]').first()).toBeVisible({ timeout: 5000 }).catch(() => {})
+  await page.waitForTimeout(900)
+  await bar.getByRole('button', { name: '在编辑器中打开' }).click()
+  await expect(page.locator('[data-sonner-toast]').first()).toBeVisible({ timeout: 5000 }).catch(() => {})
   errors = errors.filter((e) => !e.includes('400')) // 后端的 400 会被浏览器记成一条控制台报错,这是预期的
+})
+
+test('设置里有两个「用哪个应用」:外部 diff 工具和代码编辑器,各自选择、互不影响', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'mock', '真实后端会弹出 macOS 的选择窗口,无法在自动化里操作')
+  await nav(page, '设置').click()
+  await expect(page.getByText('代码编辑器', { exact: true })).toBeVisible()
+  const pick = page.getByRole('button', { name: '选择应用…' })
+  await expect(pick).toHaveCount(2) // 两个设置都还没选
+  await pick.last().click() // 选编辑器
+  await expect(page.getByText('Fork', { exact: true })).toHaveCount(1)
+  await expect(page.getByRole('button', { name: '选择应用…' })).toHaveCount(1) // 另一个(diff 工具)仍然没选
 })
 
 test('设置里用选择器选外部 diff 工具,而不是手填;可以清除', async ({ page }, testInfo) => {
@@ -111,8 +148,9 @@ test('设置里用选择器选外部 diff 工具,而不是手填;可以清除', 
 test('选了不认识的应用要先确认,确认才保存;已知的应用直接保存', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'mock', '真实后端会弹出 macOS 的选择窗口,无法在自动化里操作')
   await nav(page, '设置').click()
+  const diffRow = page.getByRole('button', { name: '选择应用…' }).first() // 外部 diff 工具是第一个,代码编辑器是第二个
   // 假接口的选择器默认选 Fork(已知),直接保存,不弹确认
-  await page.getByRole('button', { name: '选择应用…' }).click()
+  await diffRow.click()
   await expect(page.getByText('确定用')).toHaveCount(0)
   await expect(page.getByText('Fork', { exact: true })).toBeVisible()
   // 换成一个不认识的应用:先问一句;取消就什么都不变
@@ -125,6 +163,17 @@ test('选了不认识的应用要先确认,确认才保存;已知的应用直接
   await expect(page.getByText('Fork', { exact: true })).toBeVisible() // 没有被换掉
   // 再选一次并确认:才保存
   await page.getByRole('button', { name: '重新选择…' }).click()
+  await page.getByRole('button', { name: '仍然使用' }).click()
+  await expect(page.getByText('Calculator', { exact: true })).toBeVisible()
+})
+
+test('代码编辑器选了不认识的应用时,确认弹窗说的是编辑器,不是 git 客户端', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'mock', '真实后端会弹出 macOS 的选择窗口,无法在自动化里操作')
+  await nav(page, '设置').click()
+  await page.evaluate(() => ((window as unknown as { __mockPick: unknown }).__mockPick = { path: '/Applications/Calculator.app', known: false }))
+  await page.getByRole('button', { name: '选择应用…' }).last().click() // 第二个是代码编辑器
+  await expect(page.getByText('确定用「Calculator」来打开项目吗?')).toBeVisible()
+  await expect(page.getByText('它看起来不是代码编辑器')).toBeVisible()
   await page.getByRole('button', { name: '仍然使用' }).click()
   await expect(page.getByText('Calculator', { exact: true })).toBeVisible()
 })

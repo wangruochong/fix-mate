@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { appName, feishuDefectUrl, isAppPath } from './format'
+import { afterEach, beforeEach, vi } from 'vitest'
+import { appName, atLeast, feishuDefectUrl, isAppPath } from './format'
 
 describe('应用的显示名', () => {
   it('.app 路径显示成不带后缀的名字', () => {
@@ -42,5 +43,34 @@ describe('缺陷在飞书里的地址', () => {
     expect(feishuDefectUrl(base, 'BUG-2481abc')).toBeNull() // 编号不是纯数字
     expect(feishuDefectUrl(base, 'SUG-1120')).toBeNull() // 演示数据里的别的前缀
     expect(feishuDefectUrl(base, '')).toBeNull()
+  })
+})
+
+describe('至少等一段时间(点击后的转圈不能一闪而过)', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it('任务很快完成时,也要等满最短时间才返回', async () => {
+    let done = false
+    const p = atLeast(Promise.resolve('ok'), 600).then((v) => ((done = true), v))
+    await vi.advanceTimersByTimeAsync(300)
+    expect(done).toBe(false) // 任务早就完成了,但还没到 600ms
+    await vi.advanceTimersByTimeAsync(300)
+    expect(await p).toBe('ok')
+  })
+  it('任务比最短时间还慢时,不会再额外多等', async () => {
+    let done = false
+    const slow = new Promise<string>((resolve) => setTimeout(() => resolve('slow'), 1000))
+    const p = atLeast(slow, 600).then((v) => ((done = true), v))
+    await vi.advanceTimersByTimeAsync(999)
+    expect(done).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await p).toBe('slow')
+  })
+  it('任务失败时立刻抛出,不再等,用户要尽快看到错误', async () => {
+    const p = atLeast(Promise.reject(new Error('找不到应用')), 600)
+    const caught = p.catch((e: Error) => e.message)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await caught).toBe('找不到应用')
   })
 })

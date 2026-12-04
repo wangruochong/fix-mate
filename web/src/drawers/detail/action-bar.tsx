@@ -1,27 +1,63 @@
-import { Check, ChevronRight, Pause, Play, RotateCcw, SkipForward, X } from 'lucide-react'
+import { Check, ChevronRight, Code2, ExternalLink, Pause, Play, RotateCcw, SkipForward, X } from 'lucide-react'
 import { actions } from '@/api/actions'
 import { Button } from '@/components/ui/button'
 import { isFinal, listsOf, STEPS } from '@/lib/defect'
 import { nextReviewFor, queuedInfo } from '@/lib/detail'
 import { useUi } from '@/store/ui'
+import { OpenButton } from './open-button'
 import type { Defect } from '@/types/defect'
 import type { DefectList } from '@/types/list'
 
-function Bar({ hint, children }: { hint: React.ReactNode; children?: React.ReactNode }) {
+function Bar({ hint, left, children }: { hint?: React.ReactNode; left?: React.ReactNode; children?: React.ReactNode }) {
   return (
     <div className="flex-none border-t bg-card px-6 py-3.5">
       <div className="flex items-center gap-2.5">
-        <span className="flex-1 text-xs leading-snug text-muted-foreground">{hint}</span>
+        {/* 左边:有 left 就放按钮(待审核时的「去审核」「在编辑器中打开」),否则是一行提示文字 */}
+        {left ? (
+          <div className="flex flex-1 items-center gap-2.5">{left}</div>
+        ) : (
+          <span className="flex-1 text-xs leading-snug text-muted-foreground">{hint}</span>
+        )}
         {children}
       </div>
     </div>
   )
 }
 
-function reviewHint(defect: Defect) {
+/** 「接受并发布」的悬停说明:接受前要知道会发生什么,以及为什么现在点不了、或者要重试。 */
+function acceptTitle(defect: Defect) {
   if (defect.needsRecheck) return '请先完成复核,再接受该方案'
   if (defect.acceptError) return '上次接受没有完成,重试会从失败的那一步继续,已完成的步骤不会重做'
   return '接受后将 cherry-pick 到 main、push 并通过 Jenkins 打 OTA'
+}
+
+/**
+ * 待审核时放在底部栏左侧的两个入口:在外部应用里查看这个修复。
+ * 它们和右边的「跳过 / 拒绝 / 接受并发布」不是同等的功能(只是辅助查看),所以分在两侧,不混在一起。
+ * 两个都打开同一个审核目录(停在这个修复的提交上),只是用不同的应用:git 客户端看 diff,编辑器看整个项目。
+ */
+function ReviewLinks({ defectId }: { defectId: string }) {
+  const note = '打开的是 FixMate 专门的审核目录,只用来查看,请不要在里面修改,下次打开时会被覆盖。'
+  return (
+    <>
+      <OpenButton
+        label="去审核"
+        icon={ExternalLink}
+        title="用你设置的 git 客户端查看这次修复的改动"
+        run={() => actions.openReview(defectId)}
+        doneTitle="已打开审核目录"
+        doneBody={`在 git 客户端里查看这个修复的改动,看完回到这里接受或拒绝。${note}`}
+      />
+      <OpenButton
+        label="在编辑器中打开"
+        icon={Code2}
+        title="用你设置的代码编辑器打开整个项目,看完整的上下文"
+        run={() => actions.openEditor(defectId)}
+        doneTitle="已在编辑器中打开"
+        doneBody={`打开的是这个修复所在的完整项目。${note}`}
+      />
+    </>
+  )
 }
 
 /** 底部固定操作栏,随缺陷状态变化。没有可做的操作时返回空。 */
@@ -69,7 +105,7 @@ export function ActionBar({ defect, lists, defectMap }: { defect: Defect; lists:
     case 'review': {
       const blocked = !!defect.needsRecheck || !!defect.rechecking || accepting
       return (
-        <Bar hint={reviewHint(defect)}>
+        <Bar left={<ReviewLinks defectId={id} />}>
           <Button variant="outline" onClick={() => openDialog({ kind: 'pass', defectId: id })}>
             <SkipForward />
             跳过
@@ -78,7 +114,13 @@ export function ActionBar({ defect, lists, defectMap }: { defect: Defect; lists:
             <X />
             拒绝
           </Button>
-          <Button variant="good" size="lg" disabled={blocked} onClick={() => openDialog({ kind: 'accept', defectId: id })}>
+          <Button
+            variant="good"
+            size="lg"
+            disabled={blocked}
+            title={acceptTitle(defect)}
+            onClick={() => openDialog({ kind: 'accept', defectId: id })}
+          >
             <Check />
             {defect.acceptError ? '重试接受' : '接受并发布'}
           </Button>

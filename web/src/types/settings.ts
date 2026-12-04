@@ -31,6 +31,8 @@ export interface AppSettings {
   jenkinsProjects: JenkinsProject[]
   /** 审核时用来打开修复分支的外部 git 客户端:macOS 应用名(如 Fork)或 .app 路径。留空表示没有设置 */
   diffTool: string
+  /** 审核时想看整个项目(不只是 diff)用的代码编辑器,如 VS Code。格式同 diffTool,留空表示没有设置 */
+  editorApp: string
   notifyNewDefect: boolean
   notifyListDone: boolean
 }

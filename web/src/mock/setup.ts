@@ -15,6 +15,7 @@ const defaults: AppSettings = {
   jenkinsUser: 'ci-bot',
   jenkinsProjects: [{ key: 'android', job: 'android-ota', commitParam: 'COMMIT' }],
   diffTool: '',
+  editorApp: '',
   notifyNewDefect: true,
   notifyListDone: true,
 }

@@ -1,8 +1,9 @@
-import { Bell, Bot, FolderOpen, GitCompare, MessageSquare, PartyPopper, Plus, RefreshCw, Rocket, Trash2, User } from 'lucide-react'
+import { Bell, Bot, Code2, FolderOpen, GitCompare, MessageSquare, PartyPopper, Plus, RefreshCw, Rocket, Trash2, User } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { notify } from '@/lib/toast'
 import { actions } from '@/api/actions'
-import { diffToolIconUrl } from '@/api/client'
+import { appIconUrl, type AppKind } from '@/api/client'
 import { useSetup } from '@/api/queries'
 import { Spinner } from '@/components/common/feedback'
 import { Switch } from '@/components/common/switch'
@@ -13,6 +14,7 @@ import { projectsChanged, savableProjects } from '@/lib/settings'
 import { useUi } from '@/store/ui'
 import type { AppSettings, JenkinsProject, SetupState } from '@/types/settings'
 import { AutoSaveInput, useSaveSetting } from './settings/auto-save'
+import { useAppSetting } from './settings/use-app-setting'
 import { ConfirmAppDialog } from './settings/confirm-app-dialog'
 import { CheckRow, fieldClass, Section, SectionTitle, SettingRow, StatusTag } from './settings/parts'
 import { ProjectSection } from './settings/project-section'
@@ -29,16 +31,21 @@ function LabeledField({ label, children }: { label: string; children: React.Reac
 }
 
 /**
- * 外部 diff 工具的「已选值」:一个和输入框同类外观的容器,里面是应用图标、名字和路径,操作按钮在容器右侧。
+ * 一个「用哪个应用」设置的「已选值」(外部 diff 工具、代码编辑器共用):一个和输入框同类外观的容器,
+ * 里面是应用图标、名字和路径,操作按钮在容器右侧。
  * 选完立即保存,所以显示的就是已保存的值。图标读不到(旧的手填应用名等)时退化成通用图标。
  * 没选时同样位置显示一个空框,选与没选的版本位置不跳。
  */
-function DiffToolField({
+function AppField({
+  which,
+  icon: Icon,
   path,
   picking,
   onPick,
   onClear,
 }: {
+  which: AppKind
+  icon: LucideIcon
   path: string
   picking: boolean
   onPick: () => void
@@ -53,14 +60,14 @@ function DiffToolField({
           <>
             {showIcon ? (
               <img
-                src={diffToolIconUrl(path)}
+                src={appIconUrl(which, path)}
                 alt=""
                 className="size-10 shrink-0 rounded-[9px]"
                 onError={() => setFailed(path)}
               />
             ) : (
               <div className="grid size-10 shrink-0 place-items-center rounded-[9px] bg-primary-soft text-primary">
-                <GitCompare className="size-5" />
+                <Icon className="size-5" />
               </div>
             )}
             <div className="min-w-0 flex-1">
@@ -95,9 +102,6 @@ export function SettingsPage() {
 
 function SettingsForm({ setup }: { setup: SetupState }) {
   const [syncing, setSyncing] = useState(false)
-  // 选了不认识的应用时,先问用户一句再保存
-  const [pendingApp, setPendingApp] = useState<string | null>(null)
-  const [picking, setPicking] = useState(false)
   const save = useSaveSetting(setup) // 弹窗式提示失败原因(下拉、按钮、开关没有地方就地显示)
   const saveInline = useSaveSetting(setup, { quiet: true }) // 输入框自己就地显示原因,不再弹一遍
   const saved = setup.settings
@@ -116,27 +120,9 @@ function SettingsForm({ setup }: { setup: SetupState }) {
   const addProject = () => setProjectRows([...projectRows, { key: '', job: '', commitParam: 'COMMIT' }])
   const removeProject = (index: number) => void saveProjects(projectRows.filter((_, i) => i !== index))
 
-  // 选择应用的窗口由后端调起(浏览器拿不到本机路径)。选完立即保存;取消选择就什么都不变
-  const useDiffTool = async (path: string) => {
-    try {
-      await save({ diffTool: path })
-    } catch {
-      // 失败原因已经由 actions 弹出提示
-    }
-  }
-  const pickDiffTool = async () => {
-    setPicking(true)
-    try {
-      const { path, known } = await actions.pickApp()
-      if (!path) return
-      if (known) await useDiffTool(path)
-      else setPendingApp(path) // 不认识的应用:问一句,确认了才保存
-    } catch {
-      // 失败原因已经由 actions 弹出提示
-    } finally {
-      setPicking(false)
-    }
-  }
+  // 「用哪个应用」的两个设置(外部 diff 工具、代码编辑器)用同一套选择、确认、保存逻辑
+  const diffTool = useAppSetting('diff', 'diffTool', save)
+  const editor = useAppSetting('editor', 'editorApp', save)
   const sync = async () => {
     setSyncing(true)
     try {
@@ -204,11 +190,28 @@ function SettingsForm({ setup }: { setup: SetupState }) {
           title="外部 diff 工具"
           desc="待审核的缺陷可以点「去审核」,用它打开修复的改动,例如 Fork、Sublime Merge。"
           below={
-            <DiffToolField
+            <AppField
+              which="diff"
+              icon={GitCompare}
               path={saved.diffTool}
-              picking={picking}
-              onPick={() => void pickDiffTool()}
-              onClear={() => void useDiffTool('')}
+              picking={diffTool.picking}
+              onPick={() => void diffTool.pick()}
+              onClear={() => void diffTool.use('')}
+            />
+          }
+        />
+        <SettingRow
+          icon={Code2}
+          title="代码编辑器"
+          desc="diff 不够清楚、想看整个项目时,点「在编辑器中打开」,用它打开这个修复所在的完整项目,例如 VS Code。"
+          below={
+            <AppField
+              which="editor"
+              icon={Code2}
+              path={saved.editorApp}
+              picking={editor.picking}
+              onPick={() => void editor.pick()}
+              onClear={() => void editor.use('')}
             />
           }
         />
@@ -311,15 +314,8 @@ function SettingsForm({ setup }: { setup: SetupState }) {
         </SettingRow>
       </Section>
 
-      <ConfirmAppDialog
-        path={pendingApp}
-        onConfirm={() => {
-          const path = pendingApp
-          setPendingApp(null)
-          if (path) void useDiffTool(path)
-        }}
-        onCancel={() => setPendingApp(null)}
-      />
+      <ConfirmAppDialog kind="diff" path={diffTool.pending} onConfirm={diffTool.confirm} onCancel={diffTool.cancel} />
+      <ConfirmAppDialog kind="editor" path={editor.pending} onConfirm={editor.confirm} onCancel={editor.cancel} />
     </PageContainer>
   )
 }

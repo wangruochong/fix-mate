@@ -39,3 +39,13 @@ export const shortDate = (iso: string) => {
   const d = new Date(iso)
   return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
+
+/**
+ * 等 `task` 完成,但至少过 `minMs` 毫秒才返回。用于点击后的「正在打开…」转圈:
+ * 操作本身常常不到半秒,转圈一闪而过会像界面抖了一下,用户来不及看清「点到了」。
+ * task 失败时立刻抛出,不再多等(用户要尽快看到错误)。
+ */
+export async function atLeast<T>(task: Promise<T>, minMs: number): Promise<T> {
+  const [result] = await Promise.all([task, new Promise((resolve) => setTimeout(resolve, minMs))])
+  return result
+}

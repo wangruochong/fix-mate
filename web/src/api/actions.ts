@@ -1,4 +1,5 @@
 import { notify } from '@/lib/toast'
+import type { AppKind } from './client'
 import type { AppSettings, CheckResult, SetupState } from '@/types/settings'
 import { api } from './client'
 import { queryClient } from './queryClient'
@@ -45,8 +46,10 @@ export const actions = {
   pass: (id: string, reason: string) => call(`/defects/${id}/pass`, 'POST', { reason }),
   reprocess: (id: string) => call(`/defects/${id}/reprocess`, 'POST'),
   openReview: (id: string) => call(`/defects/${id}/open-review`, 'POST'),
+  /** 在代码编辑器中打开审核目录(完整项目)。和 openReview 用的是同一个审核目录 */
+  openEditor: (id: string) => call(`/defects/${id}/open-editor`, 'POST'),
   /** 弹出系统的选择窗口让用户选一个应用;取消时 path 为 null。known 表示是不是已知适合审核改动的工具(不是的话要问用户一句)。浏览器拿不到本机路径,所以由后端调起 */
-  pickApp: () => call<{ path: string | null; known: boolean }>('/setup/pick-app', 'POST'),
+  pickApp: (kind: AppKind = 'diff') => call<{ path: string | null; known: boolean }>('/setup/pick-app', 'POST', { kind }),
 
   markNotificationsRead: () => call('/notifications/read'),
 
