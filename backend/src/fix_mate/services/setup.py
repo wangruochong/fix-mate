@@ -81,6 +81,21 @@ async def check_claude() -> CheckResult:
 # ---------------------------------------------------------------- 校验
 
 
+def _validate_app_setting(value: str, label: str) -> None:
+    """「用哪个应用打开审核目录」这类设置的校验(外部 diff 工具、代码编辑器共用,规则必须一样)。
+
+    值会作为参数交给 `open -a`:以 - 开头会被当成选项;不可打印字符(换行、控制符)没有合法的应用名会用到。
+    是路径时必须真的存在:选择器选到的一定存在,这里挡的是路径写进设置后应用被卸载、或者手改了设置。
+    手填的应用名(不是路径)仍然放行,不破坏旧设置。
+    """
+    if not value:
+        return
+    if len(value) > 200 or value.startswith("-") or not value.isprintable():
+        raise DomainError(f"{label}填写不合法:应用名不能以 - 开头,也不能含换行或控制字符")
+    if value.startswith(("/", "~")) and not Path(value).expanduser().is_dir():
+        raise DomainError(f"找不到这个应用:{value}")
+
+
 def validate_settings(s: AppSettings) -> None:
     if not _BRANCH.fullmatch(s.main_branch):
         raise DomainError("主分支名不合法")
@@ -92,12 +107,8 @@ def validate_settings(s: AppSettings) -> None:
         raise DomainError("同步间隔不能少于 1 秒")
     if s.jenkins_url and not s.jenkins_url.startswith(("http://", "https://")):
         raise DomainError("Jenkins 地址要以 http:// 或 https:// 开头")
-    if s.diff_tool and (len(s.diff_tool) > 200 or s.diff_tool.startswith("-") or not s.diff_tool.isprintable()):
-        # 以 - 开头会被 open 当成选项;不可打印字符(换行、控制符)没有合法的应用名会用到
-        raise DomainError("外部 diff 工具填写不合法:应用名不能以 - 开头,也不能含换行或控制字符")
-    if s.diff_tool.startswith(("/", "~")) and not Path(s.diff_tool).expanduser().is_dir():
-        # 选择器选到的一定存在;这里挡的是路径写进设置后应用被卸载、或者手改了设置。手填的应用名(不是路径)仍然放行
-        raise DomainError(f"找不到这个应用:{s.diff_tool}")
+    _validate_app_setting(s.diff_tool, "外部 diff 工具")
+    _validate_app_setting(s.editor_app, "代码编辑器")
     keys = [p.key for p in s.jenkins_projects]
     if any(not p.key or not p.job for p in s.jenkins_projects):
         raise DomainError("每个 Jenkins 项目都要填写项目标识和 job 名称")

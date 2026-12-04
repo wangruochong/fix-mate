@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from fix_mate.adapters.review import app_icon_png, is_known_review_app, pick_app
+from fix_mate.adapters.review import app_icon_png, is_known_app, pick_app
 from fix_mate.domain.models import ApiModel
 from fix_mate.domain.settings import AppSettings, CheckResult, SetupState
 from fix_mate.runtime import Runtime
@@ -220,6 +220,12 @@ async def open_review(defect_id: str, commands: CommandsDep):
     return OK
 
 
+@router.post("/defects/{defect_id}/open-editor")
+async def open_editor(defect_id: str, commands: CommandsDep):
+    await commands.open_review(defect_id, "editor")
+    return OK
+
+
 @router.post("/defects/{defect_id}/reprocess")
 async def reprocess(defect_id: str, commands: CommandsDep):
     await commands.reprocess(defect_id)
@@ -279,23 +285,31 @@ async def check_setup(body: CheckInput, runtime: RuntimeDep):
     return result.to_json()
 
 
+class PickAppInput(ApiModel):
+    #: 要选的是哪一类应用:diff 是外部 git 客户端,editor 是代码编辑器。只能是这两个值
+    kind: Literal["diff", "editor"] = "diff"
+
+
 @setup_router.post("/setup/pick-app")
-async def pick_app_route():
-    """弹出系统的选择窗口让用户选一个应用(用于设置「外部 diff 工具」)。
+async def pick_app_route(body: PickAppInput | None = None):
+    """弹出系统的选择窗口让用户选一个应用(用于设置「外部 diff 工具」和「代码编辑器」)。
 
-    返回 .app 路径和 known(是不是已知适合审核改动的工具,不是的话前端会问用户一句,但不拦截);取消返回 path 为 null。
+    返回 .app 路径和 known(是不是已知适合这个用途的工具,不是的话前端会问用户一句,但不拦截);取消返回 path 为 null。
     """
-    path = await pick_app()
-    return {"path": path, "known": is_known_review_app(path) if path else False}
+    kind = body.kind if body else "diff"
+    path = await pick_app(kind)
+    return {"path": path, "known": is_known_app(path, kind) if path else False}
 
 
-@setup_router.get("/setup/diff-tool-icon")
-async def diff_tool_icon(runtime: RuntimeDep):
-    """设置里选中的外部 diff 工具的图标(PNG)。没有设置、不是 .app 或找不到图标时返回 404,前端退化成通用图标。
+@setup_router.get("/setup/app-icon")
+async def app_icon(which: Literal["diff", "editor"], runtime: RuntimeDep):
+    """设置里选中的应用的图标(PNG)。没有设置、不是 .app 或找不到图标时返回 404,前端退化成通用图标。
 
-    不接受任何参数:要读哪个应用完全由已保存的设置决定,请求没法让后端去读别的文件。
+    which 只是在两个**已保存的设置**里选一个(外部 diff 工具或代码编辑器),不是路径,
+    只接受白名单里的两个值:要读哪个应用完全由已保存的设置决定,请求没法让后端去读别的文件。
     """
-    icon = await app_icon_png(runtime.setup.settings().diff_tool)
+    settings = runtime.setup.settings()
+    icon = await app_icon_png(settings.diff_tool if which == "diff" else settings.editor_app)
     if icon is None:
         return error_response("没有可显示的图标", 404)
     return Response(icon, media_type="image/png", headers={"Cache-Control": "no-cache"})

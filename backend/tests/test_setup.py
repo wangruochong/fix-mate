@@ -97,6 +97,9 @@ class TestValidation:
             {"poll_seconds": 0},
             {"jenkins_url": "ftp://x"},
             {"diff_tool": "-n"},
+            {"editor_app": "-n"},
+            {"editor_app": "Code\nevil"},
+            {"editor_app": "x" * 201},
             {"diff_tool": "Fork\nevil"},
             {"diff_tool": "x" * 201},
             {"jenkins_projects": [JenkinsProject(key="a", job="")]},
@@ -288,3 +291,32 @@ class TestFeishuUrl:
     async def test_development_mode_uses_a_fake_feishu_and_has_no_page_to_open(self, tmp_path):
         service, _, _ = make_service(tmp_path, dev=True)
         assert (await service.state()).feishu_url == ""
+
+
+class TestEditorAppValidation:
+    """代码编辑器的校验和外部 diff 工具完全一样(共用 _validate_app_setting),规则不会跑偏。"""
+
+    def test_a_path_to_an_app_that_does_not_exist_is_refused(self):
+        with pytest.raises(DomainError, match="找不到这个应用"):
+            validate_settings(AppSettings(editor_app="/Applications/NoSuchEditor.app"))
+
+    def test_an_existing_app_directory_is_accepted(self, tmp_path):
+        app = tmp_path / "Code.app"
+        app.mkdir()
+        validate_settings(AppSettings(editor_app=str(app)))
+
+    def test_a_hand_typed_name_and_empty_are_accepted(self):
+        validate_settings(AppSettings(editor_app="Visual Studio Code"))
+        validate_settings(AppSettings(editor_app=""))
+
+    def test_the_error_names_which_setting_is_wrong(self):
+        with pytest.raises(DomainError, match="代码编辑器填写不合法"):
+            validate_settings(AppSettings(editor_app="-n"))
+        with pytest.raises(DomainError, match="外部 diff 工具填写不合法"):
+            validate_settings(AppSettings(diff_tool="-n"))
+
+    def test_the_two_settings_are_checked_independently(self, tmp_path):
+        app = tmp_path / "Fork.app"
+        app.mkdir()
+        with pytest.raises(DomainError, match="找不到这个应用"):  # diff_tool 好的,editor_app 不存在
+            validate_settings(AppSettings(diff_tool=str(app), editor_app="/Applications/NoSuch.app"))

@@ -200,6 +200,15 @@ class TestSettings:
             assert (await save(notifyNewDefect=False))["reloaded"] is False  # 通知偏好不需要重装
             assert (await save(jenkinsUrl="https://ci.example.com"))["reloaded"] is False  # Jenkins 每次打包时才读
 
+    async def test_changing_the_editor_does_not_reload_the_engine(self, tmp_path):
+        """代码编辑器和外部 diff 工具一样,点击时才读,改它不该打断正在处理的缺陷。"""
+        async with running(tmp_path, sandbox=True, seed=True) as client:
+            await put(client, pollSeconds=30)  # 先保存一次,建立基线
+            old_engine = client.runtime.engine
+            await put(client, pollSeconds=30, editorApp="Visual Studio Code")
+            assert client.runtime.engine is old_engine
+            assert (await client.get("/api/setup")).json()["settings"]["editorApp"] == "Visual Studio Code"
+
     async def test_changing_the_diff_tool_does_not_reload_the_engine(self, tmp_path):
         """外部 diff 工具每次点「去审核」时才读,改它不应该打断正在处理的缺陷。"""
         async with running(tmp_path, sandbox=True, seed=True) as client:

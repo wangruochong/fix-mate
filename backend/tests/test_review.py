@@ -142,11 +142,14 @@ class TestPickApp:
 
         assert await pick_app(runner=FakeRun(CommandTimeout("osascript")), platform="darwin") is None
 
-    async def test_the_script_has_no_external_input_in_it(self):
-        """脚本是固定的常量:不拼接任何来自请求或设置的内容,所以没有注入面。"""
-        from fix_mate.adapters.review import _PICK_APP_SCRIPT
+    @pytest.mark.parametrize("kind", ["diff", "editor"])
+    async def test_the_script_for_each_kind_is_fixed_text_with_no_external_input_in_it(self, kind):
+        """脚本只来自按 kind 查的固定表:不拼接任何来自请求或设置的内容,所以没有注入面。"""
+        from fix_mate.adapters.review import _pick_script
 
-        assert "choose file" in _PICK_APP_SCRIPT and "com.apple.application-bundle" in _PICK_APP_SCRIPT
+        script = _pick_script(kind)
+        assert "choose file" in script and "com.apple.application-bundle" in script
+        assert script.count('"') == 6  # 只有我们自己写的几对引号:提示语、类型、默认位置
 
 
 class TestAppIcon:
@@ -268,3 +271,136 @@ class TestKnownReviewApps:
 
         assert is_known_review_app(self.make_app(tmp_path, "Mystery", None)) is False
         assert is_known_review_app(str(tmp_path / "NoSuchApp.app")) is False
+
+
+def opener_with(*, diff_tool="", editor_app="", workspace=None, runner=None, platform="darwin"):
+    workspace = workspace or FakeWorkspace()
+    runner = runner or FakeRun()
+    return (
+        ReviewOpener(
+            workspace,
+            lambda: AppSettings(diff_tool=diff_tool, editor_app=editor_app),
+            runner=runner,
+            platform=platform,
+        ),
+        workspace,
+        runner,
+    )
+
+
+class TestOpenInEditor:
+    """「在编辑器中打开」:用代码编辑器打开审核目录,看整个项目。和「去审核」共用同一个审核目录,只是换一个应用。
+
+    缺陷自己的 worktree 在待审核时已经删除了(只留分支),所以打开的是审核目录:它是一个完整的 worktree,
+    停在这个缺陷的修复提交上。
+    """
+
+    async def test_opens_the_review_directory_with_the_editor_not_the_diff_tool(self):
+        o, workspace, runner = opener_with(diff_tool="Fork", editor_app="Visual Studio Code")
+        await o.open_in_editor("BUG-1")
+        assert workspace.checked_out == ["BUG-1"]  # 先让审核目录停在这个缺陷的修复提交上
+        assert runner.calls == [["open", "-a", "Visual Studio Code", str(REPO)]]
+
+    async def test_the_two_tools_are_independent_settings_over_the_same_directory(self):
+        o, workspace, runner = opener_with(diff_tool="Fork", editor_app="Cursor")
+        await o.open("BUG-1")
+        await o.open_in_editor("BUG-1")
+        assert [c[2] for c in runner.calls] == ["Fork", "Cursor"]
+        assert workspace.checked_out == ["BUG-1", "BUG-1"]  # 同一个审核目录,同一个提交,互不影响
+
+    async def test_no_editor_configured_says_where_to_set_it_and_touches_nothing(self):
+        o, workspace, runner = opener_with(diff_tool="Fork", editor_app="")
+        with pytest.raises(DomainError, match=r"还没有设置代码编辑器.*设置"):
+            await o.open_in_editor("BUG-1")
+        assert workspace.checked_out == [] and runner.calls == []
+
+    async def test_no_diff_tool_still_says_diff_tool_not_editor(self):
+        o, _, _ = opener_with(diff_tool="", editor_app="Cursor")
+        with pytest.raises(DomainError, match="还没有设置外部 diff 工具"):
+            await o.open("BUG-1")
+
+    async def test_an_unknown_editor_names_the_setting_to_fix(self):
+        err = "Unable to find application named 'Codee'"
+        o, _, _ = opener_with(editor_app="Codee", runner=FakeRun(CommandResult(1, "", err)))
+        with pytest.raises(DomainError, match="找不到应用「Codee」"):
+            await o.open_in_editor("BUG-1")
+
+    async def test_other_platforms_are_refused_before_switching_anything(self):
+        o, workspace, runner = opener_with(editor_app="Cursor", platform="linux")
+        with pytest.raises(DomainError, match="只支持在 macOS"):
+            await o.open_in_editor("BUG-1")
+        assert workspace.checked_out == [] and runner.calls == []
+
+    async def test_a_missing_fix_branch_is_explained_and_no_editor_is_started(self):
+        o, _, runner = opener_with(
+            editor_app="Cursor", workspace=FakeWorkspace(GitError("修复分支不存在:fixmate/BUG-1。"))
+        )
+        with pytest.raises(DomainError, match="修复分支不存在"):
+            await o.open_in_editor("BUG-1")
+        assert runner.calls == []
+
+
+class TestKnownEditors:
+    """代码编辑器的「已知」判断,和 git 客户端用的是两份不同的列表:VS Code 是好编辑器,却不是 diff 工具。"""
+
+    @staticmethod
+    def make_app(tmp_path, name, bundle_id):
+        import plistlib
+
+        app = tmp_path / f"{name}.app"
+        (app / "Contents").mkdir(parents=True)
+        (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": bundle_id}))
+        return str(app)
+
+    @pytest.mark.parametrize(
+        "bundle_id",
+        ["com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92", "com.sublimetext.4", "com.apple.dt.Xcode",
+         "com.google.android.studio", "com.jetbrains.WebStorm"],
+    )  # fmt: skip
+    def test_known_editors_are_recognised_by_bundle_id_whatever_the_app_is_named(self, tmp_path, bundle_id):
+        from fix_mate.adapters.review import is_known_app
+
+        assert is_known_app(self.make_app(tmp_path, "Renamed", bundle_id), "editor") is True
+
+    @pytest.mark.parametrize("name", ["PyCharm", "IntelliJ IDEA", "Zed", "Nova", "Visual Studio Code - Insiders"])
+    def test_common_editors_are_recognised_by_name_when_the_bundle_id_is_not_known(self, tmp_path, name):
+        from fix_mate.adapters.review import is_known_app
+
+        assert is_known_app(self.make_app(tmp_path, name, "com.example.unknown"), "editor") is True
+
+    @pytest.mark.parametrize("name,bundle_id", [("Calculator", "com.apple.calculator"), ("Safari", "com.apple.Safari")])
+    def test_unrelated_apps_are_unknown_editors(self, tmp_path, name, bundle_id):
+        from fix_mate.adapters.review import is_known_app
+
+        assert is_known_app(self.make_app(tmp_path, name, bundle_id), "editor") is False
+
+    def test_the_two_lists_are_separate(self, tmp_path):
+        from fix_mate.adapters.review import is_known_app
+
+        fork = self.make_app(tmp_path, "Fork", "com.DanPristupov.Fork")
+        vscode = self.make_app(tmp_path, "Visual Studio Code", "com.microsoft.VSCode")
+        assert is_known_app(fork, "diff") is True and is_known_app(fork, "editor") is False
+        assert is_known_app(vscode, "diff") is True and is_known_app(vscode, "editor") is True  # 它也能看 diff
+
+    def test_an_unknown_kind_is_refused(self, tmp_path):
+        from fix_mate.adapters.review import is_known_app
+
+        with pytest.raises(ValueError, match="kind"):
+            is_known_app(self.make_app(tmp_path, "Fork", "com.DanPristupov.Fork"), "whatever")
+
+
+class TestPickAppPrompt:
+    async def test_the_picker_prompt_says_which_tool_is_being_chosen(self):
+        from fix_mate.adapters.review import pick_app
+
+        diff, editor = FakeRun(CommandResult(0, "/A/B.app/\n", "")), FakeRun(CommandResult(0, "/A/B.app/\n", ""))
+        await pick_app("diff", runner=diff, platform="darwin")
+        await pick_app("editor", runner=editor, platform="darwin")
+        assert "git 客户端" in diff.calls[0][2] and "代码编辑器" in editor.calls[0][2]
+        assert diff.calls[0][2] != editor.calls[0][2]
+
+    async def test_the_prompt_is_a_fixed_text_per_kind_nothing_from_outside_is_spliced_in(self):
+        from fix_mate.adapters.review import pick_app
+
+        with pytest.raises(ValueError, match="kind"):
+            await pick_app('a" & do shell script "evil', runner=FakeRun(), platform="darwin")

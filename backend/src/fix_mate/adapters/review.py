@@ -16,7 +16,7 @@ import sys
 import tempfile
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 
 from fix_mate.adapters.git import GitError
 from fix_mate.adapters.shell import CommandNotFound, CommandResult, CommandTimeout, run
@@ -45,9 +45,22 @@ class ReviewOpener:
         self._platform = platform
 
     async def open(self, defect_id: str) -> None:
+        """去审核:用外部 diff 工具(git 客户端)打开审核目录,看这个修复的改动。"""
         tool = self._settings().diff_tool.strip()
+        await self._open_with(defect_id, tool, missing="还没有设置外部 diff 工具。请到设置里选择,例如 Fork。")
+
+    async def open_in_editor(self, defect_id: str) -> None:
+        """在编辑器中打开:用代码编辑器打开审核目录,看整个项目(diff 不够清楚时要看完整的上下文)。
+
+        打开的是审核目录而不是缺陷自己的 worktree:缺陷进入待审核后,它在 worktrees/ 里的目录已经删除(只留分支)。
+        审核目录是一个完整的 worktree,停在这个缺陷的修复提交上,所有项目文件都在,和「去审核」用的是同一个。
+        """
+        tool = self._settings().editor_app.strip()
+        await self._open_with(defect_id, tool, missing="还没有设置代码编辑器。请到设置里选择,例如 VS Code。")
+
+    async def _open_with(self, defect_id: str, tool: str, *, missing: str) -> None:
         if not tool:
-            raise DomainError("还没有设置外部 diff 工具。请到设置里填写,例如 Fork。")
+            raise DomainError(missing)
         if (self._platform or sys.platform) != "darwin":
             raise DomainError("目前只支持在 macOS 上用外部工具打开修复分支。")
         try:
@@ -83,37 +96,89 @@ KNOWN_REVIEW_APPS = frozenset(
 _KNOWN_NAME_HINTS = ("git", "merge", "diff", "compare", "tower", "kraken", "sourcetree", "kaleidoscope")
 
 
-def is_known_review_app(app_path: str) -> bool:
-    """这个应用是不是已知适合审核改动的工具。读不到 Info.plist 时按应用名判断,都不像就是未知(不是错误)。"""
-    app = Path(app_path).expanduser()
-    try:
-        bundle_id = str(plistlib.loads((app / "Contents" / "Info.plist").read_bytes()).get("CFBundleIdentifier") or "")
-    except (OSError, plistlib.InvalidFileException, ValueError):
-        bundle_id = ""
-    if bundle_id in KNOWN_REVIEW_APPS:
-        return True
-    name = app.name.lower().removesuffix(".app")
-    return any(hint in name for hint in _KNOWN_NAME_HINTS)
-
-
-#: 弹出 macOS 自带的选择窗口,只能选应用。脚本是固定的,不拼接任何外部输入
-_PICK_APP_SCRIPT = (
-    'POSIX path of (choose file with prompt "选择用来审核的 git 客户端" '
-    'of type {"com.apple.application-bundle"} default location "/Applications")'
+#: 已知的代码编辑器(bundle id 都是在本机核对过的)。和上面的 git 客户端是两份列表:
+#: VS Code、Cursor 这类既能当编辑器、也能看 diff,所以 diff 的判断里也算已知;Fork 是 git 客户端,不是编辑器。
+KNOWN_EDITOR_APPS = frozenset(
+    {
+        "com.microsoft.VSCode",
+        "com.todesktop.230313mzl4w4u92",  # Cursor
+        "com.sublimetext.4",
+        "com.apple.dt.Xcode",
+        "com.google.android.studio",
+        "com.jetbrains.WebStorm",
+    }
 )
+_KNOWN_EDITOR_NAME_HINTS = (
+    "code", "studio", "idea", "webstorm", "pycharm", "phpstorm", "goland", "rider", "clion", "rubymine",
+    "xcode", "sublime", "cursor", "zed", "nova", "atom", "vim", "emacs", "textmate", "bbedit",
+)  # fmt: skip
+
+#: 要选的是哪一类应用。只能是这两个值之一:它决定选择窗口的提示语、「已知」用哪份列表、图标读哪个设置
+AppKind = Literal["diff", "editor"]
+_APP_KINDS: tuple[str, ...] = ("diff", "editor")
+#: 选择窗口的提示语。每类一段固定的文字,不拼接任何外部输入
+_PICK_PROMPTS: dict[str, str] = {
+    "diff": "选择用来审核的 git 客户端",
+    "editor": "选择代码编辑器",
+}
 
 
-async def pick_app(*, runner: Runner = run, platform: str | None = None) -> str | None:
+def _check_kind(kind: str) -> None:
+    if kind not in _APP_KINDS:
+        raise ValueError(f"不认识的 kind:{kind!r}(只能是 {' 或 '.join(_APP_KINDS)})")
+
+
+def _bundle_id(app: Path) -> str:
+    try:
+        return str(plistlib.loads((app / "Contents" / "Info.plist").read_bytes()).get("CFBundleIdentifier") or "")
+    except (OSError, plistlib.InvalidFileException, ValueError):
+        return ""
+
+
+def is_known_app(app_path: str, kind: AppKind = "diff") -> bool:
+    """这个应用是不是已知适合这个用途的工具。读不到 Info.plist 时按应用名判断,都不像就是未知(不是错误)。
+
+    只用来决定选完要不要问用户一句,不拦截:没法可靠地判断一个应用能不能当 diff 工具或编辑器。
+    """
+    _check_kind(kind)
+    app = Path(app_path).expanduser()
+    bundle_id = _bundle_id(app)
+    name = app.name.lower().removesuffix(".app")
+    if kind == "editor":
+        return bundle_id in KNOWN_EDITOR_APPS or any(hint in name for hint in _KNOWN_EDITOR_NAME_HINTS)
+    # diff:git 客户端、diff 工具,以及能看 diff 的编辑器都算已知
+    return (
+        bundle_id in KNOWN_REVIEW_APPS
+        or bundle_id in KNOWN_EDITOR_APPS
+        or any(hint in name for hint in _KNOWN_NAME_HINTS)
+    )
+
+
+def is_known_review_app(app_path: str) -> bool:
+    """旧名字,等同于 `is_known_app(app_path, "diff")`。"""
+    return is_known_app(app_path, "diff")
+
+
+def _pick_script(kind: str) -> str:
+    return (
+        f'POSIX path of (choose file with prompt "{_PICK_PROMPTS[kind]}" '
+        'of type {"com.apple.application-bundle"} default location "/Applications")'
+    )
+
+
+async def pick_app(kind: AppKind = "diff", *, runner: Runner = run, platform: str | None = None) -> str | None:
     """让用户在 macOS 的选择窗口里选一个应用,返回它的 .app 路径;用户取消就返回 None。
-    是不是已知的审核工具由 `is_known_review_app` 另行判断(只用来决定要不要提示,不拦截)。
+    是不是已知的工具由 `is_known_app` 另行判断(只用来决定要不要提示,不拦截)。
 
     浏览器拿不到本机文件的路径,所以由后端调起系统自带的选择窗口。用户只能选已存在的应用,
     不会拼错名字,也不会不小心改动。等待用户操作的时间不设上限太久:超过 10 分钟就当作放弃。
+    kind 只能是白名单里的值,提示语按它从固定的表里取,脚本里不会拼进任何外部输入。
     """
+    _check_kind(kind)
     if (platform or sys.platform) != "darwin":
         raise DomainError("目前只支持在 macOS 上选择应用。")
     try:
-        result = await runner(["osascript", "-e", _PICK_APP_SCRIPT], timeout=600)
+        result = await runner(["osascript", "-e", _pick_script(kind)], timeout=600)
     except CommandNotFound as e:
         raise DomainError("找不到 osascript,无法弹出选择窗口。") from e
     except CommandTimeout:

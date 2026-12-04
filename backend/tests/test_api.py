@@ -198,7 +198,7 @@ async def test_open_review_reports_when_the_mode_does_not_support_it(client):
 async def test_pick_app_returns_the_chosen_path_or_null_when_cancelled(client, monkeypatch):
     chosen = {"value": "/Applications/Fork.app"}
 
-    async def fake_pick():
+    async def fake_pick(kind="diff"):
         return chosen["value"]
 
     monkeypatch.setattr(routes, "pick_app", fake_pick)
@@ -207,42 +207,74 @@ async def test_pick_app_returns_the_chosen_path_or_null_when_cancelled(client, m
     assert (await client.post("/api/setup/pick-app")).json()["path"] is None
 
 
-async def test_diff_tool_icon_is_404_when_nothing_usable_is_set_and_never_takes_a_path(client):
-    assert (await client.get("/api/setup/diff-tool-icon")).status_code == 404  # 还没有设置
-    # 接口不接受任何参数:带上路径也没法让后端去读别的文件
-    assert (await client.get("/api/setup/diff-tool-icon", params={"path": "/etc/passwd"})).status_code == 404
+async def test_app_icon_is_404_when_nothing_usable_is_set(client):
+    assert (await client.get("/api/setup/app-icon", params={"which": "diff"})).status_code == 404  # 还没有设置
+    assert (await client.get("/api/setup/app-icon", params={"which": "editor"})).status_code == 404
 
 
-async def test_diff_tool_icon_returns_the_png_of_the_saved_app(client, monkeypatch):
+async def test_app_icon_returns_the_png_of_the_saved_app(client, monkeypatch, tmp_path):
     async def fake_icon(app_path):
-        return b"\x89PNG-fake" if app_path == "/Applications/Fork.app" else None
+        return b"\x89PNG-fake" if app_path.endswith("Fork.app") else None
 
     monkeypatch.setattr(routes, "app_icon_png", fake_icon)
+    fork = tmp_path / "Fork.app"
+    fork.mkdir()
     settings = (await client.get("/api/setup")).json()["settings"]
-    saved = await client.put("/api/settings", json={"settings": {**settings, "diffTool": "/Applications/Fork.app"}})
+    saved = await client.put("/api/settings", json={"settings": {**settings, "diffTool": str(fork)}})
     assert saved.status_code == 200
-    response = await client.get("/api/setup/diff-tool-icon")
+    response = await client.get("/api/setup/app-icon", params={"which": "diff"})
     assert response.status_code == 200 and response.headers["content-type"] == "image/png"
     assert response.content == b"\x89PNG-fake"
 
 
-async def test_pick_app_tells_whether_the_app_is_a_known_review_tool(client, monkeypatch, tmp_path):
+async def test_open_editor_reports_when_the_mode_does_not_support_it(client):
+    refused = await client.post("/api/defects/BUG-2481/open-editor")  # 开发模式没有真实的专属仓库
+    assert refused.status_code == 400 and "当前模式不支持" in refused.json()["message"]
+    assert (await client.post("/api/defects/NOPE-1/open-editor")).status_code in (400, 404)
+
+
+async def test_pick_app_takes_a_kind_and_rejects_anything_else(client, monkeypatch, tmp_path):
     import plistlib
 
-    def make(name, bundle_id):
-        app = tmp_path / f"{name}.app"
-        (app / "Contents").mkdir(parents=True)
-        (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": bundle_id}))
+    app = tmp_path / "Visual Studio Code.app"
+    (app / "Contents").mkdir(parents=True)
+    (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "com.microsoft.VSCode"}))
+    asked = []
+
+    async def fake_pick(kind="diff"):
+        asked.append(kind)
         return str(app)
 
-    chosen = {"value": make("Fork", "com.DanPristupov.Fork")}
-
-    async def fake_pick():
-        return chosen["value"]
-
     monkeypatch.setattr(routes, "pick_app", fake_pick)
-    assert (await client.post("/api/setup/pick-app")).json() == {"path": chosen["value"], "known": True}
-    chosen["value"] = make("Calculator", "com.apple.calculator")
-    assert (await client.post("/api/setup/pick-app")).json()["known"] is False
-    chosen["value"] = None  # 取消
-    assert (await client.post("/api/setup/pick-app")).json() == {"path": None, "known": False}
+    assert (await client.post("/api/setup/pick-app", json={"kind": "editor"})).json()["known"] is True
+    assert (await client.post("/api/setup/pick-app")).json()["path"] == str(app)  # 不传 kind:默认是 diff,兼容旧调用
+    assert asked == ["editor", "diff"]
+    bad = await client.post("/api/setup/pick-app", json={"kind": 'x" & do shell script "evil'})
+    assert bad.status_code == 422 and asked == ["editor", "diff"]  # 不认识的 kind 在校验时就拒绝,不会走到选择器
+
+
+async def test_app_icon_is_chosen_by_a_whitelisted_which_not_by_a_path(client, monkeypatch, tmp_path):
+    seen = []
+
+    async def fake_icon(app_path):
+        seen.append(app_path)
+        return b"\x89PNG-" + app_path.encode()
+
+    monkeypatch.setattr(routes, "app_icon_png", fake_icon)
+    fork, vscode = tmp_path / "Fork.app", tmp_path / "VS.app"
+    fork.mkdir(), vscode.mkdir()  # 保存时路径必须真的存在
+    settings = (await client.get("/api/setup")).json()["settings"]
+    saved = await client.put(
+        "/api/settings", json={"settings": {**settings, "diffTool": str(fork), "editorApp": str(vscode)}}
+    )
+    assert saved.status_code == 200
+    assert (await client.get("/api/setup/app-icon", params={"which": "diff"})).content.endswith(b"Fork.app")
+    assert (await client.get("/api/setup/app-icon", params={"which": "editor"})).content.endswith(b"VS.app")
+    assert seen == [str(fork), str(vscode)]  # 读的是已保存的设置,不是请求里的任何东西
+
+
+async def test_app_icon_rejects_a_which_that_is_not_in_the_whitelist(client):
+    for bad in ("../../etc/passwd", "/etc/passwd", "", "diff;ls"):
+        response = await client.get("/api/setup/app-icon", params={"which": bad})
+        assert response.status_code == 422, bad  # 不是路径,也不接受白名单之外的任何值
+    assert (await client.get("/api/setup/app-icon")).status_code == 422  # 必须明确说要哪一个

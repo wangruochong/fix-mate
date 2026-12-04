@@ -54,6 +54,8 @@ class AppSettings(ApiModel):
 
     #: 审核时用来打开修复分支的外部 git 客户端:macOS 应用名(如 Fork)或 .app 路径。留空表示没有设置
     diff_tool: str = ""
+    #: 审核时想看整个项目(不只是 diff)用的代码编辑器,如 VS Code。格式同 diff_tool,留空表示没有设置
+    editor_app: str = ""
 
     notify_new_defect: bool = True
     notify_list_done: bool = True

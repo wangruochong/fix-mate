@@ -372,13 +372,18 @@ class Commands:
             raise DomainError("飞书里这条缺陷已经不在你的待处理里了(可能被改派、关闭或终止),不能重新处理。")
         return latest
 
-    async def open_review(self, defect_id: str) -> None:
-        """去审核:把专属仓库切到修复分支,用设置里的外部工具打开。只对待审核的缺陷。"""
+    async def open_review(self, defect_id: str, kind: Literal["diff", "editor"] = "diff") -> None:
+        """去审核(diff):让审核目录停在修复提交上,用设置里的外部 git 客户端打开。
+        在编辑器中打开(editor):同一个审核目录,用设置里的代码编辑器打开,看整个项目。只对待审核的缺陷。"""
         if self._reviewer is None:
             raise DomainError("当前模式不支持跳转到外部工具")
         async with self._scheduler.lock:
             self._get_review_defect(defect_id)
-            await self._reviewer.open(defect_id)  # 用专门的审核目录,和接受流程、处理中的缺陷互不干扰
+            # 用专门的审核目录,和接受流程、处理中的缺陷互不干扰
+            if kind == "editor":
+                await self._reviewer.open_in_editor(defect_id)
+            else:
+                await self._reviewer.open(defect_id)
 
     async def accept(self, defect_id: str, prefix: str = "") -> None:
         """接受方案。接受流程耗时较长,在后台执行,进度通过事件流汇报。prefix 是提交信息的前缀,可以不填。"""

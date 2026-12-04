@@ -58,6 +58,7 @@ _NO_RELOAD_FIELDS = {
     "jenkins_user",
     "jenkins_projects",
     "diff_tool",
+    "editor_app",
 }
 #: 这些缺陷状态说明旧仓库里还有进行中的工作(分支、临时提交),此时不能换仓库
 _IN_FLIGHT_STATES = ("analyzing", "paused", "review")
