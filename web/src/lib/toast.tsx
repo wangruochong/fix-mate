@@ -20,6 +20,17 @@ interface ToastInput {
   quiet?: boolean
 }
 
+/**
+ * 界面自己发出的提示(操作成功、失败)。外观和后端推送的通知一致:有底色、边框和图标。
+ *
+ * 不要直接用 sonner 的 `toast.success()` / `toast.error()`:Toaster 配置了 unstyled,
+ * 直接调用得到的是一段没有任何样式的文字,会叠在页面内容上看不清。
+ */
+export const notify = {
+  success: (title: string, body = '') => showToast({ title, body, kind: 'ok', quiet: true }),
+  error: (title: string, body = '') => showToast({ title, body, kind: 'warn' }),
+}
+
 /** 右上角提示。点击后如果关联了缺陷,会打开它的详情。 */
 export function showToast({ title, body, kind, defectId, quiet }: ToastInput) {
   const { icon: Icon, box } = NOTIFICATION_STYLE[kind]
@@ -38,7 +49,7 @@ export function showToast({ title, body, kind, defectId, quiet }: ToastInput) {
         </div>
         <div className="min-w-0">
           <b className="block text-[13.5px]">{title}</b>
-          <span className="block text-[12.5px] text-muted-foreground">{body}</span>
+          {body && <span className="block text-[12.5px] text-muted-foreground">{body}</span>}
         </div>
       </div>
     ),

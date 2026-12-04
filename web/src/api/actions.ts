@@ -1,4 +1,4 @@
-import { toast } from 'sonner'
+import { notify } from '@/lib/toast'
 import type { AppSettings, CheckResult, SetupState } from '@/types/settings'
 import { api } from './client'
 import { queryClient } from './queryClient'
@@ -15,7 +15,7 @@ async function call<T = unknown>(
     void queryClient.invalidateQueries()
     return res
   } catch (e) {
-    if (!quiet) toast.error(e instanceof Error ? e.message : '操作失败')
+    if (!quiet) notify.error(e instanceof Error ? e.message : '操作失败')
     throw e
   }
 }

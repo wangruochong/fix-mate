@@ -1,6 +1,6 @@
 import { Check } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { toast } from 'sonner'
+import { notify } from '@/lib/toast'
 import { cn } from 'cn'
 import { actions } from '@/api/actions'
 import { Spinner } from '@/components/common/feedback'
@@ -14,7 +14,7 @@ import type { AppSettings, SetupState } from '@/types/settings'
 export function useSaveSetting(setup: SetupState, defaults: { quiet?: boolean } = {}) {
   return async (patch: Partial<AppSettings>, opts: { jenkinsToken?: string; clearJenkinsToken?: boolean } = {}) => {
     const state = await actions.saveSettings({ ...setup.settings, ...patch }, { ...defaults, ...opts })
-    if (state.reloaded) toast.success('已保存,AI 已用新设置重新准备(进行中的缺陷已安全暂停并恢复)')
+    if (state.reloaded) notify.success('已保存', 'AI 已用新设置重新准备,进行中的缺陷已安全暂停并恢复')
     return state
   }
 }

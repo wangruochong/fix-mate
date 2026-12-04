@@ -1,6 +1,6 @@
 import { Bell, Bot, FolderOpen, GitCompare, MessageSquare, PartyPopper, Plus, RefreshCw, Rocket, Trash2, User } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { toast } from 'sonner'
+import { notify } from '@/lib/toast'
 import { actions } from '@/api/actions'
 import { diffToolIconUrl } from '@/api/client'
 import { useSetup } from '@/api/queries'
@@ -141,7 +141,7 @@ function SettingsForm({ setup }: { setup: SetupState }) {
     setSyncing(true)
     try {
       const { added } = await actions.syncNow()
-      toast.success(added ? `同步到 ${added} 个新缺陷` : '已是最新,没有新缺陷')
+      notify.success(added ? `同步到 ${added} 个新缺陷` : '已是最新,没有新缺陷')
     } catch {
       // 失败原因已经由 actions 弹出提示
     } finally {
