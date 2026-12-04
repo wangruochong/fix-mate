@@ -156,10 +156,10 @@ async def test_after_a_crash_the_interrupted_defect_continues_from_its_saved_pro
 
 async def test_a_failure_pauses_the_defect_with_the_reason_and_moves_on(real):
     class Boom(FakeCodeFixer):
-        async def assess(self, defect, repo_dir):
+        async def assess(self, defect, repo_dir, comments=()):
             if defect.id == "BUG-2":
                 raise RuntimeError("AI 服务不可用")
-            return await super().assess(defect, repo_dir)
+            return await super().assess(defect, repo_dir, comments)
 
     real.runner._fixer = Boom(delay=0.01)
     await real.commands.start_list("L1")

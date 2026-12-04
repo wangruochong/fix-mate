@@ -294,15 +294,6 @@ class Runtime:
                 raise LookupError(f"缺陷不存在:{defect_id}")
             return defect
 
-        runner = GraphRunner(
-            fixer=self._build_fixer(settings),
-            workspace=workspace,
-            sessions=RepositorySessions(self._repo),
-            checkpointer=saver,
-            load_defect=load_defect,
-            repo_dir=repo_dir,
-        )
-
         # 开发模式用假的 Jenkins 和飞书;其它模式用真实的(设置每次使用时才读取)。
         # 联调开关 FIXMATE_FAKE_JENKINS=1 只替换 Jenkins:不打真包,其它仍是真实的
         if self._startup.dev:
@@ -314,6 +305,16 @@ class Runtime:
             else:
                 jenkins = JenkinsClient(settings=self.setup.settings, token=lambda: self._secrets.get(JENKINS_TOKEN))
             feishu = self.feishu
+        runner = GraphRunner(
+            fixer=self._build_fixer(settings),
+            workspace=workspace,
+            sessions=RepositorySessions(self._repo),
+            checkpointer=saver,
+            load_defect=load_defect,
+            repo_dir=repo_dir,
+            fetch_comments=feishu.fetch_comments,  # AI 处理缺陷时实时读取飞书上的评论
+        )
+
         accepter = GraphAccepter(
             workspace=workspace,
             jenkins=jenkins,

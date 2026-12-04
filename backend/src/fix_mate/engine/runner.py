@@ -18,13 +18,13 @@
 import asyncio
 import contextlib
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
-from fix_mate.domain.models import Defect, Fix
+from fix_mate.domain.models import Defect, DefectComment, Fix
 from fix_mate.engine.external import CodeFixer, SessionStore, Workspace
 from fix_mate.engine.fix_graph import (
     STEP_OF_NODE,
@@ -60,7 +60,10 @@ class GraphRunner:
         load_defect: Callable[[str], Defect],
         repo_dir: Path,
         pause_timeout: float = DEFAULT_PAUSE_TIMEOUT_SECONDS,
+        fetch_comments: Callable[[str], Awaitable[list[DefectComment]]] | None = None,
     ):
+        #: 实时读取缺陷在飞书上的评论,交给 AI 参考(见 FixNodes._comments)
+        self._fetch_comments = fetch_comments
         self._fixer = fixer
         self._workspace = workspace
         self._sessions = sessions
@@ -133,6 +136,7 @@ class GraphRunner:
             load_defect=self._load_defect,
             repo_dir=self._repo_dir,
             pause=pause_signal,
+            fetch_comments=self._fetch_comments,
         )
         graph = build_fix_graph(nodes, self._checkpointer)
         config = {"configurable": {"thread_id": run.defect_id}}

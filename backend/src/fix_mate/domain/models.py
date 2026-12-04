@@ -89,6 +89,19 @@ class Fix(ApiModel):
     recheck: str | None = None
 
 
+class DefectComment(ApiModel):
+    """飞书缺陷下的一条评论。只在 AI 处理缺陷的当下实时读取、交给它参考,**不存进缺陷、数据库,也不进前端类型**:
+    要的就是最新的,存了就会过期。"""
+
+    #: 作者的姓名(查不到时是「某位同事」)。飞书里是 userkey,不会交给 AI
+    author: str
+    #: 评论时间,飞书给的原样文字(如 2026-08-03 15:28:05)
+    created_at: str
+    content: str
+    #: 评论里带了附件或图片。第一版不下载,只在交给 AI 时标明「含附件,未读取」
+    has_attachment: bool = False
+
+
 class CachedConclusion(ApiModel):
     """修复时缓存的结论摘要,复核时使用。"""
 

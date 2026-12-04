@@ -25,7 +25,7 @@ from typing import Any
 from urllib.parse import quote
 
 from fix_mate.adapters.shell import CommandNotFound, CommandResult, CommandTimeout, run
-from fix_mate.domain.models import Defect
+from fix_mate.domain.models import Defect, DefectComment
 from fix_mate.domain.settings import CheckResult
 
 log = logging.getLogger(__name__)
@@ -70,6 +70,12 @@ _LEGACY_TYPE_PREFIX = "历史遗留问题"
 CALL_TIMEOUT = 60.0
 #: 查询每页最多返回多少条(飞书的限制)
 PAGE_SIZE = 50
+#: 评论最多读几页(每页 20 条)。再多的评论对 AI 没有帮助,只会变贵
+MAX_COMMENT_PAGES = 3
+#: FixMate 自己发的评论的开头(见 comment)。读评论时跳过它们
+OWN_COMMENT_MARK = "【FixMate】"
+#: 查不到作者姓名时给 AI 看的称呼。userkey 不交给 AI
+UNKNOWN_AUTHOR = "某位同事"
 
 
 class FeishuError(Exception):
@@ -317,6 +323,54 @@ class FeishuProject:
             cache[story_id] = None if isinstance(value, list) and len(value) > 1 else (_label(value) or None)
         return cache[story_id]
 
+    # ------------------------------------------------------------ 评论(给 AI 参考)
+
+    async def fetch_comments(self, defect_id: str) -> list[DefectComment]:
+        """缺陷下的评论,按时间从早到晚。AI 处理缺陷时调用,每次都是实时读取,不存起来。
+
+        QA 常常只写标题,补充的重现步骤、同事定位到的原因、「暂时不改」这类结论都在评论里。
+        跳过 FixMate 自己发的评论(流程产物)和空评论;作者换成姓名,不把 userkey 交给 AI。
+        不是从飞书导入的缺陷没有评论,返回空。读取失败时抛出说明原因的 FeishuError,由调用方决定怎么处理。
+        """
+        if not defect_id.startswith(ID_PREFIX) or not defect_id[len(ID_PREFIX) :].isdigit():
+            return []
+        work_item = _feishu_id(defect_id)
+        project = await self._resolve_space()
+        raw: list[dict[str, Any]] = []
+        for page in range(1, MAX_COMMENT_PAGES + 1):
+            args = ["comment", "list", "--project-key", project, "--work-item-id", work_item, "--page-num", str(page)]
+            data = await self._call(args)
+            raw += [c for c in (data.get("comments") or []) if isinstance(c, dict)] if isinstance(data, dict) else []
+            pages = ((data.get("pagination") or {}).get("total_pages") or 0) if isinstance(data, dict) else 0
+            if page >= pages:
+                break
+        wanted = [c for c in raw if _is_useful_comment(c)]
+        names = await self._user_names({str(c.get("creator")) for c in wanted if c.get("creator")})
+        found = [
+            DefectComment(
+                author=names.get(str(c.get("creator")), UNKNOWN_AUTHOR),
+                created_at=str(c.get("created_at") or ""),
+                content=str(c.get("content") or "").strip(),
+                has_attachment=bool(c.get("file_url")),
+            )
+            for c in wanted
+        ]
+        return sorted(found, key=lambda c: c.created_at)  # 时间格式是 YYYY-MM-DD HH:MM:SS,按文字排就是按时间排
+
+    async def _user_names(self, user_keys: set[str]) -> dict[str, str]:
+        """userkey -> 姓名。查不到或失败时少几个名字而已,评论比作者名重要,不能因此丢掉评论。"""
+        names: dict[str, str] = {}
+        keys = sorted(user_keys)
+        for start in range(0, len(keys), 20):  # 飞书一次最多查 20 个
+            try:
+                data = await self._call(["user", "search", "--user-keys", *keys[start : start + 20]])
+            except FeishuError:
+                continue
+            for u in data if isinstance(data, list) else _items(data):
+                if isinstance(u, dict) and u.get("user_key") and (u.get("name_cn") or u.get("name_en")):
+                    names[str(u["user_key"])] = str(u.get("name_cn") or u.get("name_en"))
+        return names
+
     # ------------------------------------------------------------ 回写
 
     async def check_writable(self, defect_id: str) -> None:
@@ -370,13 +424,19 @@ class FeishuProject:
     async def comment(self, defect_id: str, text: str) -> None:
         work_item = _feishu_id(defect_id)
         project = await self._resolve_space()
-        content = f"【FixMate】\n\n{text}"
+        content = f"{OWN_COMMENT_MARK}\n\n{text}"
         await self._call(
             ["comment", "add", "--project-key", project, "--work-item-id", work_item, "--content", content]
         )
 
 
 # ---------------------------------------------------------------- 编号
+
+
+def _is_useful_comment(comment: dict[str, Any]) -> bool:
+    """交给 AI 看的评论:有内容,且不是 FixMate 自己发的。"""
+    content = str(comment.get("content") or "").strip()
+    return bool(content) and not content.startswith(OWN_COMMENT_MARK)
 
 
 def _feishu_id(defect_id: str) -> str:

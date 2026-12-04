@@ -35,7 +35,8 @@ LangGraph 只能在节点之间保存进度。我们的做法(已用小实验验
 """
 
 import asyncio
-from collections.abc import Callable
+import logging
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TypedDict
 
@@ -44,8 +45,10 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from pydantic import TypeAdapter
 
-from fix_mate.domain.models import Defect, RichSegment, RichText
+from fix_mate.domain.models import Defect, DefectComment, RichSegment, RichText
 from fix_mate.engine.external import CodeFixer, SessionStore, Workspace
+
+log = logging.getLogger(__name__)
 
 #: 每个节点在界面上对应第几步(从 0 开始)。collect_result 在界面上仍算「改代码」这一步。
 STEP_OF_NODE = {"assess": 0, "prepare_workspace": 1, "write_code": 2, "collect_result": 2}
@@ -105,13 +108,31 @@ class FixNodes:
         load_defect: Callable[[str], Defect],
         repo_dir: Path,
         pause: asyncio.Event,
+        fetch_comments: Callable[[str], Awaitable[list[DefectComment]]] | None = None,
     ):
+        #: 实时读取缺陷在飞书上的评论。没有(早期演示、开发)就不读
+        self._fetch_comments = fetch_comments
         self._fixer = fixer
         self._workspace = workspace
         self._sessions = sessions
         self._load_defect = load_defect
         self._repo_dir = repo_dir
         self._pause = pause
+
+    async def _comments(self, defect_id: str) -> tuple[list[DefectComment], str | None]:
+        """AI 处理缺陷之前,实时读取飞书上的评论。返回(评论, 读取失败时的提示)。
+
+        评论里常有补充的重现步骤、已定位的原因和团队的最新结论,AI 一定要看到。但它是补充信息:
+        读不到(网络、授权)不该让整个修复失败,所以失败时继续处理,把原因带回去提示用户,
+        而不是让 AI 在不知情的情况下只依据标题和描述下判断。
+        """
+        if self._fetch_comments is None:
+            return [], None
+        try:
+            return await self._fetch_comments(defect_id), None
+        except Exception as e:  # 任何原因都不能挡住修复
+            log.warning("读取 %s 的飞书评论失败:%s", defect_id, e)
+            return [], f"飞书评论没能读取({e}),这次判断只依据标题和描述"
 
     def _stop_if_pause_requested(self) -> None:
         if self._pause.is_set():
@@ -123,8 +144,10 @@ class FixNodes:
         """判断缺陷能不能靠改代码解决。只读,不修改任何东西。重跑:重新判断一次,无副作用。"""
         self._stop_if_pause_requested()
         defect = self._load_defect(state["defect_id"])
-        verdict = await self._fixer.assess(defect, self._repo_dir)
-        return {"fixable": verdict.fixable, "confidence": verdict.confidence, "judge": verdict.reason}
+        comments, warning = await self._comments(defect.id)
+        verdict = await self._fixer.assess(defect, self._repo_dir, comments)
+        judge = f"{verdict.reason}\n\n(注意:{warning}。)" if warning else verdict.reason
+        return {"fixable": verdict.fixable, "confidence": verdict.confidence, "judge": judge}
 
     async def prepare_workspace(self, state: FixState) -> FixState:
         """创建工作目录和分支。重跑:目录或分支已存在就沿用,不会重复创建,已有的改动不丢。"""
@@ -145,12 +168,14 @@ class FixNodes:
         """
         self._stop_if_pause_requested()
         defect = self._load_defect(state["defect_id"])
+        comments, _ = await self._comments(defect.id)  # 失败时的提示已经在判断那一步写进判断说明了
         report = await self._fixer.fix(
             defect,
             Path(state["workdir"]),
             session_id=self._sessions.get(defect.id),
             on_session=lambda session_id: self._sessions.save(defect.id, session_id),
             interrupt=self._pause,
+            comments=comments,
         )
         if report.interrupted:
             raise PauseRequested

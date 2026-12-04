@@ -7,11 +7,11 @@
 import asyncio
 import contextlib
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from fix_mate.dev_data import make_incoming_defect
-from fix_mate.domain.models import Defect
+from fix_mate.domain.models import Defect, DefectComment
 from fix_mate.engine.external import Assessment, FixReport
 
 #: 假的「改代码」分几段完成。每段之间会检查是否被打断。
@@ -22,7 +22,7 @@ class FakeCodeFixer:
     def __init__(self, *, delay: float = 0.3, speed: float = 1.0):
         self._delay = delay / speed
 
-    async def assess(self, defect: Defect, repo_dir: Path) -> Assessment:
+    async def assess(self, defect: Defect, repo_dir: Path, comments: Sequence[DefectComment] = ()) -> Assessment:
         await asyncio.sleep(self._delay)
         if defect.type == "建议":  # 建议类没有确定的代码修改目标
             return Assessment(False, 70, "这是一条产品体验类建议,没有确定的代码修改目标。")
@@ -36,6 +36,7 @@ class FakeCodeFixer:
         session_id: str | None,
         on_session: Callable[[str], None],
         interrupt: asyncio.Event,
+        comments: Sequence[DefectComment] = (),
     ) -> FixReport:
         session_id = session_id or f"fake-{uuid.uuid4().hex[:8]}"
         on_session(session_id)
@@ -69,6 +70,8 @@ class FakeFeishu:
         self.inbox: list[Defect] = list(inbox or [])
         self.resolved: list[str] = []
         self.comments: list[tuple[str, str]] = []
+        #: 缺陷 -> 它在飞书上的评论。测试和开发里往这里加,就等于「QA 在飞书上补充了信息」
+        self.comments_on: dict[str, list[DefectComment]] = {}
         #: 方法名 -> 要抛出的异常,用来模拟飞书出故障
         self.failures: dict[str, Exception] = {}
 
@@ -87,6 +90,10 @@ class FakeFeishu:
         self._maybe_fail("fetch_one")
         found = next((d for d in self.inbox if d.id == defect_id), None)
         return found.model_copy(deep=True) if found else None
+
+    async def fetch_comments(self, defect_id: str) -> list[DefectComment]:
+        self._maybe_fail("fetch_comments")
+        return list(self.comments_on.get(defect_id, []))
 
     async def mark_resolved(self, defect_id: str) -> None:
         self._maybe_fail("mark_resolved")

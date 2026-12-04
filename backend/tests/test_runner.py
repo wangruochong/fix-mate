@@ -269,3 +269,98 @@ async def test_an_ai_that_changed_nothing_is_reported_clearly(repos):
     runner.start(RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, rec)
     result = await rec.wait_finished()
     assert isinstance(result, Failed) and "没有产生任何代码修改" in result.message
+
+
+class RecordingFixer(FakeCodeFixer):
+    """记录 AI 在判断和改代码时收到了哪些评论。"""
+
+    def __init__(self):
+        super().__init__(delay=0.01)
+        self.assessed_with: list[list] = []
+        self.fixed_with: list[list] = []
+
+    async def assess(self, defect, repo_dir, comments=()):
+        self.assessed_with.append(list(comments))
+        return await super().assess(defect, repo_dir, comments)
+
+    async def fix(self, defect, workdir, **kw):
+        self.fixed_with.append(list(kw.get("comments", ())))
+        return await super().fix(defect, workdir, **kw)
+
+
+def a_comment(text, at="2026-08-03 15:28:05"):
+    from fix_mate.domain.models import DefectComment
+
+    return DefectComment(author="王若冲", created_at=at, content=text)
+
+
+class TestComments:
+    """AI 处理缺陷时要读飞书评论:QA 补充的重现步骤、同事的结论都在里面。实时读取,读不到也不能挡住修复。"""
+
+    async def test_the_comments_reach_the_ai_both_when_judging_and_when_fixing(self, repos):
+        fixer, rec = RecordingFixer(), Recorder()
+
+        async def fetch(defect_id):
+            return [a_comment("重现步骤:点开活动再返回")]
+
+        make_runner(repos, fixer=fixer, fetch_comments=fetch).start(RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, rec)
+        assert isinstance(await rec.wait_finished(), Fixed)
+        assert [c.content for c in fixer.assessed_with[0]] == ["重现步骤:点开活动再返回"]
+        assert [c.content for c in fixer.fixed_with[0]] == ["重现步骤:点开活动再返回"]
+
+    async def test_they_are_read_fresh_each_time_not_remembered(self, repos):
+        """QA 在用户点开始之前补的信息也要用上,所以不能用导入时的快照。"""
+        fixer, calls = RecordingFixer(), []
+
+        async def fetch(defect_id):
+            calls.append(defect_id)
+            return [a_comment(f"第 {len(calls)} 次读到的")]
+
+        rec = Recorder()
+        make_runner(repos, fixer=fixer, fetch_comments=fetch).start(RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, rec)
+        await rec.wait_finished()
+        assert calls == ["BUG-1", "BUG-1"]  # 判断前读一次,改代码前再读一次
+        assert fixer.assessed_with[0][0].content != fixer.fixed_with[0][0].content
+
+    async def test_a_failure_to_read_does_not_stop_the_fix_and_the_judgement_says_so(self, repos):
+        fixer, rec = RecordingFixer(), Recorder()
+
+        async def fetch(defect_id):
+            raise RuntimeError("飞书没有及时响应")
+
+        make_runner(repos, fixer=fixer, fetch_comments=fetch).start(RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, rec)
+        result = await rec.wait_finished()
+        assert isinstance(result, Fixed)  # 修复照常完成
+        assert fixer.assessed_with == [[]] and fixer.fixed_with == [[]]  # AI 没有拿到评论
+        assert "飞书评论没能读取" in result.fix.judge and "飞书没有及时响应" in result.fix.judge
+        assert "只依据标题和描述" in result.fix.judge
+
+    async def test_without_a_reader_nothing_changes(self, repos):
+        fixer, rec = RecordingFixer(), Recorder()
+        make_runner(repos, fixer=fixer).start(RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, rec)
+        result = await rec.wait_finished()
+        assert isinstance(result, Fixed) and "评论" not in result.fix.judge
+        assert fixer.assessed_with == [[]]
+
+    async def test_a_defect_the_team_decided_not_to_fix_is_skipped_with_the_reason_from_the_ai(self, repos):
+        """评论里写了「暂时不改」,AI 判为不可修复并引用它(这里用假 AI 模拟它的判断,验证这条路径通畅)。"""
+        from fix_mate.engine.external import Assessment
+
+        class DecidedNotToFix(RecordingFixer):
+            async def assess(self, defect, repo_dir, comments=()):
+                skip = any("暂时不改" in c.content for c in comments)
+                return (
+                    Assessment(False, 80, "评论里说了「暂时不改了」,所以不处理。")
+                    if skip
+                    else Assessment(True, 90, "可修复")
+                )
+
+        async def fetch(defect_id):
+            return [a_comment("上面的方案仍然不成熟,暂时不改了")]
+
+        rec = Recorder()
+        make_runner(repos, fixer=DecidedNotToFix(), fetch_comments=fetch).start(
+            RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, rec
+        )
+        result = await rec.wait_finished()
+        assert isinstance(result, Skipped) and "暂时不改" in result.reason

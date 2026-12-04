@@ -585,6 +585,109 @@ class TestWebBase:
         assert adapter.web_base() == "https://project.feishu.cn/a%2Fb%3Fc"
 
 
+def comment(content, *, creator="u1", created="2026-08-03 15:28:05", file_url="", comment_id="c1"):
+    return {
+        "comment_id": comment_id,
+        "content": content,
+        "creator": creator,
+        "created_at": created,
+        "file_url": file_url,
+    }
+
+
+def comments_page(*items, page=1, pages=1):
+    return ok(
+        {
+            "comments": list(items),
+            "pagination": {"page_num": page, "page_size": 20, "total": len(items), "total_pages": pages},
+        }
+    )
+
+
+def users(**names):
+    """假的 user search:{userkey: 姓名}。按请求里的 key 返回对应的人,查不到的不返回。"""
+
+    def respond(args):
+        asked = [a for a in args[args.index("--user-keys") + 1 :] if not a.startswith("-")]
+        return ok([{"user_key": k, "name_cn": names[k]} for k in asked if k in names])
+
+    return respond
+
+
+class TestFetchComments:
+    """AI 处理缺陷时要读评论区:QA 补充的重现步骤、同事的结论都在里面。读到的评论不存起来,每次都是最新的。"""
+
+    async def fetch(self, *pages, names=None, **extra):
+        remaining = iter(pages)
+        responses = {"comment list": pages[0] if len(pages) == 1 else (lambda _args: next(remaining))}
+        fake = FakeMeegle(**{**responses, "user search": users(**(names or {"u1": "王若冲"})), **extra})
+        return await feishu(fake).fetch_comments("BUG-7062131562"), fake
+
+    async def test_reads_the_comments_of_that_defect_in_time_order_with_author_names(self):
+        newer = comment("上面的方案仍然不成熟,暂时不改了", created="2026-08-04 09:00:00", comment_id="c2")
+        older = comment("解决思路:onNewItem 首行加判断", created="2026-08-03 15:28:05")
+        found, fake = await self.fetch(comments_page(newer, older))  # 飞书给的顺序不一定是时间顺序
+        assert [c.content for c in found] == ["解决思路:onNewItem 首行加判断", "上面的方案仍然不成熟,暂时不改了"]
+        assert found[0].author == "王若冲" and found[0].created_at == "2026-08-03 15:28:05"
+        call = fake.args_of("comment list")[0]
+        assert option(call, "--work-item-id") == "7062131562" and option(call, "--project-key") == SPACE
+
+    async def test_the_authors_userkey_is_never_handed_over(self):
+        found, _ = await self.fetch(comments_page(comment("hi", creator="u9")), names={})
+        assert found[0].author == "某位同事" and "u9" not in found[0].author  # 查不到姓名就退化,不暴露 userkey
+
+    async def test_each_author_is_looked_up_once_in_one_call(self):
+        page = comments_page(
+            comment("a", creator="u1"),
+            comment("b", creator="u2", comment_id="c2"),
+            comment("c", creator="u1", comment_id="c3"),
+        )
+        found, fake = await self.fetch(page, names={"u1": "王若冲", "u2": "张三"})
+        assert [c.author for c in found] == ["王若冲", "张三", "王若冲"]
+        assert len(fake.args_of("user search")) == 1
+
+    async def test_its_own_and_empty_comments_are_skipped(self):
+        page = comments_page(
+            comment("【FixMate】\n\n#999001\n", comment_id="c1"),  # FixMate 自己发的,对 AI 没有帮助
+            comment("   \n", comment_id="c2"),
+            comment("有用的补充", comment_id="c3"),
+        )
+        found, _ = await self.fetch(page)
+        assert [c.content for c in found] == ["有用的补充"]
+
+    async def test_a_comment_with_an_attachment_is_marked(self):
+        found, _ = await self.fetch(comments_page(comment("看截图", file_url="https://x/y.png")))
+        assert found[0].has_attachment is True
+
+    async def test_reads_further_pages_but_not_endlessly(self):
+        pages = [comments_page(comment(f"第{n}页", comment_id=f"c{n}"), page=n, pages=9) for n in range(1, 10)]
+        found, fake = await self.fetch(*pages)
+        assert len(fake.args_of("comment list")) == 3  # 最多读 3 页
+        assert len(found) == 3
+
+    async def test_no_comments_is_an_empty_list(self):
+        found, fake = await self.fetch(comments_page())
+        assert found == [] and fake.args_of("user search") == []  # 没有评论就不去查人
+
+    async def test_a_defect_that_did_not_come_from_feishu_has_no_comments_and_no_calls(self):
+        fake = FakeMeegle()
+        assert await feishu(fake).fetch_comments("SUG-1120") == []
+        assert fake.calls == []
+
+    async def test_a_failure_to_read_says_why(self):
+        fake = FakeMeegle(**{"comment list": CommandResult(1, "", "no local token")})
+        with pytest.raises(FeishuError, match="还没有登录"):
+            await feishu(fake).fetch_comments("BUG-7062131562")
+
+    async def test_failing_to_look_up_names_does_not_lose_the_comments(self):
+        """评论本身比作者名重要:查人失败时评论照样交给 AI,作者退化成「某位同事」。"""
+        fake = FakeMeegle(
+            **{"comment list": comments_page(comment("补充的重现步骤")), "user search": CommandResult(1, "", "boom")}
+        )
+        found = await feishu(fake).fetch_comments("BUG-7062131562")
+        assert [(c.content, c.author) for c in found] == [("补充的重现步骤", "某位同事")]
+
+
 class TestMarkResolved:
     async def test_fills_the_required_resolve_status_and_then_transitions(self):
         fake = resolvable()

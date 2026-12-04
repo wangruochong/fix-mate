@@ -8,12 +8,12 @@ AI 引擎里的图只通过这里的接口和外界打交道:要改代码找 `Co
 """
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from fix_mate.domain.models import AcceptRecord, Defect, FixFile, RichText
+from fix_mate.domain.models import AcceptRecord, Defect, DefectComment, FixFile, RichText
 
 # ---------------------------------------------------------------- 改代码(Claude Code)
 
@@ -40,8 +40,11 @@ class FixReport:
 
 
 class CodeFixer(Protocol):
-    async def assess(self, defect: Defect, repo_dir: Path) -> Assessment:
-        """只读地看代码,判断缺陷能不能靠改代码解决。不修改任何文件。"""
+    async def assess(self, defect: Defect, repo_dir: Path, comments: Sequence[DefectComment] = ()) -> Assessment:
+        """只读地看代码,判断缺陷能不能靠改代码解决。不修改任何文件。
+
+        comments 是飞书缺陷下的评论(实时读取的),里面常有补充的重现步骤和团队的最新结论,要一并参考。
+        """
 
     async def fix(
         self,
@@ -51,8 +54,9 @@ class CodeFixer(Protocol):
         session_id: str | None,
         on_session: Callable[[str], None],
         interrupt: asyncio.Event,
+        comments: Sequence[DefectComment] = (),
     ) -> FixReport:
-        """在 workdir 里修改代码。
+        """在 workdir 里修改代码。comments 同 assess。
 
         session_id 不为空表示接着上次的对话继续;拿到新会话的 id 时要立刻调用 on_session,
         这样即使中途被打断也不会丢。interrupt 被设置时,要尽快停下并返回 interrupted=True。
@@ -162,6 +166,9 @@ class Feishu(Protocol):
 
     async def fetch_one(self, defect_id: str) -> Defect | None:
         """重新读取这一条缺陷的最新内容。飞书里它已经不在「待处理」里时返回 None。"""
+
+    async def fetch_comments(self, defect_id: str) -> list[DefectComment]:
+        """缺陷下的评论,按时间从早到晚。AI 处理缺陷时实时读取,不存起来。读取失败时抛出说明原因的异常。"""
 
     async def mark_resolved(self, defect_id: str) -> None:
         """把缺陷标记为已解决。"""
