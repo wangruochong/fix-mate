@@ -16,9 +16,21 @@ import { isUndone } from '@/types/defect'
 import { groupDefects, listPinInfo, rowExtra, waitingBanner } from '@/lib/work'
 import { useUi } from '@/store/ui'
 
-/** 背景从主色浅色淡出到原来的颜色。只用 Web Animations,不改 DOM 状态,所以不会和选中等样式打架。 */
+/**
+ * 背景先从原色柔和地渐变到淡淡的主色,再慢慢渐变回原色(两头都是原色,所以起止都没有突变)。
+ * 只用 Web Animations,不改 DOM 状态,所以不会和选中等样式打架。
+ */
 function fadeBackground(el: HTMLElement | null) {
-  el?.animate?.([{ backgroundColor: 'var(--primary-soft)' }], { duration: 1600, easing: 'ease-out' })
+  if (!el?.animate) return
+  const base = getComputedStyle(el).backgroundColor
+  el.animate(
+    [
+      { backgroundColor: base, offset: 0 },
+      { backgroundColor: `color-mix(in srgb, var(--primary) 16%, ${base})`, offset: 0.22 },
+      { backgroundColor: base, offset: 1 },
+    ],
+    { duration: 2000, easing: 'ease-in-out' },
+  )
 }
 
 function DefectRow({ defect: d, index, flash }: { defect: Defect; index?: number; flash?: boolean }) {
