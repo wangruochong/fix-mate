@@ -79,7 +79,7 @@ function DefectRow({ defect: d, index }: { defect: Defect; index?: number }) {
       onClick={() => openDetail(d.id)}
       onKeyDown={(e) => e.key === 'Enter' && openDetail(d.id)}
       className={cn(
-        'mb-2 flex scroll-mt-[68px] cursor-pointer items-center gap-3.5 rounded-lg border bg-card px-4 py-[13px] transition-colors hover:border-faint',
+        'mb-2 flex scroll-mt-[68px] max-[1379px]:scroll-mt-[112px] cursor-pointer items-center gap-3.5 rounded-lg border bg-card px-4 py-[13px] transition-colors hover:border-faint',
         selected && 'border-primary/40 bg-primary-soft hover:border-primary/40',
       )}
     >
@@ -116,7 +116,7 @@ function Group({ id, title, hint, defects, numbered = false, collapsible = false
   if (!defects.length) return null
   const Chevron = open ? ChevronDown : ChevronRight
   return (
-    <section id={id} aria-label={title} className="mb-5 scroll-mt-[64px]">
+    <section id={id} aria-label={title} className="mb-5 scroll-mt-[64px] max-[1379px]:scroll-mt-[108px]">
       <button type="button" aria-expanded={open} disabled={!collapsible} onClick={() => onOpenChange?.(!open)} className="mb-2 flex w-full items-center gap-2 text-left disabled:cursor-default">
         {collapsible && <Chevron className="size-4 text-faint" />}
         <h2 className="text-[13.5px] font-semibold">{title}</h2>
@@ -327,10 +327,21 @@ export function DefectsPage() {
         <ListFilter lists={lists} defects={defects} current={filter} undone={undone} />
       </div>
 
-      <div className="flex items-start gap-6">
-        {/* 详情侧栏打开时页面变窄,分组导航先让出位置 */}
-        {!detailOpen && <GroupNav items={navItems} active={activeGroup} onSelect={(id) => scrollTo({ kind: 'group', id })} className="sticky top-[72px] w-[150px] flex-none" />}
-        <div className="min-w-0 flex-1">
+      {/* 详情侧栏打开时页面变窄,分组导航先让出位置 */}
+      {!detailOpen && (
+        // 窄窗口:放不下竖排导航,改成列表上方一排固定的小标签
+        <div className="sticky top-14 z-10 -mx-2 mb-3 bg-background px-2 pb-2 min-[1380px]:hidden">
+          <GroupNav horizontal items={navItems} active={activeGroup} onSelect={(id) => scrollTo({ kind: 'group', id })} />
+        </div>
+      )}
+      <div className="relative">
+        {/* 宽窗口:导航挂在内容列左边的空白处,标题、搜索框和列表对齐同一条左边线,和其它页面一致 */}
+        {!detailOpen && (
+          <div className="absolute inset-y-0 right-full mr-6 hidden w-[150px] min-[1380px]:block">
+            <GroupNav items={navItems} active={activeGroup} onSelect={(id) => scrollTo({ kind: 'group', id })} className="sticky top-[72px]" />
+          </div>
+        )}
+        <div className="min-w-0">
           {banner && (
             <div role="note" aria-label="等待补充提示" className="mb-4 flex items-center gap-2.5 rounded-lg bg-primary-soft px-3.5 py-2 text-[13px] text-primary-text">
               <MessageCircleQuestion className="size-4 flex-none" />

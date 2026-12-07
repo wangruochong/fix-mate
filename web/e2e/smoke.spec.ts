@@ -116,6 +116,23 @@ test('左侧分组导航:点一个分组,列表滚动到它的标题;空分组�
   await expect(page.locator('#group-done [id^="row-"]').first()).toBeVisible()
 })
 
+test('分组导航的位置:宽窗口挂在内容左边,标题、搜索框和列表对齐同一条左边线;窄窗口改成一排小标签', async ({ page }) => {
+  const left = (sel: string) => page.locator(sel).first().evaluate((el) => el.getBoundingClientRect().left)
+  const title = await page.getByRole('heading', { name: '缺陷', exact: true }).evaluate((el) => el.getBoundingClientRect().left)
+  const search = await page.getByRole('combobox', { name: '搜索缺陷' }).evaluate((el) => el.closest('label')!.getBoundingClientRect().left)
+  const list = await left('#group-needs-you')
+  expect(Math.abs(title - list)).toBeLessThan(2) // 标题和列表左对齐
+  expect(Math.abs(search - list)).toBeLessThan(2) // 搜索框也是
+  const nav4 = page.getByRole('navigation', { name: '分组导航' })
+  const navRight = await nav4.evaluate((el) => el.getBoundingClientRect().right)
+  expect(navRight).toBeLessThan(list) // 导航在内容列的左边空白处,不占内容的位置
+  await page.setViewportSize({ width: 1100, height: 800 })
+  const pills = page.getByRole('navigation', { name: '分组导航' })
+  await expect(pills).toHaveCount(1) // 竖排的藏起来了,只剩横排的一个
+  await expect(pills.getByRole('button', { name: /^处理中/ })).toBeVisible()
+  expect(await pills.evaluate((el) => getComputedStyle(el).flexDirection)).toBe('row')
+})
+
 test('AI 会自己推进:处理中的缺陷走完后进入待审核', async ({ page }) => {
   await expect(row(page, '弱网下订单提交可能重复扣款')).toContainText('AI 处理中')
   await expect(row(page, '弱网下订单提交可能重复扣款')).toContainText('待审核', { timeout: 10_000 })

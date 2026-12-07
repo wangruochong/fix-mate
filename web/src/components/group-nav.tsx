@@ -8,12 +8,13 @@ export interface GroupNavItem {
 }
 
 /**
- * 缺陷页左侧的分组导航:列出各个分组和数量,点一个就把列表滚动到那个分组的标题。
+ * 缺陷页的分组导航:列出各个分组和数量,点一个就把列表滚动到那个分组的标题。
  * 没有缺陷的分组灰着、点不了(位置不变,免得导航跟着数据跳)。当前滚动到的分组高亮。
+ * 竖排用在宽屏(挂在内容列左边的空白处),横排(一排小标签)用在放不下竖排的窄窗口。
  */
-export function GroupNav({ items, active, onSelect, className }: { items: GroupNavItem[]; active?: string; onSelect: (id: string) => void; className?: string }) {
+export function GroupNav({ items, active, onSelect, horizontal = false, className }: { items: GroupNavItem[]; active?: string; onSelect: (id: string) => void; horizontal?: boolean; className?: string }) {
   return (
-    <nav aria-label="分组导航" className={cn('flex flex-col gap-0.5', className)}>
+    <nav aria-label="分组导航" className={cn('flex gap-0.5', horizontal ? 'flex-row flex-wrap gap-1.5' : 'flex-col', className)}>
       {items.map((it) => (
         <button
           type="button"
@@ -22,8 +23,9 @@ export function GroupNav({ items, active, onSelect, className }: { items: GroupN
           aria-current={active === it.id ? 'true' : undefined}
           onClick={() => onSelect(it.id)}
           className={cn(
-            'flex items-center justify-between gap-2 rounded-md border-l-2 border-transparent px-2.5 py-1.5 text-left text-[13px] text-muted-foreground transition-colors hover:bg-subtle hover:text-foreground disabled:pointer-events-none disabled:opacity-40',
-            active === it.id && 'border-primary bg-primary-soft font-medium text-primary-text hover:bg-primary-soft hover:text-primary-text',
+            'flex items-center justify-between gap-2 text-[13px] text-muted-foreground transition-colors hover:bg-subtle hover:text-foreground disabled:pointer-events-none disabled:opacity-40',
+            horizontal ? 'rounded-full border bg-card px-3 py-1' : 'rounded-md border-l-2 border-transparent px-2.5 py-1.5 text-left',
+            active === it.id && (horizontal ? 'border-primary bg-primary-soft font-medium text-primary-text hover:bg-primary-soft hover:text-primary-text' : 'border-primary bg-primary-soft font-medium text-primary-text hover:bg-primary-soft hover:text-primary-text'),
           )}
         >
           <span className="truncate">{it.label}</span>
