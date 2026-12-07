@@ -131,10 +131,14 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
     case 'paused':
       if (defect.pause?.cause === 'preempted') return <Bar hint="置顶的缺陷处理完后会自动恢复,无需手动操作" />
       return (
-        <Bar hint={`继续后从「${STEPS[defect.step ?? 0]}」接着处理,不会重复已完成的步骤`}>
+        <Bar hint={`你处理好之后点「已处理好,继续」,它会重新排队,从「${STEPS[defect.step ?? 0]}」接着处理,不会重复已完成的步骤。不想做了可以跳过`}>
+          <Button variant="outline" onClick={() => openDialog({ kind: 'pass', defectId: id })}>
+            <SkipForward />
+            跳过
+          </Button>
           <Button onClick={() => void actions.resumeDefect(id)}>
             <Play />
-            继续修复
+            已处理好,继续
           </Button>
         </Bar>
       )

@@ -83,7 +83,7 @@ function DefectRow({ defect: d, index, flash }: { defect: Defect; index?: number
       </div>
       <div className="flex flex-none items-center gap-2">
         {d.state === 'paused' && d.pause?.cause !== 'preempted' && (
-          <Button variant="outline" size="icon-sm" title="继续修复" onClick={stop(() => void actions.resumeDefect(d.id))}>
+          <Button variant="outline" size="icon-sm" title="已处理好,继续:重新排队" aria-label="已处理好,继续" onClick={stop(() => void actions.resumeDefect(d.id))}>
             <Play />
           </Button>
         )}

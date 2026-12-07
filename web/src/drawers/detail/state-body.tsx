@@ -74,7 +74,7 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
           {defect.pause?.note && step < 2 && (
             <Card tone="warn">
               <CardTitle icon={MessageCircleQuestion}>需要你来处理</CardTitle>
-              <p className="opacity-90">{defect.pause.note}。补充好之后点「继续修复」。</p>
+              <p className="opacity-90">{defect.pause.note}。你处理好之后点「已处理好,继续」。</p>
             </Card>
           )}
           <Card tone="warn">

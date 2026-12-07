@@ -297,8 +297,19 @@ test('AI 修复出错:转给你(进「需要你处理」),不会自动重试;处
   await expect(target).toContainText('已暂停')
   await expect(target).toContainText('需要你处理')
   await expect(target.getByTitle('处理顺序')).toHaveCount(0) // 轮不到它,所以没有处理顺序
-  await target.getByTitle('继续修复').click()
+  await target.getByTitle('已处理好,继续:重新排队').click()
   await expect(group(page, '需要你处理').getByText('弱网下订单提交可能重复扣款')).toHaveCount(0) // 继续后重新排队
+})
+
+test('转给你的缺陷,详情底部有「跳过」和「已处理好,继续」', async ({ page }, testInfo) => {
+  mockOnly(testInfo)
+  await row(page, '补充登录模块的单元测试').click()
+  const bar = page.locator('.flex-none.border-t')
+  await expect(bar.getByRole('button', { name: '已处理好,继续' })).toBeVisible()
+  await bar.getByRole('button', { name: '跳过' }).click()
+  await page.getByPlaceholder(/原因/).fill('先不做了')
+  await page.getByRole('button', { name: '确认跳过' }).click()
+  await expect(page.getByText('已跳过').first()).toBeVisible()
 })
 
 test('缺陷页分四组:需要你处理、处理中、等对方回复、已处理;已处理默认折叠', async ({ page }, testInfo) => {
