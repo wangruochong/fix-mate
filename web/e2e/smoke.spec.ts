@@ -87,6 +87,27 @@ test('搜索选中「已处理」里的缺陷:先展开已处理再定位', asyn
   await expect(page.locator('#row-BUG-2455')).toBeVisible()
 })
 
+test('每个分组的标题行都有折叠/展开按钮', async ({ page }) => {
+  const working = group(page, '处理中')
+  await expect(working.locator('[id^="row-"]').first()).toBeVisible()
+  await working.getByRole('button', { name: '折叠处理中' }).click()
+  await expect(working.locator('[id^="row-"]')).toHaveCount(0)
+  await expect(working.getByRole('button', { name: '展开处理中' })).toHaveAttribute('aria-expanded', 'false')
+  await working.getByRole('button', { name: '展开处理中' }).click()
+  await expect(working.locator('[id^="row-"]').first()).toBeVisible()
+})
+
+test('搜索选中折叠着的分组里的缺陷:滚动的同时展开它所在的分组(不只是已处理)', async ({ page }) => {
+  const working = group(page, '处理中')
+  await working.getByRole('button', { name: '折叠处理中' }).click()
+  await expect(page.locator('#row-BUG-2469')).toHaveCount(0)
+  await page.getByRole('combobox', { name: '搜索缺陷' }).fill('BUG-2469')
+  await page.getByRole('option', { name: /BUG-2469/ }).click()
+  await expect(page.locator('#row-BUG-2469')).toBeVisible()
+  await expect(working.getByRole('button', { name: '折叠处理中' })).toBeVisible() // 它所在的分组已展开
+  await expect.poll(() => page.locator('#row-BUG-2469').evaluate((el) => el.getAnimations().length)).toBeGreaterThan(0) // 选中特效
+})
+
 test('搜索只在当前列表里找:选了清单后,清单外的缺陷搜不到', async ({ page }) => {
   await openLists(page)
   await page.getByText('账号体系改版', { exact: true }).click()

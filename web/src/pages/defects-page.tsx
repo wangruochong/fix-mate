@@ -111,17 +111,26 @@ function DefectRow({ defect: d, index }: { defect: Defect; index?: number }) {
   )
 }
 
-/** 一个分组:标题、数量,可以折叠(折叠状态由页面控制,因为搜索、导航要能把它展开)。空组不显示。 */
-function Group({ id, title, hint, defects, numbered = false, collapsible = false, open = true, onOpenChange }: { id: string; title: string; hint: string; defects: Defect[]; numbered?: boolean; collapsible?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void }) {
+/**
+ * 一个分组:带背景色的标题行(折叠按钮、标题、数量、说明),点标题行折叠或展开。空组不显示。
+ * 折叠状态由页面控制,因为搜索、导航定位到折叠组里的缺陷时要能把它展开。
+ */
+function Group({ id, title, hint, defects, numbered = false, open, onOpenChange }: { id: string; title: string; hint: string; defects: Defect[]; numbered?: boolean; open: boolean; onOpenChange: (open: boolean) => void }) {
   if (!defects.length) return null
   const Chevron = open ? ChevronDown : ChevronRight
   return (
     <section id={id} aria-label={title} className="mb-5 scroll-mt-[64px] max-[1379px]:scroll-mt-[108px]">
-      <button type="button" aria-expanded={open} disabled={!collapsible} onClick={() => onOpenChange?.(!open)} className="mb-2 flex w-full items-center gap-2 text-left disabled:cursor-default">
-        {collapsible && <Chevron className="size-4 text-faint" />}
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-label={`${open ? '折叠' : '展开'}${title}`}
+        onClick={() => onOpenChange(!open)}
+        className="mb-2 flex w-full items-center gap-2 rounded-lg bg-subtle px-3 py-2 text-left transition-colors hover:bg-border"
+      >
+        <Chevron className="size-4 flex-none text-muted-foreground" />
         <h2 className="text-[13.5px] font-semibold">{title}</h2>
         <Tag tone="soft">{defects.length}</Tag>
-        <span className="text-xs text-faint">{hint}</span>
+        <span className="min-w-0 truncate text-xs text-muted-foreground">{hint}</span>
       </button>
       {open && defects.map((d, i) => <DefectRow key={d.id} defect={d} index={numbered ? i + 1 : undefined} />)}
     </section>
@@ -203,10 +212,10 @@ function ListFilter({ lists, defects, current, undone }: { lists: DefectList[]; 
 }
 
 const GROUPS = [
-  { id: 'group-needs-you', label: '需要你处理' },
-  { id: 'group-working', label: '处理中' },
-  { id: 'group-waiting', label: '等对方回复' },
-  { id: 'group-done', label: '已处理' },
+  { id: 'group-needs-you', label: '需要你处理', hint: '待审核,或系统处理不了、转给你的' },
+  { id: 'group-working', label: '处理中', hint: '从上到下就是处理顺序,置顶的排在前面' },
+  { id: 'group-waiting', label: '等对方回复', hint: '已在评论区提问;不占用 AI,不在处理顺序里' },
+  { id: 'group-done', label: '已处理', hint: '已接受、已拒绝或已跳过' },
 ] as const
 
 /**
@@ -219,7 +228,9 @@ export function DefectsPage() {
   const viewListId = useUi((s) => s.viewListId)
   const detailOpen = useUi((s) => s.drawer?.kind === 'detail')
   const go = useUi((s) => s.go)
-  const [doneOpen, setDoneOpen] = useState(false)
+  // 各分组是否展开;「已处理」默认折叠
+  const [open, setOpen] = useState<Record<string, boolean>>({ 'group-done': false })
+  const isOpen = (id: string) => open[id] ?? true
   const [activeGroup, setActiveGroup] = useState<string>()
   const pending = useRef<{ kind: 'row' | 'group'; id: string } | null>(null)
   // 点导航后的一小段时间里,高亮固定为点的那个分组:滚动途中不跟着闪过别的分组;
@@ -237,12 +248,15 @@ export function DefectsPage() {
   const counts = [g.needsYou.length, g.working.length, g.waiting.length, g.done.length]
   const navItems = GROUPS.map((x, i) => ({ ...x, count: counts[i] }))
 
-  /** 滚动到目标:标题或行刚好在固定工具条下面(列表太短滚不到那么高时,滚到底为止)。已处理折叠着就先展开。 */
+  /** 缺陷在哪个分组里 */
+  const groupOf = (defectId: string) => GROUPS.find((_, i) => [g.needsYou, g.working, g.waiting, g.done][i].some((d) => d.id === defectId))?.id
+
+  /** 滚动到目标:标题或行刚好在固定工具条下面(列表太短滚不到那么高时,滚到底为止)。目标所在的分组折叠着就先展开。 */
   const scrollTo = (target: { kind: 'row' | 'group'; id: string }) => {
-    const inDone = target.kind === 'group' ? target.id === 'group-done' : g.done.some((d) => d.id === target.id)
-    if (inDone && !doneOpen) {
+    const groupId = target.kind === 'group' ? target.id : groupOf(target.id)
+    if (groupId && !isOpen(groupId)) {
       pending.current = target
-      setDoneOpen(true)
+      setOpen((o) => ({ ...o, [groupId]: true }))
       return
     }
     const el = document.getElementById(target.kind === 'row' ? `row-${target.id}` : target.id)
@@ -255,14 +269,16 @@ export function DefectsPage() {
       setActiveGroup(target.id)
     }
   }
-  // 刚展开「已处理」后(渲染完成再滚动),继续完成被打断的滚动
+  // 刚展开折叠的分组后(渲染完成再滚动),继续完成被打断的滚动
   useEffect(() => {
-    if (!doneOpen || !pending.current) return
     const target = pending.current
+    if (!target) return
+    const groupId = target.kind === 'group' ? target.id : groupOf(target.id)
+    if (groupId && !isOpen(groupId)) return
     pending.current = null
     requestAnimationFrame(() => scrollTo(target))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doneOpen])
+  }, [open])
 
   // 导航高亮跟着滚动:最后一个标题已经滚到工具条下面的分组
   const countsKey = counts.join(',')
@@ -283,7 +299,7 @@ export function DefectsPage() {
     scroller.addEventListener('scroll', update, { passive: true })
     return () => scroller.removeEventListener('scroll', update)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [countsKey, doneOpen])
+  }, [countsKey, open])
 
   const showWaiting = () => {
     const target = g.waiting.find((d) => d.state === 'waiting_reply')
@@ -354,10 +370,18 @@ export function DefectsPage() {
             </div>
           )}
 
-          <Group id="group-needs-you" title="需要你处理" hint="待审核,或系统处理不了、转给你的" defects={g.needsYou} />
-          <Group id="group-working" title="处理中" hint="从上到下就是处理顺序,置顶的排在前面" defects={g.working} numbered />
-          <Group id="group-waiting" title="等对方回复" hint="已在评论区提问;不占用 AI,不在处理顺序里" defects={g.waiting} />
-          <Group id="group-done" title="已处理" hint="已接受、已拒绝或已跳过" defects={g.done} collapsible open={doneOpen} onOpenChange={setDoneOpen} />
+          {GROUPS.map((x, i) => (
+            <Group
+              key={x.id}
+              id={x.id}
+              title={x.label}
+              hint={x.hint}
+              defects={[g.needsYou, g.working, g.waiting, g.done][i]}
+              numbered={x.id === 'group-working'}
+              open={isOpen(x.id)}
+              onOpenChange={(v) => setOpen((o) => ({ ...o, [x.id]: v }))}
+            />
+          ))}
 
           {shown === 0 && (
             <EmptyBlock
