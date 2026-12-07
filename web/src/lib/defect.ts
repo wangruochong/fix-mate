@@ -5,6 +5,7 @@ export const STATE_LABEL: Record<DefectState, string> = {
   review: '待审核',
   paused: '已暂停',
   analyzing: 'AI 处理中',
+  waiting_reply: '等待补充',
   queued: '排队中',
   passed: '已跳过',
   accepted: '已接受',
@@ -34,9 +35,14 @@ export const listsOf = (lists: DefectList[], defectId: string) => lists.filter((
 /** 清单有没有处理进度,直接从缺陷状态算出来,不单独存标记。 */
 export const listHasProgress = (defects: Pick<Defect, 'state'>[]) => defects.some((d) => d.state !== 'queued')
 
-/** 排队中的缺陷,只要所在清单已被用户开始(处理中或排队中),界面就显示「排队中」,否则显示「未开始」。 */
-export const isQueuedLive = (lists: DefectList[], defectId: string) =>
-  listsOf(lists, defectId).some((l) => l.state === 'running' || l.state === 'queued')
+/**
+ * 排队中的缺陷显示「排队中」还是「未开始」:
+ * 不在任何清单里的,由自动处理按到达顺序排队,所以是「排队中」;在清单里的,所在清单已被用户开始(处理中或排队中)才算。
+ */
+export const isQueuedLive = (lists: DefectList[], defectId: string) => {
+  const mine = listsOf(lists, defectId)
+  return mine.length === 0 || mine.some((l) => l.state === 'running' || l.state === 'queued')
+}
 
 /** 缺陷是否在紧急清单里。 */
 export const isInUrgent = (lists: DefectList[], defectId: string) =>

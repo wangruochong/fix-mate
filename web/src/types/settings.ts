@@ -33,6 +33,12 @@ export interface AppSettings {
   diffTool: string
   /** 审核时想看整个项目(不只是 diff)用的代码编辑器,如 VS Code。格式同 diffTool,留空表示没有设置 */
   editorApp: string
+  /** 新缺陷到达后自动排队处理(只修到待审核,接受仍由用户确认)。会自动调用 Claude 产生费用 */
+  autoProcess: boolean
+  /** 每天最多自动开始处理多少个新缺陷,用完后留在队列里,第二天继续 */
+  autoDailyLimit: number
+  /** AI 判断信息不足时,在飞书评论区 @ 创建人请他补充并等待回复;关闭后转给用户手动处理 */
+  askCreator: boolean
   notifyNewDefect: boolean
   notifyListDone: boolean
 }
@@ -89,6 +95,8 @@ export interface SetupState {
   engineRunning: boolean
   /** 飞书项目空间的网址前缀,如 https://project.feishu.cn/tp000。没连上飞书时为空,此时不显示「在飞书中打开」 */
   feishuUrl: string
+  /** 今天已自动开始处理的缺陷数(和 settings.autoDailyLimit 一起显示额度) */
+  autoToday: number
   /** 这次保存让引擎重新装配了(只在保存设置的返回里有意义),界面据此提示一句 */
   reloaded: boolean
 }

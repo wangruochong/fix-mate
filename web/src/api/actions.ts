@@ -45,6 +45,10 @@ export const actions = {
   reject: (id: string, input: { keepChanges: boolean; reason?: string }) => call(`/defects/${id}/reject`, 'POST', input),
   pass: (id: string, reason: string) => call(`/defects/${id}/pass`, 'POST', { reason }),
   reprocess: (id: string) => call(`/defects/${id}/reprocess`, 'POST'),
+  /** 等待补充时:不等了,用现有信息重新判断 */
+  continueWaiting: (id: string) => call(`/defects/${id}/continue`, 'POST'),
+  /** 等待补充时:再 @ 一次催一下(24 小时内限一次,不增加轮次) */
+  nudge: (id: string) => call(`/defects/${id}/nudge`, 'POST'),
   openReview: (id: string) => call(`/defects/${id}/open-review`, 'POST'),
   /** 在代码编辑器中打开审核目录(完整项目)。和 openReview 用的是同一个审核目录 */
   openEditor: (id: string) => call(`/defects/${id}/open-editor`, 'POST'),
@@ -71,5 +75,9 @@ export const actions = {
     newDefect: () => call('/dev/new-defect'),
     bulk: (count: number) => call('/dev/bulk', 'POST', { count }),
     reset: () => call('/dev/reset'),
+    needsInfo: () => call('/dev/needs-info', 'POST', {}),
+    reply: (enough: boolean) => call('/dev/reply', 'POST', { enough }),
+    timeout: () => call('/dev/timeout', 'POST', {}),
+    nextDay: () => call('/dev/next-day'),
   },
 }

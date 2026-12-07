@@ -197,12 +197,13 @@ describe('重新处理', () => {
 })
 
 describe('通知与新缺陷', () => {
-  it('收到新缺陷时默认不在任何清单里,并产生一条通知', () => {
+  it('收到新缺陷时自动排队处理,并产生一条通知(不再要用户先加进清单)', () => {
     const e = make()
     const before = e.getNotifications().length
     const nd = e.simulateNewDefect()
-    expect(e.getLists().some((l) => l.defectIds.includes(nd.id))).toBe(false)
     expect(e.getNotifications()).toHaveLength(before + 1)
+    expect(e.getNotifications()[0].title).toContain('已排队自动处理')
+    expect(['queued', 'analyzing']).toContain(d(e, nd.id).state) // 排进了自动处理队列,不是悬在清单外面
   })
   it('安静的提示只弹出,不进入通知列表', () => {
     const e = make()
@@ -218,6 +219,185 @@ describe('通知与新缺陷', () => {
   })
 })
 
+describe('自动处理新缺陷', () => {
+  /** 一个只有自动处理在跑的引擎:把所有清单都暂停,这样 AI 空闲,新缺陷会立刻被自动处理。 */
+  const idle = () => {
+    const e = new Engine({ random: () => 0.5, autoBacklog: false })
+    for (const l of e.getLists()) if (!l.urgent) e.pauseList(l.id)
+    return e
+  }
+
+  it('新缺陷自动开始处理,走完步骤进入待审核,用户不用做任何事', () => {
+    const e = idle()
+    const nd = e.simulateNewDefect()
+    expect(d(e, nd.id).state).toBe('analyzing')
+    steps(e, 3)
+    expect(d(e, nd.id).state).toBe('review')
+  })
+  it('自动处理的缺陷按到达顺序一个一个处理', () => {
+    const e = idle()
+    const first = e.simulateNewDefect()
+    const second = e.simulateNewDefect()
+    expect(d(e, first.id).state).toBe('analyzing')
+    expect(d(e, second.id).state).toBe('queued')
+    steps(e, 3)
+    expect(d(e, first.id).state).toBe('review')
+    expect(d(e, second.id).state).toBe('analyzing')
+  })
+  it('不会打断用户自己清单里正在处理的缺陷:自动处理的排在用户清单后面', () => {
+    const e = make()
+    expect(d(e, 'BUG-2476').state).toBe('analyzing') // 种子里「本周迭代」正在处理
+    const nd = e.simulateNewDefect()
+    expect(d(e, 'BUG-2476').state).toBe('analyzing')
+    expect(d(e, nd.id).state).toBe('queued')
+  })
+  it('自动处理的清单不出现在清单页,也不算「处理完成」', () => {
+    const e = idle()
+    e.simulateNewDefect()
+    expect(e.getLists().some((l) => l.id === 'L-AUTO')).toBe(false)
+  })
+  it('用户把它加进自己的清单后,由那个清单处理,不再重复排队', () => {
+    const e = idle()
+    const nd = e.simulateNewDefect()
+    e.addToList('L-0004', nd.id)
+    expect(e.getAutoQueue()).not.toContain(nd.id)
+  })
+  it('总开关关掉后,新缺陷回到手动:不自动处理,通知提示还没加入清单', () => {
+    const e = idle()
+    e.setAutoProcess(false)
+    const nd = e.simulateNewDefect()
+    expect(d(e, nd.id).state).toBe('queued')
+    expect(e.getAutoQueue()).not.toContain(nd.id)
+    expect(e.getNotifications()[0].title).toContain('尚未加入清单')
+  })
+  it('每天最多自动处理 N 个:用完后新缺陷留在队列里,不开始处理', () => {
+    const e = idle()
+    e.setAutoDailyLimit(2)
+    const [a, b, c] = [e.simulateNewDefect(), e.simulateNewDefect(), e.simulateNewDefect()]
+    steps(e, 3)
+    steps(e, 3)
+    expect(d(e, a.id).state).toBe('review')
+    expect(d(e, b.id).state).toBe('review')
+    expect(d(e, c.id).state).toBe('queued') // 额度用完,明天继续
+    expect(e.getAutoStatus()).toMatchObject({ today: 2, limit: 2 })
+  })
+  it('第二天额度重置,留在队列里的继续处理', () => {
+    const e = idle()
+    e.setAutoDailyLimit(1)
+    const [a, b] = [e.simulateNewDefect(), e.simulateNewDefect()]
+    steps(e, 3)
+    expect(d(e, b.id).state).toBe('queued')
+    e.nextDay()
+    expect(d(e, b.id).state).toBe('analyzing')
+    expect(e.getAutoStatus().today).toBe(1)
+    expect(d(e, a.id).state).toBe('review')
+  })
+})
+
+describe('信息不足时等待补充', () => {
+  const idle = () => {
+    const e = new Engine({ random: () => 0.5, autoBacklog: false })
+    for (const l of e.getLists()) if (!l.urgent) e.pauseList(l.id)
+    return e
+  }
+  const asked = () => {
+    const e = idle()
+    const nd = e.simulateNewDefect()
+    e.simulateNeedsInfo(nd.id)
+    return { e, id: nd.id }
+  }
+
+  it('AI 判断信息不足,不跳过,而是 @ 创建人并进入等待补充', () => {
+    const { e, id } = asked()
+    expect(d(e, id).state).toBe('waiting_reply')
+    expect(d(e, id).wait).toMatchObject({ round: 1, maxRounds: 3 })
+    expect(d(e, id).wait!.questions.length).toBeGreaterThan(0)
+    expect(d(e, id).wait!.thread[0]).toMatchObject({ who: 'ai' })
+    expect(e.getNotifications()[0]).toMatchObject({ kind: 'ask', defectId: id })
+  })
+  it('等待期间不占用 AI:后面的缺陷照常被处理', () => {
+    const e = idle()
+    const [a, b] = [e.simulateNewDefect(), e.simulateNewDefect()]
+    e.simulateNeedsInfo(a.id)
+    expect(d(e, a.id).state).toBe('waiting_reply')
+    expect(d(e, b.id).state).toBe('analyzing')
+  })
+  it('对方回复后继续处理,对话里留着这一轮的问答', () => {
+    const { e, id } = asked()
+    e.simulateReply(id, true)
+    expect(['queued', 'analyzing']).toContain(d(e, id).state)
+    expect(d(e, id).wait!.thread.map((m) => m.who)).toEqual(['ai', 'human'])
+    expect(e.getNotifications()[0].title).toContain('已回复')
+  })
+  it('回复了但信息还是不够:进入第 2 轮,再问一次', () => {
+    const { e, id } = asked()
+    e.simulateReply(id, false)
+    expect(d(e, id).state).toBe('waiting_reply')
+    expect(d(e, id).wait!.round).toBe(2)
+    expect(d(e, id).wait!.thread.map((m) => m.who)).toEqual(['ai', 'human', 'ai'])
+  })
+  it('问满 3 轮仍然不够,转为已跳过并写明原因', () => {
+    const { e, id } = asked()
+    e.simulateReply(id, false)
+    e.simulateReply(id, false)
+    e.simulateReply(id, false)
+    expect(d(e, id).state).toBe('passed')
+    expect(d(e, id).outcome).toMatchObject({ kind: 'passed', auto: true })
+    expect((d(e, id).outcome as { reason: string }).reason).toContain('3 轮')
+  })
+  it('等了 3 天没人回复,转为已跳过并写明原因', () => {
+    const { e, id } = asked()
+    e.simulateTimeout(id)
+    expect(d(e, id).state).toBe('passed')
+    expect((d(e, id).outcome as { reason: string }).reason).toContain('3 天')
+  })
+  it('不是等待补充的缺陷,不能模拟回复或超时', () => {
+    const e = idle()
+    const nd = e.simulateNewDefect()
+    expect(() => e.simulateReply(nd.id, true)).toThrow('不在等待补充')
+    expect(() => e.simulateTimeout(nd.id)).toThrow('不在等待补充')
+  })
+  it('用户可以不等了:继续处理(用现有信息重新判断)', () => {
+    const { e, id } = asked()
+    e.continueWaiting(id)
+    expect(['queued', 'analyzing']).toContain(d(e, id).state)
+  })
+  it('用户可以催一下:再 @ 一次,但 24 小时内只能催一次,也不增加轮次', () => {
+    const { e, id } = asked()
+    e.nudge(id)
+    expect(d(e, id).wait!.round).toBe(1)
+    expect(d(e, id).wait!.thread.filter((m) => m.who === 'ai')).toHaveLength(2)
+    expect(() => e.nudge(id)).toThrow('24 小时')
+  })
+  it('用户可以跳过等待中的缺陷(要写原因)', () => {
+    const { e, id } = asked()
+    expect(() => e.pass(id, '  ')).toThrow()
+    e.pass(id, '不处理了')
+    expect(d(e, id).state).toBe('passed')
+  })
+  it('创建人就是你自己时不 @,直接转给你手动处理(自己 @ 自己没有意义)', () => {
+    const e = idle()
+    const nd = e.simulateNewDefect()
+    e.simulateNeedsInfo(nd.id, { byMe: true })
+    expect(d(e, nd.id).state).toBe('paused')
+    expect(d(e, nd.id).pause).toMatchObject({ cause: 'user' })
+    expect(d(e, nd.id).pause!.note).toContain('信息不足')
+  })
+  it('关掉「信息不足时 @ 创建人」后,信息不足的缺陷转给你手动处理', () => {
+    const e = idle()
+    e.setAskCreator(false)
+    const nd = e.simulateNewDefect()
+    e.simulateNeedsInfo(nd.id)
+    expect(d(e, nd.id).state).toBe('paused')
+  })
+  it('种子里有两个等待补充的缺陷:一个第 1 轮,一个第 2 轮带完整的多轮对话', () => {
+    const e = make()
+    const waiting = e.getDefects().filter((x) => x.state === 'waiting_reply')
+    expect(waiting.map((x) => x.wait!.round).sort()).toEqual([1, 2])
+    expect(waiting.find((x) => x.wait!.round === 2)!.wait!.thread.length).toBeGreaterThanOrEqual(3)
+  })
+})
+
 describe('假接口', () => {
   const server = setupServer(...handlers)
   beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
@@ -226,9 +406,9 @@ describe('假接口', () => {
   const post = (path: string, body?: unknown) =>
     fetch(`http://localhost/api${path}`, { method: 'POST', body: body ? JSON.stringify(body) : undefined })
 
-  it('GET /api/defects 返回全部 13 条缺陷', async () => {
+  it('GET /api/defects 返回全部 15 条缺陷', async () => {
     const res = await fetch('http://localhost/api/defects')
-    expect(((await res.json()) as Defect[]).length).toBe(13)
+    expect(((await res.json()) as Defect[]).length).toBe(15)
   })
   it('GET /api/defects/:id 找不到时返回 404', async () => {
     expect((await fetch('http://localhost/api/defects/NOPE')).status).toBe(404)
@@ -249,7 +429,7 @@ describe('假接口', () => {
   })
   it('批量生成缺陷', async () => {
     await post('/dev/bulk', { count: 300 })
-    expect(engine.getDefects()).toHaveLength(313)
-    expect(new Set(engine.getDefects().map((x) => x.id)).size).toBe(313)
+    expect(engine.getDefects()).toHaveLength(315)
+    expect(new Set(engine.getDefects().map((x) => x.id)).size).toBe(315)
   })
 })

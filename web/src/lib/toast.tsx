@@ -1,4 +1,4 @@
-import { AlertTriangle, Bell, Check, PartyPopper, SkipForward, type LucideIcon } from 'lucide-react'
+import { AlertTriangle, Bell, Check, MessageCircleQuestion, PartyPopper, SkipForward, type LucideIcon } from 'lucide-react'
 import { toast } from 'sonner'
 import { useUi } from '@/store/ui'
 import type { NotificationKind } from '@/types/events'
@@ -9,6 +9,7 @@ export const NOTIFICATION_STYLE: Record<NotificationKind, { icon: LucideIcon; bo
   skip: { icon: SkipForward, box: 'bg-subtle text-muted-foreground' },
   done: { icon: PartyPopper, box: 'bg-success-soft text-success' },
   warn: { icon: AlertTriangle, box: 'bg-warning-soft text-warning' },
+  ask: { icon: MessageCircleQuestion, box: 'bg-primary-soft text-primary' },
 }
 
 interface ToastInput {

@@ -1,3 +1,4 @@
+import { engine } from './engine'
 import type { AppSettings, SetupState, WorkspaceState } from '@/types/settings'
 
 /** 假接口里的设置状态:全部检查通过、已经就绪,用来让界面开发和测试不依赖真实环境。 */
@@ -16,6 +17,9 @@ const defaults: AppSettings = {
   jenkinsProjects: [{ key: 'android', job: 'android-ota', commitParam: 'COMMIT' }],
   diffTool: '',
   editorApp: '',
+  autoProcess: true,
+  autoDailyLimit: 10,
+  askCreator: true,
   notifyNewDefect: true,
   notifyListDone: true,
 }
@@ -56,13 +60,18 @@ export function setupState(): SetupState {
     repoName: projectName(),
     engineRunning: true,
     feishuUrl: '',
+    autoToday: engine.getAutoStatus().today,
     reloaded: false,
   }
 }
 
 export function saveSettings(next: AppSettings, opts: { jenkinsToken?: string; clearJenkinsToken?: boolean }) {
   if (next.pollSeconds < 1) throw new Error('同步间隔不能少于 1 秒')
+  if (next.autoDailyLimit < 1) throw new Error('每天最多自动处理的个数不能少于 1')
   settings = { ...next }
+  engine.setAutoProcess(next.autoProcess)
+  engine.setAutoDailyLimit(next.autoDailyLimit)
+  engine.setAskCreator(next.askCreator)
   if (opts.clearJenkinsToken) hasJenkinsToken = false
   else if (opts.jenkinsToken) hasJenkinsToken = true
   return setupState()
@@ -70,5 +79,8 @@ export function saveSettings(next: AppSettings, opts: { jenkinsToken?: string; c
 
 export function resetSetup() {
   settings = { ...defaults }
+  engine.setAutoProcess(defaults.autoProcess)
+  engine.setAutoDailyLimit(defaults.autoDailyLimit)
+  engine.setAskCreator(defaults.askCreator)
   hasJenkinsToken = false
 }

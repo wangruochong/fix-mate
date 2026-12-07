@@ -1,7 +1,8 @@
-/** 缺陷状态,共七种,见设计文档第 5 节。 */
+/** 缺陷状态,共八种,见设计文档第 5 节。 */
 export type DefectState =
   | 'queued' // 排队中
   | 'analyzing' // AI 处理中
+  | 'waiting_reply' // 等待补充:AI 觉得信息不够,已在飞书评论区 @ 创建人,等他回复(不占 AI 执行者)
   | 'paused' // 已暂停
   | 'review' // 待审核
   | 'accepted' // 已接受(终态)
@@ -70,6 +71,34 @@ export interface PauseInfo {
   confidence?: number
 }
 
+/** 等待补充时的一条对话:AI 的提问,或对方的回复。多轮对话按时间排列。 */
+export interface WaitMessage {
+  who: 'ai' | 'human'
+  /** 说话的人:AI 是「FixMate」,对方是姓名 */
+  name: string
+  at: string
+  text: string
+}
+
+/** 等待补充的信息。AI 判断信息不足时,在评论区 @ 创建人请他补充,并监听回复;可能要来回多轮。 */
+export interface WaitInfo {
+  /** 被 @ 的人(缺陷的创建人;飞书里「报告人」角色常常是空的) */
+  askedName: string
+  /** 第几轮,从 1 开始 */
+  round: number
+  /** 最多问几轮,超过就转为已跳过 */
+  maxRounds: number
+  /** 这一轮提问的时间 */
+  askedAt: string
+  /** 等到什么时候还没回复就转为已跳过 */
+  deadlineAt: string
+  lastCheckedAt: string
+  /** 这一轮 AI 问的具体问题 */
+  questions: string[]
+  /** 整个对话,按时间从早到晚 */
+  thread: WaitMessage[]
+}
+
 export type Outcome =
   | { kind: 'accepted'; ota: string; commit: string }
   | { kind: 'rejected'; keepChanges: boolean; reason?: string }
@@ -100,6 +129,10 @@ export interface Defect {
   /** analyzing / paused 时所处的步骤,从 0 开始 */
   step?: number
   pause?: PauseInfo
+  /** waiting_reply 时的等待信息 */
+  wait?: WaitInfo
+  /** 缺陷的创建人(飞书里「报告人」常常是空的,创建人才有值) */
+  creatorName?: string
   /** 被插队打断后恢复时,已把临时分支同步到最新 main */
   rebased?: boolean
   /** 正在复核 */
@@ -115,6 +148,6 @@ export interface Defect {
 }
 
 /** AI 视角下「未处理完」的状态。 */
-export const UNDONE_STATES: readonly DefectState[] = ['queued', 'analyzing', 'paused']
+export const UNDONE_STATES: readonly DefectState[] = ['queued', 'analyzing', 'waiting_reply', 'paused']
 
 export const isUndone = (d: Pick<Defect, 'state'>) => UNDONE_STATES.includes(d.state)

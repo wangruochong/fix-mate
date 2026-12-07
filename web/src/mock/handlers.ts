@@ -110,7 +110,36 @@ export const handlers = [
     return run(() => engine.pass(String(params.id), body.reason))
   }),
 
+  /* 等待补充 */
+  http.post('*/api/defects/:id/continue', ({ params }) => run(() => engine.continueWaiting(String(params.id)))),
+  http.post('*/api/defects/:id/nudge', ({ params }) => run(() => engine.nudge(String(params.id)))),
+
   /* 开发调试,只存在于假接口里 */
+  http.post('*/api/dev/needs-info', async ({ request }) => {
+    const { id } = (await request.json()) as { id?: string }
+    return run(() => {
+      const target = id ?? engine.getDefects().find((d) => d.state === 'analyzing')?.id
+      if (!target) throw new Error('现在没有正在处理的缺陷')
+      engine.simulateNeedsInfo(target)
+    })
+  }),
+  http.post('*/api/dev/reply', async ({ request }) => {
+    const { id, enough } = (await request.json()) as { id?: string; enough: boolean }
+    return run(() => {
+      const target = id ?? engine.getDefects().find((d) => d.state === 'waiting_reply')?.id
+      if (!target) throw new Error('现在没有等待补充的缺陷')
+      engine.simulateReply(target, enough)
+    })
+  }),
+  http.post('*/api/dev/timeout', async ({ request }) => {
+    const { id } = (await request.json()) as { id?: string }
+    return run(() => {
+      const target = id ?? engine.getDefects().find((d) => d.state === 'waiting_reply')?.id
+      if (!target) throw new Error('现在没有等待补充的缺陷')
+      engine.simulateTimeout(target)
+    })
+  }),
+  http.post('*/api/dev/next-day', () => run(() => engine.nextDay())),
   http.post('*/api/dev/new-defect', () => run(() => engine.simulateNewDefect())),
   http.post('*/api/dev/bulk', async ({ request }) => {
     const { count } = (await request.json()) as { count: number }

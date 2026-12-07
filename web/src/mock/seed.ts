@@ -7,6 +7,7 @@ const MIN = 60_000
 const ago = (minutes: number) => new Date(Date.now() - minutes * MIN).toISOString()
 const hours = (h: number) => h * 60
 const days = (d: number) => d * 24 * 60
+const later = (minutes: number) => new Date(Date.now() + minutes * MIN).toISOString()
 
 /** 内部私有的清单记录:on 表示用户已点开始且没暂停,seq 是排队顺序。界面看到的清单状态由它们和缺陷状态推导。 */
 export interface ListRecord {
@@ -261,6 +262,73 @@ export const seedDefects = (): Defect[] => [
     createdAt: ago(days(4)),
     description: '订单较多时希望可以按时间范围筛选。',
     state: 'queued',
+  },
+  {
+    id: 'BUG-2486',
+    title: '个人中心头像上传后偶尔不刷新',
+    type: 'Bug',
+    priority: 'Major',
+    requirement: '账号体系改版',
+    version: 'v3.8.0',
+    reporter: '',
+    creatorName: '张德宁',
+    createdAt: ago(hours(4)),
+    description: '上传头像后,个人中心有时还显示旧头像。',
+    state: 'waiting_reply',
+    wait: {
+      askedName: '张德宁',
+      round: 1,
+      maxRounds: 3,
+      askedAt: ago(hours(3)),
+      deadlineAt: later(days(3) - hours(3)),
+      lastCheckedAt: ago(8),
+      questions: ['是在 Android 还是 iOS 上出现的?什么机型和系统版本?', '大概多久出现一次?刷新页面或重新进入后能恢复吗?'],
+      thread: [
+        {
+          who: 'ai',
+          name: 'FixMate',
+          at: ago(hours(3)),
+          text: '描述里没有说明复现的平台和条件,我暂时没法定位。请补充:1. 是在 Android 还是 iOS 上出现的?什么机型和系统版本?2. 大概多久出现一次?刷新页面或重新进入后能恢复吗?',
+        },
+      ],
+    },
+  },
+  {
+    id: 'BUG-2488',
+    title: '消息推送点击后跳转到错误页面',
+    type: 'Bug',
+    priority: 'Critical',
+    requirement: '消息中心',
+    version: 'v3.8.0',
+    reporter: '',
+    creatorName: '李辰',
+    createdAt: ago(days(1) + hours(2)),
+    description: '点推送通知,没有打开对应的订单页。',
+    state: 'waiting_reply',
+    wait: {
+      askedName: '李辰',
+      round: 2,
+      maxRounds: 3,
+      askedAt: ago(20),
+      deadlineAt: later(days(3) - 20),
+      lastCheckedAt: ago(3),
+      questions: ['这条推送是哪种类型的(订单、活动还是系统通知)?', '能提供一条出问题的推送内容(或截图里的跳转链接)吗?'],
+      thread: [
+        {
+          who: 'ai',
+          name: 'FixMate',
+          at: ago(days(1) + hours(1)),
+          text: '点推送后具体打开了哪个页面?期望打开哪个页面?是所有推送都这样,还是某一类?',
+        },
+        { who: 'human', name: '李辰', at: ago(days(1)), text: '打开的是首页,期望是订单详情。好像是订单类的推送。' },
+        {
+          who: 'ai',
+          name: 'FixMate',
+          at: ago(20),
+          text: '谢谢,还差两点:1. 这条推送是哪种类型的(订单、活动还是系统通知)?2. 能提供一条出问题的推送内容(或截图里的跳转链接)吗?',
+        },
+      ],
+    },
   },
 ]
 

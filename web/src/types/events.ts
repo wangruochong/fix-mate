@@ -1,4 +1,4 @@
-export type NotificationKind = 'new' | 'ok' | 'skip' | 'done' | 'warn'
+export type NotificationKind = 'new' | 'ok' | 'skip' | 'done' | 'warn' | 'ask'
 
 export interface AppNotification {
   id: string
