@@ -5,6 +5,7 @@ import { ListChips, PinTag, PriorityDot, StateBadge, StateIcon } from '@/compone
 import { PageContainer, PageHeader } from '@/components/page'
 import { Button } from '@/components/ui/button'
 import { PinButton } from '@/components/pin-button'
+import { ProcessNowButton } from '@/components/process-now-button'
 import { searchDefects } from '@/lib/defect'
 import { useUi } from '@/store/ui'
 import { cn } from 'cn'
@@ -73,6 +74,7 @@ export function SearchPage() {
                 </div>
               </div>
               <div className="flex flex-none items-center gap-2">
+                <ProcessNowButton defect={d} />
                 <PinButton defect={d} />
                 <ListChips lists={lists} defectId={d.id} />
                 <StateBadge defect={d} />

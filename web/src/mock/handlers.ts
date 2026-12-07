@@ -88,6 +88,7 @@ export const handlers = [
   /* 缺陷操作 */
   http.post('*/api/defects/:id/pause', ({ params }) => run(() => engine.pauseDefect(String(params.id)))),
   http.post('*/api/defects/:id/resume', ({ params }) => run(() => engine.resumeDefect(String(params.id)))),
+  http.post('*/api/defects/:id/process-now', ({ params }) => run(() => engine.processNow(String(params.id)))),
   http.post('*/api/defects/:id/pin', ({ params }) => run(() => engine.pinDefect(String(params.id)))),
   http.delete('*/api/defects/:id/pin', ({ params }) => run(() => engine.unpinDefect(String(params.id)))),
   http.post('*/api/defects/:id/recheck', ({ params }) => run(() => engine.recheck(String(params.id)))),

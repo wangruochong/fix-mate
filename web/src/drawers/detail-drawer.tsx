@@ -6,6 +6,7 @@ import { Tag } from '@/components/common/tag'
 import { Drawer } from '@/components/drawer'
 import { Button } from '@/components/ui/button'
 import { PinButton } from '@/components/pin-button'
+import { ProcessNowButton } from '@/components/process-now-button'
 import { feishuDefectUrl, timeAgo } from '@/lib/format'
 import { useUi } from '@/store/ui'
 import { ActionBar } from './detail/action-bar'
@@ -33,6 +34,7 @@ export function DetailDrawer() {
             <PriorityDot priority={defect.priority} />
             <PinTag defect={defect} />
             <span className="flex-1" />
+            <ProcessNowButton defect={defect} />
             <PinButton defect={defect} size="sm" label />
             {openUrl && (
               <Button

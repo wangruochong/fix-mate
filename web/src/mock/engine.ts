@@ -247,6 +247,27 @@ export class Engine {
     this.tick()
   }
 
+  /**
+   * 立即处理:暂停正在处理的缺陷(保存进度,稍后自动恢复),把这个缺陷放到置顶列表最前面并马上开始。
+   * 和「置顶」的区别:置顶追加到末尾、不打断置顶的缺陷;立即处理插到最前、打断一切。
+   */
+  processNow(id: string) {
+    const d = this.defect(id)
+    if (d.state === 'waiting_reply') throw new Error('正在等对方补充信息,不能立即处理。可以点「继续处理」用现有信息判断')
+    if (!['queued', 'paused', 'analyzing'].includes(d.state)) throw new Error('这个缺陷不需要处理')
+    this.pins = [{ kind: 'defect', id }, ...this.pins.filter((p) => !(p.kind === 'defect' && p.id === id))]
+    const cur = this.defects.find((x) => x.state === 'analyzing')
+    if (cur && cur.id !== id) {
+      this.pause(cur, 'preempted')
+      this.notify(`立即处理 ${id}`, `${cur.id} 已暂停并保存进度,稍后自动恢复`, 'warn', id)
+    } else this.notify(`立即处理 ${id}`, '已放到置顶列表最前面', 'ok', id, true)
+    if (d.state === 'paused') {
+      d.pause = undefined
+      d.state = 'queued'
+    }
+    this.tick()
+  }
+
   unpinDefect(id: string) {
     this.defect(id)
     this.pins = this.pins.filter((p) => !(p.kind === 'defect' && p.id === id))

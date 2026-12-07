@@ -149,6 +149,52 @@ describe('置顶缺陷', () => {
   })
 })
 
+describe('立即处理', () => {
+  const three = () => {
+    const e = blank()
+    const [a, b, c] = [e.simulateNewDefect(), e.simulateNewDefect(), e.simulateNewDefect()]
+    return { e, a: a.id, b: b.id, c: c.id }
+  }
+  it('暂停正在处理的缺陷(保存进度),把这个缺陷放到置顶列表最前面并马上开始', () => {
+    const { e, a, b } = three()
+    e.step() // a 走到第 1 步
+    e.processNow(b)
+    expect(d(e, b)).toMatchObject({ state: 'analyzing', pin: 'self' })
+    expect(d(e, a)).toMatchObject({ state: 'paused', step: 1, pause: { cause: 'preempted' } })
+    expect(order(e)[0]).toBe(b)
+  })
+  it('比「置顶」更靠前:已经置顶、正在处理的缺陷也会被打断,处理完立即处理的之后自动恢复', () => {
+    const { e, a, b, c } = three()
+    e.pinDefect(a) // a 置顶且正在处理
+    e.pinDefect(b)
+    e.processNow(c)
+    expect(d(e, c).state).toBe('analyzing')
+    expect(d(e, a)).toMatchObject({ state: 'paused', pause: { cause: 'preempted' } })
+    expect(order(e)).toEqual([c, a, b]) // 置顶列表:c、a、b
+    steps(e, 1) // c 是建议类,一步就被自动跳过
+    expect(d(e, a).state).toBe('analyzing') // 轮到置顶列表里的下一个:a 自动恢复
+  })
+  it('已经置顶的缺陷再立即处理:移到最前,不会重复', () => {
+    const { e, b, c } = three()
+    e.pinDefect(b)
+    e.pinDefect(c)
+    e.processNow(c)
+    expect(order(e).filter((x) => x === c)).toHaveLength(1)
+    expect(order(e)[0]).toBe(c)
+  })
+  it('用户暂停的缺陷也可以立即处理', () => {
+    const { e, a } = three()
+    e.pauseDefect(a)
+    e.processNow(a)
+    expect(d(e, a).state).toBe('analyzing')
+  })
+  it('等待补充的缺陷不能立即处理,已处理的也不行', () => {
+    const e = make()
+    expect(() => e.processNow('BUG-2486')).toThrow('等对方补充')
+    expect(() => e.processNow('BUG-2455')).toThrow('不需要处理')
+  })
+})
+
 describe('置顶清单', () => {
   const four = () => {
     const e = blank()

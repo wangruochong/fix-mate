@@ -9,6 +9,7 @@ import { Tag } from '@/components/common/tag'
 import { PageContainer } from '@/components/page'
 import { PinButton } from '@/components/pin-button'
 import { Button } from '@/components/ui/button'
+import { useReorderAnimation } from '@/components/use-reorder-animation'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import type { Defect } from '@/types/defect'
 import type { DefectList } from '@/types/list'
@@ -26,6 +27,7 @@ function DefectRow({ defect: d, index, flash }: { defect: Defect; index?: number
   return (
     <div
       id={`row-${d.id}`}
+      data-flip={d.id}
       role="button"
       tabIndex={0}
       onClick={() => openDetail(d.id)}
@@ -72,10 +74,12 @@ function DefectRow({ defect: d, index, flash }: { defect: Defect; index?: number
 /** 一个分组:标题、数量,可以折叠。空组不显示。 */
 function Group({ id, title, hint, defects, numbered = false, collapsible = false, flashId }: { id: string; title: string; hint: string; defects: Defect[]; numbered?: boolean; collapsible?: boolean; flashId?: string }) {
   const [open, setOpen] = useState(!collapsible)
+  const ref = useRef<HTMLElement>(null)
+  useReorderAnimation(ref, numbered ? defects.map((d) => d.id) : [])
   if (!defects.length) return null
   const Chevron = open ? ChevronDown : ChevronRight
   return (
-    <section id={id} aria-label={title} className="mb-5 scroll-mt-4">
+    <section ref={ref} id={id} aria-label={title} className="mb-5 scroll-mt-4">
       <button type="button" aria-expanded={open} disabled={!collapsible} onClick={() => setOpen(!open)} className="mb-2 flex w-full items-center gap-2 text-left disabled:cursor-default">
         {collapsible && <Chevron className="size-4 text-faint" />}
         <h2 className="text-[13.5px] font-semibold">{title}</h2>

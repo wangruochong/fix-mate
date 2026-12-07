@@ -17,6 +17,8 @@ test.beforeEach(async ({ page }) => {
   await page.evaluate(() => fetch('/api/dev/reset', { method: 'POST' }))
   await page.reload()
   await page.getByRole('heading', { name: '缺陷', exact: true }).waitFor()
+  // 重置数据会触发旧页面刷新数据,而它正好在被 reload 关掉,那几个请求会失败成 404。只检查重新加载之后的报错
+  errors = []
 })
 
 test.afterEach(() => {
@@ -223,6 +225,17 @@ test('置顶缺陷:追加到置顶列表末尾,在「处理中」里就排在已
   await expect(rows.nth(2)).toContainText('置顶')
   // 处理中的行从上到下带处理顺序的序号
   await expect(rows.nth(2).getByTitle('处理顺序')).toHaveText('3')
+})
+
+test('立即处理:暂停正在处理的缺陷,把这个缺陷放到置顶列表最前面', async ({ page }) => {
+  await row(page, '夜间模式下图表坐标轴标签看不清').click()
+  await page.getByRole('button', { name: '立即处理' }).click()
+  await page.keyboard.press('Escape')
+  const rows = page.locator('#group-working [id^="row-"]')
+  await expect(rows.nth(0)).toContainText('BUG-2438')
+  await expect(rows.nth(0)).toContainText('AI 处理中')
+  await expect(rows.nth(1)).toContainText('BUG-2476') // 原来正在处理的让位了,保存进度,稍后自动恢复
+  await expect(rows.nth(1)).toContainText('已暂停')
 })
 
 test('缺陷行右侧的置顶按钮:置顶、取消置顶', async ({ page }) => {

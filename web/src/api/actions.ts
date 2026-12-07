@@ -39,6 +39,8 @@ export const actions = {
 
   pauseDefect: (id: string) => call(`/defects/${id}/pause`),
   resumeDefect: (id: string) => call(`/defects/${id}/resume`),
+  /** 立即处理:暂停正在处理的缺陷,把这个缺陷放到置顶列表最前面并马上开始 */
+  processNow: (id: string) => call(`/defects/${id}/process-now`),
   /** 置顶/取消置顶一个缺陷:置顶的缺陷追加到置顶列表末尾,优先处理 */
   pinDefect: (id: string) => call(`/defects/${id}/pin`),
   unpinDefect: (id: string) => call(`/defects/${id}/pin`, 'DELETE'),
