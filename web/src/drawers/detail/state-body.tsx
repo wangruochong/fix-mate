@@ -161,7 +161,7 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
 /** 待复核:说明原因、给出缓存结论,并提供「立即复核」。 */
 function RecheckCard({ defect }: { defect: Defect }) {
   return (
-    <Card tone="info">
+    <Card tone="info" id="recheck-card">
       <CardTitle
         icon={RefreshCw}
         sub={defect.cached ? `生成于 ${clock(defect.cached.at)} · 基线 ${defect.cached.baseCommit}` : undefined}

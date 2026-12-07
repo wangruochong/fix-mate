@@ -1,4 +1,5 @@
-import { BellRing, Check, ChevronRight, Code2, ExternalLink, Play, RotateCcw, SkipForward, X } from 'lucide-react'
+import { BellRing, Check, ChevronRight, Code2, ExternalLink, Play, RefreshCw, RotateCcw, SkipForward, X } from 'lucide-react'
+import { cn } from 'cn'
 import { actions } from '@/api/actions'
 import { Button } from '@/components/ui/button'
 import { isFinal, STEPS } from '@/lib/defect'
@@ -60,6 +61,20 @@ function ReviewLinks({ defectId }: { defectId: string }) {
   )
 }
 
+/**
+ * 点了还不能点的「接受并发布」时,把用户带到该做的那一步:滚动到「此方案需要复核」卡片并让它脉动两下。
+ * (按钮是灰的,新用户不一定知道要先点「立即复核」。)
+ */
+function guideToRecheck() {
+  const card = document.getElementById('recheck-card')
+  if (!card) return
+  card.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  card.animate(
+    [{ boxShadow: '0 0 0 0 color-mix(in srgb, var(--primary) 0%, transparent)' }, { boxShadow: '0 0 0 5px color-mix(in srgb, var(--primary) 40%, transparent)' }, { boxShadow: '0 0 0 0 color-mix(in srgb, var(--primary) 0%, transparent)' }],
+    { duration: 800, iterations: 2, easing: 'ease-in-out' },
+  )
+}
+
 /** 底部固定操作栏,随缺陷状态变化。没有可做的操作时返回空。 */
 export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: DefectList[]; defects: Defect[] }) {
   const openDialog = useUi((s) => s.openDialog)
@@ -103,9 +118,16 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
 
   switch (defect.state) {
     case 'review': {
-      const blocked = !!defect.needsRecheck || !!defect.rechecking || accepting
+      const mustRecheck = !!defect.needsRecheck && !defect.rechecking && !accepting // 要先复核:按钮看起来是灰的但可以点,点了会指给用户看该做什么
+      const blocked = !!defect.rechecking || accepting // 复核中、接受中:真的不能点
       return (
         <Bar left={<ReviewLinks defectId={id} />}>
+          {mustRecheck && (
+            <span className="mr-1 inline-flex min-w-0 items-center gap-1 text-xs whitespace-nowrap text-primary-text">
+              <RefreshCw className="size-3.5" />
+              先复核才能接受
+            </span>
+          )}
           <Button variant="outline" onClick={() => openDialog({ kind: 'pass', defectId: id })}>
             <SkipForward />
             跳过
@@ -118,8 +140,10 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
             variant="good"
             size="lg"
             disabled={blocked}
+            aria-disabled={mustRecheck || blocked}
+            className={cn(mustRecheck && 'opacity-45')}
             title={acceptTitle(defect)}
-            onClick={() => openDialog({ kind: 'accept', defectId: id })}
+            onClick={() => (mustRecheck ? guideToRecheck() : openDialog({ kind: 'accept', defectId: id }))}
           >
             <Check />
             {defect.acceptError ? '重试接受' : '接受并发布'}

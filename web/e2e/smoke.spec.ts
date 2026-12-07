@@ -109,6 +109,22 @@ test('待审核时,「去审核」和「在编辑器中打开」在底部栏左�
   await expect(bar.getByRole('button', { name: '接受并发布' })).toHaveAttribute('title', /cherry-pick 到 main/)
 })
 
+test('需要复核时,「接受并发布」是灰的,但旁边有提示,点它会指到「立即复核」', async ({ page }) => {
+  await row(page, '登录失败时提示信息不准确').click()
+  const bar = page.locator('.flex-none.border-t')
+  await expect(bar.getByText('先复核才能接受')).toBeVisible()
+  const accept = bar.getByRole('button', { name: '接受并发布' })
+  await expect(accept).toBeDisabled() // 看起来和读起来都是不可用
+  await accept.click({ force: true }) // 但点它不是没反应:会滚到复核卡片并让它脉动
+  await expect.poll(() => page.locator('#recheck-card').evaluate((el) => el.getAnimations().length)).toBeGreaterThan(0)
+  await expect(page.getByRole('button', { name: '确认接受' })).toHaveCount(0) // 没有弹出接受确认框
+  // 复核之后提示消失,按钮可用
+  await page.getByRole('button', { name: '立即复核' }).click()
+  await expect(page.getByText('复核结果')).toBeVisible({ timeout: 10_000 })
+  await expect(bar.getByText('先复核才能接受')).toHaveCount(0)
+  await expect(accept).toBeEnabled()
+})
+
 test('点「去审核」「在编辑器中打开」后有明确反馈', async ({ page }) => {
   await row(page, '登录失败时提示信息不准确').click()
   const bar = page.locator('.flex-none.border-t')
