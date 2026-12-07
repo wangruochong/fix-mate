@@ -1,10 +1,10 @@
 import { Search } from 'lucide-react'
 import { useAppData } from '@/api/queries'
 import { EmptyBlock } from '@/components/common/feedback'
-import { ListChips, PriorityDot, StateBadge, StateIcon, UrgentTag } from '@/components/common/defect-bits'
+import { ListChips, PinTag, PriorityDot, StateBadge, StateIcon } from '@/components/common/defect-bits'
 import { PageContainer, PageHeader } from '@/components/page'
 import { Button } from '@/components/ui/button'
-import { UrgentButton } from '@/components/urgent-button'
+import { PinButton } from '@/components/pin-button'
 import { searchDefects } from '@/lib/defect'
 import { useUi } from '@/store/ui'
 import { cn } from 'cn'
@@ -22,7 +22,7 @@ export function SearchPage() {
 
   return (
     <PageContainer>
-      <PageHeader title="搜索" desc="按标题模糊搜索全部缺陷,不限于清单" />
+      <PageHeader title="搜索" desc="按标题模糊搜索全部缺陷" />
       <div className="mb-2.5 flex gap-2.5">
         <label className="flex h-11 flex-1 items-center gap-2.5 rounded-lg border bg-card px-3.5 text-faint focus-within:border-primary focus-within:ring-3 focus-within:ring-primary-soft">
           <Search className="size-[18px]" />
@@ -40,7 +40,7 @@ export function SearchPage() {
       </div>
 
       {!searched ? (
-        <EmptyBlock icon={Search} title="搜索任意缺陷" desc="输入标题关键词,找到后点开即可查看详情,或把它加入清单。" />
+        <EmptyBlock icon={Search} title="搜索任意缺陷" desc="输入标题关键词,找到后点开即可查看详情,或直接置顶。" />
       ) : results.length === 0 ? (
         <EmptyBlock icon={Search} title="没有找到相关缺陷" desc={`没有标题匹配「${searched}」的缺陷,换个关键词试试。`} />
       ) : (
@@ -65,7 +65,7 @@ export function SearchPage() {
                 <div className="flex items-center gap-2 text-xs">
                   <span className="font-mono text-xs text-muted-foreground">{d.id}</span>
                   <PriorityDot priority={d.priority} />
-                  <UrgentTag defect={d} lists={lists} />
+                  <PinTag defect={d} />
                 </div>
                 <div className="my-0.5 truncate text-[14.5px] font-semibold">{d.title}</div>
                 <div className="truncate text-xs text-faint">
@@ -73,9 +73,9 @@ export function SearchPage() {
                 </div>
               </div>
               <div className="flex flex-none items-center gap-2">
-                <UrgentButton defect={d} />
+                <PinButton defect={d} />
                 <ListChips lists={lists} defectId={d.id} />
-                <StateBadge defect={d} lists={lists} />
+                <StateBadge defect={d} />
               </div>
             </div>
           ))}

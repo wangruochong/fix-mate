@@ -1,19 +1,22 @@
-import { ChevronDown, ChevronRight, FolderOpen, GitBranch, MessageCircleQuestion, Pause, Play, Zap } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, FolderOpen, GitBranch, Layers, MessageCircleQuestion, Pause, Pencil, Pin, Play, Plus, Trash2, Zap } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { cn } from 'cn'
 import { actions } from '@/api/actions'
 import { useAppData, useSetup } from '@/api/queries'
 import { EmptyBlock } from '@/components/common/feedback'
-import { PriorityDot, StateBadge, StateIcon, UrgentTag } from '@/components/common/defect-bits'
+import { PinTag, PriorityDot, StateBadge, StateIcon } from '@/components/common/defect-bits'
 import { Tag } from '@/components/common/tag'
 import { PageContainer } from '@/components/page'
+import { PinButton } from '@/components/pin-button'
 import { Button } from '@/components/ui/button'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import type { Defect } from '@/types/defect'
+import type { DefectList } from '@/types/list'
+import { isUndone } from '@/types/defect'
 import { groupDefects, rowExtra, waitingBanner } from '@/lib/work'
 import { useUi } from '@/store/ui'
 
-function DefectRow({ defect: d }: { defect: Defect }) {
-  const { lists } = useAppData()
+function DefectRow({ defect: d, index, flash }: { defect: Defect; index?: number; flash?: boolean }) {
   const selected = useUi((s) => s.drawer?.kind === 'detail' && s.drawer.defectId === d.id)
   const openDetail = useUi((s) => s.openDetail)
   const stop = (fn: () => void) => (e: React.MouseEvent) => {
@@ -22,6 +25,7 @@ function DefectRow({ defect: d }: { defect: Defect }) {
   }
   return (
     <div
+      id={`row-${d.id}`}
       role="button"
       tabIndex={0}
       onClick={() => openDetail(d.id)}
@@ -29,14 +33,16 @@ function DefectRow({ defect: d }: { defect: Defect }) {
       className={cn(
         'mb-2 flex cursor-pointer items-center gap-3.5 rounded-lg border bg-card px-4 py-[13px] transition-colors hover:border-faint',
         selected && 'border-primary/40 bg-primary-soft hover:border-primary/40',
+        flash && 'ring-2 ring-primary/30 ring-offset-2',
       )}
     >
+      {index !== undefined && <span className="w-[18px] flex-none text-right font-mono text-xs text-faint" title="处理顺序">{index}</span>}
       <StateIcon state={d.state} />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2 text-xs">
           <span className="font-mono text-xs text-muted-foreground">{d.id}</span>
           <PriorityDot priority={d.priority} />
-          <UrgentTag defect={d} lists={lists} />
+          <PinTag defect={d} />
           {d.state === 'review' && d.needsRecheck && <Tag tone="warn">待复核</Tag>}
         </div>
         <div className="my-0.5 truncate text-[14.5px] font-semibold">{d.title}</div>
@@ -56,62 +62,128 @@ function DefectRow({ defect: d }: { defect: Defect }) {
             <Play />
           </Button>
         )}
-        <StateBadge defect={d} lists={lists} />
+        <PinButton defect={d} />
+        <StateBadge defect={d} />
       </div>
     </div>
   )
 }
 
 /** 一个分组:标题、数量,可以折叠。空组不显示。 */
-function Group({ id, title, hint, defects, collapsible = false, highlight = false }: { id: string; title: string; hint: string; defects: Defect[]; collapsible?: boolean; highlight?: boolean }) {
+function Group({ id, title, hint, defects, numbered = false, collapsible = false, flashId }: { id: string; title: string; hint: string; defects: Defect[]; numbered?: boolean; collapsible?: boolean; flashId?: string }) {
   const [open, setOpen] = useState(!collapsible)
   if (!defects.length) return null
   const Chevron = open ? ChevronDown : ChevronRight
   return (
-    <section id={id} aria-label={title} className={cn('mb-5 scroll-mt-4 rounded-lg', highlight && 'ring-2 ring-primary/30 ring-offset-4')}>
-      <button
-        type="button"
-        aria-expanded={open}
-        disabled={!collapsible}
-        onClick={() => setOpen(!open)}
-        className="mb-2 flex w-full items-center gap-2 text-left disabled:cursor-default"
-      >
+    <section id={id} aria-label={title} className="mb-5 scroll-mt-4">
+      <button type="button" aria-expanded={open} disabled={!collapsible} onClick={() => setOpen(!open)} className="mb-2 flex w-full items-center gap-2 text-left disabled:cursor-default">
         {collapsible && <Chevron className="size-4 text-faint" />}
         <h2 className="text-[13.5px] font-semibold">{title}</h2>
         <Tag tone="soft">{defects.length}</Tag>
         <span className="text-xs text-faint">{hint}</span>
       </button>
-      {open && defects.map((d) => <DefectRow key={d.id} defect={d} />)}
+      {open && defects.map((d, i) => <DefectRow key={d.id} defect={d} index={numbered ? i + 1 : undefined} flash={d.id === flashId} />)}
     </section>
   )
 }
 
-/** 缺陷页:回答「我现在有哪些缺陷、哪些要我做什么」。清单只是右上角一个可选的过滤器。 */
+/**
+ * 清单过滤器:选「全部缺陷」或某个清单,只看它里面的缺陷。
+ * 每个清单右侧有「置顶」按钮(置顶后清单里没处理完的缺陷都排到置顶区)、编辑和删除;底部可以新建清单。
+ */
+function ListFilter({ lists, current, undone }: { lists: DefectList[]; current?: DefectList; undone: number }) {
+  const setViewListId = useUi((s) => s.setViewListId)
+  const openEditor = useUi((s) => s.openEditor)
+  const openDialog = useUi((s) => s.openDialog)
+  const [open, setOpen] = useState(false)
+  const pick = (id: string | null) => {
+    setViewListId(id)
+    setOpen(false)
+  }
+  const iconBtn = 'grid size-7 flex-none place-items-center rounded-md text-faint hover:bg-subtle hover:text-foreground'
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger className="inline-flex h-8 items-center gap-2 rounded-md border bg-card px-3 text-[13px] hover:border-faint" aria-label="选择清单">
+        <Layers className="size-3.5 text-muted-foreground" />
+        {current ? current.name : '全部缺陷'}
+        {current?.pinned && <Pin className="size-3 text-urgent" />}
+        <ChevronDown className="size-3.5 text-muted-foreground" />
+      </PopoverTrigger>
+      <PopoverContent align="end" sideOffset={8} className="w-[380px] gap-0 overflow-hidden rounded-lg p-0 pb-1.5 shadow-pop">
+        <h5 className="px-3.5 pt-[11px] pb-2 text-xs font-semibold text-faint">只看哪些缺陷</h5>
+        <button type="button" onClick={() => pick(null)} className="mx-1.5 mb-1 flex w-[calc(100%-12px)] items-center gap-2.5 rounded-md px-2.5 py-[9px] text-left hover:bg-primary-soft">
+          <div className="min-w-0 flex-1">
+            <b className="block text-[13.5px] font-semibold">全部缺陷</b>
+            <span className="text-xs text-muted-foreground">{undone} 个没处理完</span>
+          </div>
+          {!current ? <Check className="size-4 text-primary" /> : <i className="w-4 flex-none" />}
+        </button>
+        {lists.map((l) => (
+          <div key={l.id} className="mx-1.5 mb-1 flex items-center gap-1 rounded-md pr-1 hover:bg-primary-soft">
+            <button type="button" onClick={() => pick(l.id)} className="flex min-w-0 flex-1 items-center gap-2.5 px-2.5 py-[9px] text-left">
+              <div className="min-w-0 flex-1">
+                <b className="block truncate text-[13.5px] font-semibold">{l.name}</b>
+                <span className="text-xs text-muted-foreground">{l.defectIds.length} 个缺陷{l.pinned && ' · 已置顶'}</span>
+              </div>
+              {current?.id === l.id ? <Check className="size-4 text-primary" /> : <i className="w-4 flex-none" />}
+            </button>
+            <button
+              type="button"
+              className={cn(iconBtn, l.pinned && 'text-urgent')}
+              title={l.pinned ? '取消置顶' : '置顶:里面没处理完的缺陷都优先处理'}
+              aria-label={`${l.pinned ? '取消置顶' : '置顶'}清单 ${l.name}`}
+              aria-pressed={l.pinned}
+              onClick={() => void (l.pinned ? actions.unpinList(l.id) : actions.pinList(l.id)).catch(() => {})}
+            >
+              <Pin className={cn('size-4', l.pinned && 'fill-current')} />
+            </button>
+            <button type="button" className={iconBtn} title="编辑清单" aria-label={`编辑清单 ${l.name}`} onClick={() => { setOpen(false); openEditor(l.id) }}>
+              <Pencil className="size-4" />
+            </button>
+            <button type="button" className={iconBtn} title="删除清单" aria-label={`删除清单 ${l.name}`} onClick={() => { setOpen(false); openDialog({ kind: 'deleteList', listId: l.id }) }}>
+              <Trash2 className="size-4" />
+            </button>
+          </div>
+        ))}
+        <div className="mt-1 border-t px-1.5 pt-1.5">
+          <Button variant="ghost" size="sm" className="w-full justify-start" onClick={() => { setOpen(false); openEditor() }}>
+            <Plus />
+            新建清单
+          </Button>
+        </div>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+/** 缺陷页:缺陷按「待审核 / 处理中 / 已处理」分组。处理中从上到下就是处理顺序;清单只是可选的筛选和整体置顶。 */
 export function DefectsPage() {
   const { defects, lists } = useAppData()
   const setup = useSetup().data
   const viewListId = useUi((s) => s.viewListId)
-  const setViewListId = useUi((s) => s.setViewListId)
   const detailOpen = useUi((s) => s.drawer?.kind === 'detail')
   const go = useUi((s) => s.go)
-  const [flash, setFlash] = useState(false)
+  const [flashId, setFlashId] = useState<string>()
   const flashTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
 
   const filter = lists.find((l) => l.id === viewListId)
   const g = groupDefects(defects, lists, viewListId)
-  const shown = g.needsYou.length + g.ai.length + g.waiting.length + g.done.length
-  const banner = waitingBanner(g.waiting)
+  const shown = g.review.length + g.working.length + g.done.length
+  const banner = waitingBanner(g.working)
   const settings = setup?.settings
   const autoOn = settings?.autoProcess ?? true
+  const undone = defects.filter(isUndone).length
 
   const showWaiting = () => {
-    document.getElementById('group-waiting')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    setFlash(true)
+    const target = g.working.find((d) => d.state === 'waiting_reply')
+    if (!target) return
+    document.getElementById(`row-${target.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    setFlashId(target.id)
     clearTimeout(flashTimer.current)
-    flashTimer.current = setTimeout(() => setFlash(false), 1600)
+    flashTimer.current = setTimeout(() => setFlashId(undefined), 1600)
   }
 
-  const undone = shown - g.done.length
+  const left = shown - g.done.length
   return (
     <PageContainer>
       <div className="pt-[30px] pb-[18px]">
@@ -119,7 +191,7 @@ export function DefectsPage() {
           <div>
             <h1 className="mb-0.5 text-2xl font-bold tracking-[0.2px]">缺陷</h1>
             <div className="text-muted-foreground">
-              {undone > 0 ? `${undone} 个还没处理完` : '都处理完了'}
+              {left > 0 ? `${left} 个还没处理完` : '都处理完了'}
               {filter && `(只看「${filter.name}」)`}
             </div>
           </div>
@@ -143,24 +215,7 @@ export function DefectsPage() {
           {autoOn ? `自动处理已开启 · 今天 ${setup?.autoToday ?? 0}/${settings?.autoDailyLimit ?? 10}` : '自动处理已关闭'}
         </button>
         <span className="flex-1" />
-        {lists.length > 0 && (
-          <label className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
-            清单
-            <select
-              aria-label="只看某个清单"
-              className="h-7 rounded-md border border-input bg-card px-2 text-[12.5px] text-foreground"
-              value={filter?.id ?? ''}
-              onChange={(e) => setViewListId(e.target.value || null)}
-            >
-              <option value="">全部缺陷</option>
-              {lists.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
+        <ListFilter lists={lists} current={filter} undone={undone} />
       </div>
 
       {banner && (
@@ -175,16 +230,15 @@ export function DefectsPage() {
         </div>
       )}
 
-      <Group id="group-needs-you" title="需要你处理" hint="待审核,或需要你继续" defects={g.needsYou} />
-      <Group id="group-ai" title="AI 正在处理" hint="不用管,会按到达顺序处理" defects={g.ai} />
-      <Group id="group-waiting" title="等对方回复" hint="已在评论区提问,等对方补充" defects={g.waiting} highlight={flash} />
+      <Group id="group-review" title="待审核" hint="AI 修好了,等你审核" defects={g.review} />
+      <Group id="group-working" title="处理中" hint="从上到下就是处理顺序,置顶的排在前面" defects={g.working} numbered flashId={flashId} />
       <Group id="group-done" title="已处理" hint="已接受、已拒绝或已跳过" defects={g.done} collapsible />
 
       {shown === 0 && (
         <EmptyBlock
           icon={Zap}
           title={filter ? '这个清单里还没有缺陷' : '没有待处理的缺陷'}
-          desc={filter ? '去「清单」页编辑它,或在缺陷详情里把缺陷加进来。' : '新缺陷会自动出现在这里并开始处理。'}
+          desc={filter ? '在清单的编辑里加入缺陷,或在缺陷详情里把缺陷加进来。' : '新缺陷会自动出现在这里并开始处理。'}
         />
       )}
     </PageContainer>

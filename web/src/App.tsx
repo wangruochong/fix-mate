@@ -6,19 +6,16 @@ import { AcceptDialog } from '@/dialogs/accept-dialog'
 import { DeleteListDialog } from '@/dialogs/delete-list-dialog'
 import { PassDialog } from '@/dialogs/pass-dialog'
 import { RejectDialog } from '@/dialogs/reject-dialog'
-import { UrgentDialog } from '@/dialogs/urgent-dialog'
 import { DetailDrawer } from '@/drawers/detail-drawer'
 import { ListEditor } from '@/drawers/list-editor'
 import { DebugPanel } from '@/layout/debug-panel'
 import { Rail } from '@/layout/rail'
-import { UrgentBar } from '@/layout/urgent-bar'
 import { DefectsPage } from '@/pages/defects-page'
-import { ListsPage } from '@/pages/lists-page'
 import { SearchPage } from '@/pages/search-page'
 import { OnboardPage, SettingsPage } from '@/pages/settings-page'
 import { useUi } from '@/store/ui'
 
-const PAGES = { work: DefectsPage, lists: ListsPage, search: SearchPage, settings: SettingsPage, onboard: OnboardPage }
+const PAGES = { work: DefectsPage, search: SearchPage, settings: SettingsPage, onboard: OnboardPage }
 
 /** 引擎在运行之后才能用的主界面。 */
 function Workspace() {
@@ -53,7 +50,6 @@ function Workspace() {
     <div className="flex h-screen">
       {view !== 'onboard' && <Rail />}
       <div className="flex min-w-0 flex-1 flex-col">
-        {view !== 'onboard' && <UrgentBar />}
         <main id="page-scroll" className="flex-1 overflow-auto">
           <Page />
         </main>
@@ -63,7 +59,6 @@ function Workspace() {
       <AcceptDialog />
       <RejectDialog />
       <PassDialog />
-      <UrgentDialog />
       <DeleteListDialog />
       <Toaster />
       {import.meta.env.DEV && <DebugPanel />}

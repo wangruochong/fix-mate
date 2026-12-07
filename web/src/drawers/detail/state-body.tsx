@@ -1,23 +1,24 @@
 import { AlertTriangle, Check, Clock, Flame, MessageCircleQuestion, Pause, RefreshCw, SkipForward, X } from 'lucide-react'
 import { actions } from '@/api/actions'
+import { useSetup } from '@/api/queries'
 import { Card, CardTitle, Mono, Note, Spinner } from '@/components/common/feedback'
 import { Rich } from '@/components/common/rich'
 import { Stepper } from '@/components/common/stepper'
 import { Tag } from '@/components/common/tag'
 import { Button } from '@/components/ui/button'
 import { ACCEPT_STEP_NAMES } from '@/lib/accept'
-import { isQueuedLive, STEPS } from '@/lib/defect'
-import { partialResult, queuedInfo } from '@/lib/detail'
+import { STEPS } from '@/lib/defect'
+import { partialResult } from '@/lib/detail'
+import { queuePosition } from '@/lib/work'
 import { clock, timeAgo } from '@/lib/format'
 import { cn } from 'cn'
 import type { Defect, WaitInfo } from '@/types/defect'
-import type { DefectList } from '@/types/list'
 import { FixCards } from './fix-cards'
 
 const SKELETON = 'my-2 h-3 animate-shimmer rounded-sm bg-[linear-gradient(90deg,var(--subtle),var(--panel-2),var(--subtle))] bg-[length:200%_100%]'
 
 /** 详情主体里随状态变化的部分。描述、所属清单等公共部分在 detail-drawer 里。 */
-export function StateBody({ defect, lists, defectMap }: { defect: Defect; lists: DefectList[]; defectMap: Map<string, Defect> }) {
+export function StateBody({ defect, defects }: { defect: Defect; defects: Defect[] }) {
   const step = defect.step ?? 0
   switch (defect.state) {
     case 'review':
@@ -45,7 +46,7 @@ export function StateBody({ defect, lists, defectMap }: { defect: Defect; lists:
             <Card tone="info">
               <CardTitle icon={RefreshCw}>已同步最新代码</CardTitle>
               <p className="opacity-90">
-                紧急修复已合入 main。AI 已把这个缺陷的临时分支变基到最新 main,并结合之前保存的中间结果快速复核,然后从暂停处继续。
+                最新代码已合入 main。AI 已把这个缺陷的临时分支变基到最新 main,并结合之前保存的中间结果快速复核,然后从暂停处继续。
               </p>
             </Card>
           )}
@@ -66,8 +67,8 @@ export function StateBody({ defect, lists, defectMap }: { defect: Defect; lists:
           <Stepper cur={step} paused />
           {defect.pause?.cause === 'preempted' && (
             <Card tone="info">
-              <CardTitle icon={Flame}>被紧急缺陷打断</CardTitle>
-              <p className="opacity-90">AI 去处理更紧急的缺陷了,已保存这个缺陷的进度。紧急缺陷处理完后会自动恢复,不需要手动操作。</p>
+              <CardTitle icon={Flame}>给置顶的缺陷让位</CardTitle>
+              <p className="opacity-90">AI 去处理你置顶的缺陷了,已保存这个缺陷的进度。置顶的缺陷处理完后会自动恢复,不需要手动操作。</p>
             </Card>
           )}
           {defect.pause?.note && step < 2 && (
@@ -95,7 +96,7 @@ export function StateBody({ defect, lists, defectMap }: { defect: Defect; lists:
       return defect.wait ? <WaitingCard wait={defect.wait} /> : null
 
     case 'queued':
-      return <QueuedCard defect={defect} lists={lists} defectMap={defectMap} />
+      return <QueuedCard defect={defect} defects={defects} />
 
     case 'passed':
       return (
@@ -230,29 +231,22 @@ function WaitingCard({ wait: w }: { wait: WaitInfo }) {
   )
 }
 
-/** 排队中:区分在活跃清单里、所在清单未开始或在排队、不在任何清单里几种情况。 */
-function QueuedCard({ defect, lists, defectMap }: { defect: Defect; lists: DefectList[]; defectMap: Map<string, Defect> }) {
-  const info = queuedInfo(defect, lists, defectMap)
-  if (info.kind === 'active') {
-    return (
-      <Card>
-        <CardTitle icon={Clock}>排队中</CardTitle>
-        <p className="opacity-90">「{info.list.name}」正在按顺序处理,前面还有 {info.ahead} 个缺陷,轮到它时会自动开始。</p>
-      </Card>
-    )
-  }
-  if (info.kind === 'unlisted') {
-    return (
-      <Card>
-        <CardTitle icon={Clock}>排队中</CardTitle>
-        <p className="opacity-90">它不在任何清单里,由自动处理排队,按到达顺序轮到它时会自动开始。想优先处理,可以点「立即处理」或把它加进清单。</p>
-      </Card>
-    )
-  }
+/** 排队中:说明排第几、为什么还没开始。 */
+function QueuedCard({ defect, defects }: { defect: Defect; defects: Defect[] }) {
+  const autoOn = useSetup().data?.settings.autoProcess ?? true
+  const pos = queuePosition(defects, defect.id)
   return (
     <Card>
-      <CardTitle icon={Clock}>{isQueuedLive(lists, defect.id) ? '排队中' : '未开始'}</CardTitle>
-      <p className="opacity-90">{info.text}</p>
+      <CardTitle icon={Clock} sub={pos > 0 ? `处理顺序第 ${pos} 个` : undefined}>
+        排队中
+      </CardTitle>
+      <p className="opacity-90">
+        {defect.pin
+          ? `已${defect.pin === 'list' ? '随清单' : ''}置顶,排在置顶缺陷之后依次处理,前面还有 ${Math.max(pos - 1, 0)} 个缺陷。`
+          : autoOn
+            ? `按到达顺序处理,前面还有 ${Math.max(pos - 1, 0)} 个缺陷,轮到它时会自动开始。想让它先做,可以置顶。`
+            : '自动处理已关闭,所以不会自动开始。置顶它,或在设置里打开自动处理。'}
+      </p>
     </Card>
   )
 }

@@ -1,4 +1,4 @@
-import { Bell, Bug, Layers, Search, Settings, type LucideIcon } from 'lucide-react'
+import { Bell, Bug, Search, Settings, type LucideIcon } from 'lucide-react'
 import { cn } from 'cn'
 import { actions } from '@/api/actions'
 import { useAppData, useNotifications } from '@/api/queries'
@@ -70,7 +70,7 @@ function Notifications() {
   )
 }
 
-/** 左侧竖栏:缺陷、搜索两个主页签(缺陷上的数字是要你处理的个数),下方一条横线,线下是清单、通知和设置。清单是可选的组织工具,所以放在线下。 */
+/** 左侧竖栏:缺陷、搜索两个主页签(缺陷上的数字是要你处理的个数),下方一条横线,线下是通知和设置。清单是缺陷页里的可选筛选,没有单独的页签。 */
 export function Rail() {
   const view = useUi((s) => s.view)
   const go = useUi((s) => s.go)
@@ -86,7 +86,6 @@ export function Rail() {
       {tab('work', '缺陷', Bug, needsYouCount(defects))}
       {tab('search', '搜索', Search)}
       <div className="my-2 h-px w-[34px] bg-border" />
-      {tab('lists', '清单', Layers)}
       <Notifications />
       {tab('settings', '设置', Settings)}
       <div className="flex-1" />

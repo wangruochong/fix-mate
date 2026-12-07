@@ -1,15 +1,13 @@
 import { ExternalLink, MessageSquare, X } from 'lucide-react'
 import { useAppData, useSetup } from '@/api/queries'
 import { Card, CardTitle } from '@/components/common/feedback'
-import { PriorityDot, StateBadge } from '@/components/common/defect-bits'
+import { PinTag, PriorityDot, StateBadge } from '@/components/common/defect-bits'
 import { Tag } from '@/components/common/tag'
 import { Drawer } from '@/components/drawer'
 import { Button } from '@/components/ui/button'
-import { UrgentButton } from '@/components/urgent-button'
-import { isInUrgent } from '@/lib/defect'
+import { PinButton } from '@/components/pin-button'
 import { feishuDefectUrl, timeAgo } from '@/lib/format'
 import { useUi } from '@/store/ui'
-import { isUndone } from '@/types/defect'
 import { ActionBar } from './detail/action-bar'
 import { ListBox } from './detail/list-box'
 import { StateBody } from './detail/state-body'
@@ -18,7 +16,7 @@ import { StateBody } from './detail/state-body'
 export function DetailDrawer() {
   const drawer = useUi((s) => s.drawer)
   const closeDrawer = useUi((s) => s.closeDrawer)
-  const { lists, defectMap } = useAppData()
+  const { lists, defects, defectMap } = useAppData()
   const open = drawer?.kind === 'detail'
   const defect = open ? defectMap.get(drawer.defectId) : undefined
   // 链接的域名和空间来自后端(已登录的飞书和设置里的空间),没有对应页面时不显示按钮
@@ -31,11 +29,11 @@ export function DetailDrawer() {
         <>
           <div className="flex flex-none items-center gap-2.5 border-b px-5 py-[13px]">
             <span className="font-mono text-xs text-muted-foreground">{defect.id}</span>
-            <StateBadge defect={defect} lists={lists} />
+            <StateBadge defect={defect} />
             <PriorityDot priority={defect.priority} />
-            {isInUrgent(lists, defect.id) && isUndone(defect) && <Tag tone="urgent">紧急</Tag>}
+            <PinTag defect={defect} />
             <span className="flex-1" />
-            <UrgentButton defect={defect} />
+            <PinButton defect={defect} size="sm" label />
             {openUrl && (
               <Button
                 variant="outline"
@@ -80,11 +78,11 @@ export function DetailDrawer() {
                 <p className="opacity-90">{defect.description}</p>
               </Card>
 
-              <StateBody defect={defect} lists={lists} defectMap={defectMap} />
+              <StateBody defect={defect} defects={defects} />
             </div>
           </div>
 
-          <ActionBar defect={defect} lists={lists} defectMap={defectMap} />
+          <ActionBar defect={defect} lists={lists} defects={defects} />
         </>
       )}
     </Drawer>

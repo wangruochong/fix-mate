@@ -1,4 +1,4 @@
-import { Bell, Bot, Code2, FolderOpen, GitCompare, MessageCircleQuestion, MessageSquare, PartyPopper, Plus, RefreshCw, Rocket, Trash2, User, Zap } from 'lucide-react'
+import { Bell, Bot, Code2, FolderOpen, GitCompare, MessageCircleQuestion, MessageSquare, Plus, RefreshCw, Rocket, Trash2, User, Zap } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { notify } from '@/lib/toast'
@@ -333,9 +333,6 @@ function SettingsForm({ setup }: { setup: SetupState }) {
       <Section>
         <SettingRow icon={Bell} title="收到新缺陷时通知" desc="应用内弹窗和通知列表">
           <Switch label="收到新缺陷时通知" checked={saved.notifyNewDefect} onCheckedChange={(v) => toggle({ notifyNewDefect: v })} />
-        </SettingRow>
-        <SettingRow icon={PartyPopper} title="清单处理完成时通知" desc="当前清单里的缺陷都处理完后提醒你">
-          <Switch label="清单处理完成时通知" checked={saved.notifyListDone} onCheckedChange={(v) => toggle({ notifyListDone: v })} />
         </SettingRow>
       </Section>
 

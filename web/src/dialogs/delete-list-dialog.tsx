@@ -21,18 +21,15 @@ export function DeleteListDialog() {
   if (target && target !== last) setLast(target)
   const list = target ?? last
 
-  const onlyHere = list ? list.defectIds.filter((id) => lists.filter((l) => l.defectIds.includes(id)).length === 1).length : 0
-
   async function confirm() {
     if (!list) return
     const { viewListId, setViewListId } = useUi.getState()
-    const others = lists.filter((l) => l.id !== list.id)
     try {
       await actions.deleteList(list.id)
     } catch {
       return
     }
-    if (viewListId === list.id) setViewListId((others.find((l) => l.state === 'running') ?? others[0])?.id ?? null)
+    if (viewListId === list.id) setViewListId(null)
     closeDialog()
   }
 
@@ -44,12 +41,11 @@ export function DeleteListDialog() {
             <DialogHeader>
               <DialogTitle className="text-[17px]">删除清单「{list.name}」?</DialogTitle>
               <DialogDescription>
-                {list.urgent ? `${list.defectIds.length} 个缺陷 · 插队处理` : `${list.defectIds.length} 个缺陷 · 创建于 ${shortDate(list.createdAt)}`}
+                {list.defectIds.length} 个缺陷 · 创建于 {shortDate(list.createdAt)}
                 。缺陷本身不会被删除。
               </DialogDescription>
             </DialogHeader>
-            {onlyHere > 0 && <Note className="mt-0">其中 {onlyHere} 个缺陷只属于这个清单,删除后它们会变成「未入清单」。</Note>}
-            {list.state === 'running' && <Note className="mt-0">这个清单正在处理中,删除后正在修复的缺陷会被暂停并保存进度。</Note>}
+            {list.pinned && <Note className="mt-0">这个清单已置顶,删除后里面的缺陷不再置顶,回到按到达顺序处理(单独置顶过的除外)。</Note>}
             <DialogFooter className="-mx-4 -mb-4 border-t-0 bg-transparent">
               <Button variant="outline" onClick={closeDialog}>
                 取消

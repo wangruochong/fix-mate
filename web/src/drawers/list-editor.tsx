@@ -17,7 +17,6 @@ import {
   filterCount,
   filterDefects,
   hiddenSelectedCount,
-  listedIds,
   selectAllVisible,
   toggleItem,
   type EditorFilter,
@@ -54,14 +53,9 @@ function EditorBody({ params, onClose }: { params: EditDrawer; onClose: () => vo
   const { defects, lists } = useAppData()
   const editing = params.listId ? lists.find((l) => l.id === params.listId) : undefined
 
-  const [name, setName] = useState(() => editing?.name ?? (params.preset === 'unlisted' ? '未归类缺陷' : ''))
+  const [name, setName] = useState(() => editing?.name ?? '')
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => {
-    if (editing) return new Set(editing.defectIds)
-    if (params.preset === 'unlisted') {
-      const listed = listedIds(lists)
-      return new Set(defects.filter((d) => !listed.has(d.id)).map((d) => d.id))
-    }
-    return new Set()
+    return editing ? new Set(editing.defectIds) : new Set()
   })
   const [filter, setFilter] = useState<EditorFilter>(emptyFilter)
   const [filterOpen, setFilterOpen] = useState(true)

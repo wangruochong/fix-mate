@@ -1,8 +1,8 @@
 import { Check, Clock, MessageCircleQuestion, Pause, SkipForward, X } from 'lucide-react'
 import { cn } from 'cn'
-import { isInUrgent, isQueuedLive, PRIORITY_COLOR, STATE_LABEL } from '@/lib/defect'
-import { isUndone, type Defect, type DefectState, type Priority } from '@/types/defect'
-import type { DefectList, ListState } from '@/types/list'
+import { PRIORITY_COLOR, STATE_LABEL } from '@/lib/defect'
+import type { Defect, DefectState, Priority } from '@/types/defect'
+import type { DefectList } from '@/types/list'
 import { Spinner } from './feedback'
 import { Tag } from './tag'
 
@@ -81,30 +81,15 @@ const STATE_TONE = {
   rejected: 'bad',
 } as const
 
-/** 缺陷状态标签。排队中但所在清单还没开始时,显示「未开始」(仍是同一个状态)。 */
-export function StateBadge({ defect, lists }: { defect: Pick<Defect, 'id' | 'state'>; lists: DefectList[] }) {
-  const label = defect.state === 'queued' && !isQueuedLive(lists, defect.id) ? '未开始' : STATE_LABEL[defect.state]
-  return <Tag tone={STATE_TONE[defect.state]}>{label}</Tag>
+/** 缺陷状态标签。 */
+export function StateBadge({ defect }: { defect: Pick<Defect, 'state'> }) {
+  return <Tag tone={STATE_TONE[defect.state]}>{STATE_LABEL[defect.state]}</Tag>
 }
 
-const LIST_LABEL: Record<ListState, string> = { pending: '待处理', queued: '排队中', running: '处理中', done: '处理完成' }
-
-/** 清单状态标签。紧急清单为空时显示「空闲」;待处理且有进度时用琥珀色提示是暂停过的。 */
-export function ListBadge({ list, hasProgress }: { list: DefectList; hasProgress?: boolean }) {
-  const idle = list.urgent && list.defectIds.length === 0
-  const tone = list.state === 'running' ? 'soft' : list.state === 'done' ? 'good' : list.state === 'pending' && hasProgress ? 'warn' : 'gray'
-  return (
-    <Tag tone={tone}>
-      {list.state === 'running' && <i className="size-1.5 animate-pulse-dot rounded-full bg-current" />}
-      {idle ? '空闲' : LIST_LABEL[list.state]}
-    </Tag>
-  )
-}
-
-/** 缺陷所属清单的标签,最多显示 max 个,不在任何清单里显示「自动处理」(由自动处理队列排队,不需要清单)。 */
+/** 缺陷所属清单的标签,最多显示 max 个;不在任何清单里就不显示(清单是可选的)。 */
 export function ListChips({ lists, defectId, max = 2 }: { lists: DefectList[]; defectId: string; max?: number }) {
   const mine = lists.filter((l) => l.defectIds.includes(defectId))
-  if (!mine.length) return <Tag tone="soft">自动处理</Tag>
+  if (!mine.length) return null
   return (
     <>
       {mine.slice(0, max).map((l) => (
@@ -117,8 +102,8 @@ export function ListChips({ lists, defectId, max = 2 }: { lists: DefectList[]; d
   )
 }
 
-/** 紧急标签:在紧急清单里且还没处理完的缺陷才显示。 */
-export function UrgentTag({ defect, lists }: { defect: Pick<Defect, 'id' | 'state'>; lists: DefectList[] }) {
-  if (!isInUrgent(lists, defect.id) || !isUndone(defect)) return null
-  return <Tag tone="urgent">紧急</Tag>
+/** 置顶标签:自己被置顶是「置顶」,因为所在清单被置顶是「随清单置顶」。 */
+export function PinTag({ defect }: { defect: Pick<Defect, 'pin'> }) {
+  if (!defect.pin) return null
+  return <Tag tone="urgent">{defect.pin === 'list' ? '随清单置顶' : '置顶'}</Tag>
 }

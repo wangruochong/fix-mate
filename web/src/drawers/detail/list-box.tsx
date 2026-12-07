@@ -1,4 +1,4 @@
-import { Layers, Minus, Plus, Zap } from 'lucide-react'
+import { Layers, Minus, Plus } from 'lucide-react'
 import { useState } from 'react'
 import { actions } from '@/api/actions'
 import { Tag } from '@/components/common/tag'
@@ -6,11 +6,10 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { listsOf } from '@/lib/defect'
 import { shortDate } from '@/lib/format'
-import { useUi } from '@/store/ui'
 import type { Defect } from '@/types/defect'
 import type { DefectList } from '@/types/list'
 
-const listMeta = (l: DefectList) => (l.urgent ? `${l.defectIds.length} 个缺陷 · 插队处理` : `${l.defectIds.length} 个缺陷 · 创建于 ${shortDate(l.createdAt)}`)
+const listMeta = (l: DefectList) => `${l.defectIds.length} 个缺陷 · 创建于 ${shortDate(l.createdAt)}`
 
 /** 缺陷所属清单:不在任何清单时提示并可添加;在清单里时可从清单删除。 */
 export function ListBox({ defect, lists }: { defect: Defect; lists: DefectList[] }) {
@@ -18,10 +17,10 @@ export function ListBox({ defect, lists }: { defect: Defect; lists: DefectList[]
   if (!mine.length) {
     return (
       <div className="flex items-center gap-3 rounded-lg border bg-card px-[15px] py-3">
-        <Zap className="size-5 text-muted-foreground" />
+        <Layers className="size-5 text-muted-foreground" />
         <div className="min-w-0 flex-1">
-          <b className="block text-[13px]">由自动处理排队</b>
-          <span className="text-xs text-muted-foreground">不在清单里也会按到达顺序自动处理。想集中或优先处理,可以加进清单(可选)</span>
+          <b className="block text-[13px]">不在任何清单里</b>
+          <span className="text-xs text-muted-foreground">清单是可选的,不影响处理。想把相关缺陷归在一起、或一起置顶时,可以加进清单</span>
         </div>
         <ListPicker mode="add" defect={defect} lists={lists} />
       </div>
@@ -48,7 +47,7 @@ export function ListBox({ defect, lists }: { defect: Defect; lists: DefectList[]
 /** 选择清单的弹层:add 列出还没加入的清单,remove 列出已加入的清单。 */
 function ListPicker({ mode, defect, lists }: { mode: 'add' | 'remove'; defect: Defect; lists: DefectList[] }) {
   const [open, setOpen] = useState(false)
-  const options = mode === 'add' ? lists.filter((l) => !l.urgent && !l.defectIds.includes(defect.id)) : listsOf(lists, defect.id)
+  const options = mode === 'add' ? lists.filter((l) => !l.defectIds.includes(defect.id)) : listsOf(lists, defect.id)
 
   const pick = (l: DefectList) => {
     setOpen(false)
@@ -56,9 +55,6 @@ function ListPicker({ mode, defect, lists }: { mode: 'add' | 'remove'; defect: D
       void actions.addToList(l.id, defect.id)
       return
     }
-    const { viewListId, view, addGhost } = useUi.getState()
-    // 从正在查看的清单里删除时,先保留一行,侧栏关闭后再消失
-    if (l.id === viewListId && view === 'work') addGhost(defect.id, l.defectIds.indexOf(defect.id))
     void actions.removeFromList(l.id, defect.id)
   }
 

@@ -1,8 +1,8 @@
 import { BellRing, Check, ChevronRight, Code2, ExternalLink, Pause, Play, RotateCcw, SkipForward, X } from 'lucide-react'
 import { actions } from '@/api/actions'
 import { Button } from '@/components/ui/button'
-import { isFinal, listsOf, STEPS } from '@/lib/defect'
-import { nextReviewFor, queuedInfo } from '@/lib/detail'
+import { isFinal, STEPS } from '@/lib/defect'
+import { nextReviewFor } from '@/lib/detail'
 import { useUi } from '@/store/ui'
 import { OpenButton } from './open-button'
 import type { Defect } from '@/types/defect'
@@ -61,7 +61,7 @@ function ReviewLinks({ defectId }: { defectId: string }) {
 }
 
 /** 底部固定操作栏,随缺陷状态变化。没有可做的操作时返回空。 */
-export function ActionBar({ defect, lists, defectMap }: { defect: Defect; lists: DefectList[]; defectMap: Map<string, Defect> }) {
+export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: DefectList[]; defects: Defect[] }) {
   const openDialog = useUi((s) => s.openDialog)
   const openDetail = useUi((s) => s.openDetail)
   const viewListId = useUi((s) => s.viewListId)
@@ -73,16 +73,16 @@ export function ActionBar({ defect, lists, defectMap }: { defect: Defect; lists:
 
   // 已跳过、已拒绝:信息补充后(或 AI 判断错了)可以重新处理。已接受的已经 push 并打了包,不能重来
   const canReprocess = defect.state === 'passed' || defect.state === 'rejected'
-  // 终态之后,如果同一清单里还有待审核的缺陷,引导去下一个
+  // 终态之后,如果还有待审核的缺陷,引导去下一个
   if (isFinal(defect)) {
-    const r = nextReviewFor(defect, lists, defectMap, viewListId)
+    const r = nextReviewFor(defect, defects, lists, viewListId)
     if (!r && !canReprocess) return null
     return (
       <Bar
         hint={
           canReprocess || !r
             ? '在飞书补充信息后,点「重新处理」,会按飞书上的最新内容从头再来一遍'
-            : `「${r.list.name}」还有 ${r.count} 个待审核的缺陷`
+            : `${r.list ? `「${r.list.name}」里` : ''}还有 ${r.count} 个待审核的缺陷`
         }
       >
         {canReprocess && (
@@ -138,25 +138,16 @@ export function ActionBar({ defect, lists, defectMap }: { defect: Defect; lists:
         </Bar>
       )
 
-    case 'paused': {
-      const mine = listsOf(lists, id)
-      const live = mine.some((l) => l.state === 'running' || l.state === 'queued')
-      if (defect.pause?.cause === 'preempted' && live) return <Bar hint="紧急处理完成后会自动恢复,无需手动操作" />
+    case 'paused':
+      if (defect.pause?.cause === 'preempted') return <Bar hint="置顶的缺陷处理完后会自动恢复,无需手动操作" />
       return (
-        <Bar
-          hint={
-            mine.length
-              ? `继续后从「${STEPS[defect.step ?? 0]}」接着处理,不会重复已完成的步骤`
-              : `继续后重新排队,由自动处理从「${STEPS[defect.step ?? 0]}」接着处理`
-          }
-        >
+        <Bar hint={`继续后从「${STEPS[defect.step ?? 0]}」接着处理,不会重复已完成的步骤`}>
           <Button onClick={() => void actions.resumeDefect(id)}>
             <Play />
             继续修复
           </Button>
         </Bar>
       )
-    }
 
     case 'waiting_reply':
       return (
@@ -176,18 +167,8 @@ export function ActionBar({ defect, lists, defectMap }: { defect: Defect; lists:
         </Bar>
       )
 
-    case 'queued': {
-      const info = queuedInfo(defect, lists, defectMap)
-      if (info.kind !== 'listed' || !info.startLabel) return null
-      return (
-        <Bar hint="开始后,AI 会按清单顺序逐个修复">
-          <Button onClick={() => void actions.startList(info.list.id)}>
-            <Play />
-            {info.startLabel}「{info.list.name}」
-          </Button>
-        </Bar>
-      )
-    }
+    case 'queued':
+      return <Bar hint="按处理顺序轮到它时会自动开始,想让它先做可以置顶" />
   }
   return null
 }
