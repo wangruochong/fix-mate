@@ -123,7 +123,7 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
       return (
         <Bar left={<ReviewLinks defectId={id} />}>
           {mustRecheck && (
-            <span className="mr-1 inline-flex min-w-0 items-center gap-1 text-xs whitespace-nowrap text-primary-text">
+            <span className="mr-1 inline-flex min-w-0 items-center gap-1 text-xs whitespace-nowrap text-danger">
               <RefreshCw className="size-3.5" />
               先复核才能接受
             </span>
