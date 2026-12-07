@@ -9,14 +9,11 @@ const hours = (h: number) => h * 60
 const days = (d: number) => d * 24 * 60
 const later = (minutes: number) => new Date(Date.now() + minutes * MIN).toISOString()
 
-/** 内部私有的清单记录:on 表示用户已点开始且没暂停,seq 是排队顺序。界面看到的清单状态由它们和缺陷状态推导。 */
+/** 内部私有的清单记录。清单只是一个可选的分组;置顶状态在引擎的置顶列表里,不在这里。 */
 export interface ListRecord {
   id: string
   name: string
-  urgent?: boolean
   createdAt: string
-  on: boolean
-  seq: number
   defectIds: string[]
 }
 
@@ -333,30 +330,19 @@ export const seedDefects = (): Defect[] => [
 ]
 
 export const seedLists = (): ListRecord[] => [
-  { id: 'L-URGENT', name: '紧急', urgent: true, createdAt: ago(days(30)), on: true, seq: 0, defectIds: [] },
   {
     id: 'L-0001',
     name: '本周迭代',
     createdAt: ago(days(10)),
-    on: true,
-    seq: 1,
     defectIds: ['BUG-2455', 'BUG-2450', 'BUG-2481', 'BUG-2462', 'BUG-2476', 'BUG-2469', 'SUG-1120'],
   },
-  {
-    id: 'L-0002',
-    name: '账号体系改版',
-    createdAt: ago(days(11)),
-    on: false,
-    seq: 2,
-    defectIds: ['BUG-2481', 'BUG-2462', 'TST-0933'],
-  },
-  {
-    id: 'L-0003',
-    name: '待跟进',
-    createdAt: ago(days(15)),
-    on: true,
-    seq: 3,
-    defectIds: ['SUG-1103', 'BUG-2450'],
-  },
-  { id: 'L-0004', name: '待跟进', createdAt: ago(days(13)), on: false, seq: 0, defectIds: ['BUG-2431'] },
+  { id: 'L-0002', name: '账号体系改版', createdAt: ago(days(11)), defectIds: ['BUG-2481', 'BUG-2462', 'TST-0933'] },
+  { id: 'L-0003', name: '待跟进', createdAt: ago(days(15)), defectIds: ['SUG-1103', 'BUG-2450'] },
+  { id: 'L-0004', name: '待跟进', createdAt: ago(days(13)), defectIds: ['BUG-2431'] },
+]
+
+/** 初始的置顶列表:演示数据里置顶了正在处理的缺陷和排在它后面的一个,让一打开就能看到置顶的样子。 */
+export const seedPins = () => [
+  { kind: 'defect' as const, id: 'BUG-2476' },
+  { kind: 'defect' as const, id: 'BUG-2469' },
 ]

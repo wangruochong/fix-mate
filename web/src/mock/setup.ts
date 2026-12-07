@@ -21,7 +21,6 @@ const defaults: AppSettings = {
   autoDailyLimit: 10,
   askCreator: true,
   notifyNewDefect: true,
-  notifyListDone: true,
 }
 
 let settings: AppSettings = { ...defaults }

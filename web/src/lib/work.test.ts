@@ -1,59 +1,27 @@
 import { describe, expect, it } from 'vitest'
 import type { Defect } from '@/types/defect'
 import type { DefectList } from '@/types/list'
-import {
-  firstReview,
-  groupDefects,
-  needsYouCount,
-  orderWithGhosts,
-  pausedHighlight,
-  pickViewList,
-  rowExtra,
-  urgentSummary,
-  waitingBanner,
-  waitSummary,
-} from './work'
+import { groupDefects, needsYouCount, queuePosition, rowExtra, waitingBanner, waitSummary } from './work'
 
 const d = (id: string, state: Defect['state'], extra: Partial<Defect> = {}): Defect => ({
   id, title: id, type: 'Bug', priority: 'Major', requirement: 'r', version: 'v', reporter: 'x',
   createdAt: '2026-11-01T00:00:00Z', description: '', state, ...extra,
 })
-const l = (id: string, state: DefectList['state']): DefectList => ({ id, name: id, createdAt: '', defectIds: [], state })
 
 describe('缺陷页辅助', () => {
-  it('firstReview 取第一个待审核并可排除', () => {
-    const ds = [d('a', 'accepted'), d('b', 'review'), d('c', 'review')]
-    expect(firstReview(ds)?.id).toBe('b')
-    expect(firstReview(ds, 'b')?.id).toBe('c')
-  })
-  it('被移出的缺陷插回原来的位置', () => {
-    expect(orderWithGhosts(['a', 'c'], { b: 1 })).toEqual(['a', 'b', 'c'])
-    expect(orderWithGhosts(['a'], { z: 9 })).toEqual(['a', 'z'])
-    expect(orderWithGhosts(['a', 'b'], { b: 0 })).toEqual(['a', 'b'])
-  })
-  it('清单选择:选中的 > 处理中的 > 第一个', () => {
-    const ls = [l('x', 'pending'), l('y', 'running'), l('z', 'done')]
-    expect(pickViewList(ls, 'z')?.id).toBe('z')
-    expect(pickViewList(ls, 'nope')?.id).toBe('y')
-    expect(pickViewList([l('x', 'pending')], null)?.id).toBe('x')
-    expect(pickViewList([], null)).toBeUndefined()
-  })
   it('进度说明', () => {
     expect(rowExtra(d('a', 'analyzing', { step: 1 }))).toBe(' · 基于 main 建临时分支…')
     expect(rowExtra(d('a', 'paused', { step: 2, pause: { cause: 'user', at: '' } }))).toBe(' · 暂停于「修改代码并提交」')
-    expect(rowExtra(d('a', 'paused', { pause: { cause: 'preempted', at: '' } }))).toBe(' · 紧急插队,已暂停')
+    expect(rowExtra(d('a', 'paused', { pause: { cause: 'preempted', at: '' } }))).toBe(' · 让位给置顶缺陷,已暂停')
     expect(rowExtra(d('a', 'queued'))).toBe('')
   })
-  it('暂停高亮优先用户手动暂停的', () => {
-    const ds = [d('a', 'paused', { pause: { cause: 'preempted', at: '' } }), d('b', 'paused', { pause: { cause: 'user', at: '' } })]
-    expect(pausedHighlight(ds)?.id).toBe('b')
-    expect(pausedHighlight([d('c', 'queued')])).toBeUndefined()
-  })
-  it('紧急提示条信息', () => {
-    const s = urgentSummary([d('a', 'queued'), d('b', 'analyzing'), d('c', 'review')])
-    expect(s.left.map((x) => x.id)).toEqual(['a', 'b'])
-    expect(s.current.id).toBe('b')
-    expect(s.ready?.id).toBe('c')
+  it('queuePosition 只数没处理完的缺陷,已处理的不占位置', () => {
+    const ds = [d('a', 'analyzing'), d('x', 'accepted'), d('b', 'queued'), d('c', 'waiting_reply')]
+    expect(queuePosition(ds, 'a')).toBe(1)
+    expect(queuePosition(ds, 'b')).toBe(2)
+    expect(queuePosition(ds, 'c')).toBe(3)
+    expect(queuePosition(ds, 'x')).toBe(0)
+    expect(queuePosition(ds, 'nope')).toBe(0)
   })
 })
 
@@ -65,25 +33,21 @@ const wait = (round: number, askedAgoH: number, name = '张德宁'): Defect['wai
 })
 const paused = (cause: 'user' | 'preempted') => ({ cause, at: '2026-11-01T00:00:00Z' })
 
-describe('缺陷页按「需要我做什么」分组', () => {
+describe('缺陷页分组:待审核、处理中、已处理', () => {
   const ids = (ds: Defect[]) => ds.map((x) => x.id)
 
-  it('球在你手里的:待审核、你手动暂停的、出错暂停的', () => {
-    const g = groupDefects([d('r', 'review'), d('p', 'paused', { pause: paused('user') })], [])
-    expect(ids(g.needsYou)).toEqual(['r', 'p'])
+  it('待审核:AI 修好了,等你审核', () => {
+    expect(ids(groupDefects([d('r', 'review'), d('q', 'queued')], []).review)).toEqual(['r'])
   })
-  it('AI 在做的:处理中、排队中、被插队打断(会自动恢复)的', () => {
-    const g = groupDefects([d('a', 'analyzing'), d('q', 'queued'), d('x', 'paused', { pause: paused('preempted') })], [])
-    expect(ids(g.ai)).toEqual(['a', 'q', 'x'])
-    expect(g.needsYou).toEqual([])
+  it('处理中:处理中、排队中、已暂停(不管谁暂停的)、等待补充都在这一组,靠状态标签区分', () => {
+    const g = groupDefects(
+      [d('a', 'analyzing'), d('q', 'queued'), d('u', 'paused', { pause: paused('user') }), d('x', 'paused', { pause: paused('preempted') }), d('w', 'waiting_reply', { wait: wait(1, 3) })],
+      [],
+    )
+    expect(ids(g.working)).toEqual(['a', 'q', 'u', 'x', 'w'])
+    expect(g.review).toEqual([])
   })
-  it('球在别人手里的:等待补充,单独一组', () => {
-    const g = groupDefects([d('w', 'waiting_reply', { wait: wait(1, 3) })], [])
-    expect(ids(g.waiting)).toEqual(['w'])
-    expect(g.needsYou).toEqual([])
-    expect(g.ai).toEqual([])
-  })
-  it('已处理的:已接受、已拒绝、已跳过', () => {
+  it('已处理:已接受、已拒绝、已跳过', () => {
     const g = groupDefects([d('a', 'accepted'), d('r', 'rejected'), d('s', 'passed')], [])
     expect(ids(g.done)).toEqual(['a', 'r', 's'])
   })
@@ -92,23 +56,19 @@ describe('缺陷页按「需要我做什么」分组', () => {
       d('5', 'paused', { pause: paused('user') }), d('6', 'paused', { pause: paused('preempted') }),
       d('7', 'accepted'), d('8', 'rejected'), d('9', 'passed')]
     const g = groupDefects(all, [])
-    expect([...g.needsYou, ...g.ai, ...g.waiting, ...g.done].map((x) => x.id).sort()).toEqual(ids(all).sort())
+    expect([...g.review, ...g.working, ...g.done].map((x) => x.id).sort()).toEqual(ids(all).sort())
   })
-  it('紧急缺陷排在各组的最前面', () => {
-    const urgent: DefectList = { ...l('U', 'running'), urgent: true, defectIds: ['b'] }
-    const g = groupDefects([d('a', 'queued'), d('b', 'queued'), d('c', 'queued')], [urgent])
-    expect(ids(g.ai)).toEqual(['b', 'a', 'c'])
+  it('每组内部保持传入的顺序:处理中从上到下就是处理顺序(后端已经排好,前端不重排)', () => {
+    expect(ids(groupDefects([d('z', 'queued', { pin: 'self' }), d('a', 'queued'), d('m', 'queued')], []).working)).toEqual(['z', 'a', 'm'])
   })
-  it('只看某个清单时,只显示里面的缺陷,其余按原来的分组', () => {
-    const list: DefectList = { ...l('L', 'running'), defectIds: ['a'] }
-    const g = groupDefects([d('a', 'queued'), d('b', 'queued')], [list], 'L')
-    expect(ids(g.ai)).toEqual(['a'])
+  it('只看某个清单时,只显示里面的缺陷,相对顺序不变,所有分组都按同样的规则', () => {
+    const list: DefectList = { id: 'L', name: 'L', createdAt: '', pinned: false, defectIds: ['c', 'a', 'r'] }
+    const g = groupDefects([d('a', 'queued'), d('b', 'queued'), d('c', 'queued'), d('r', 'review')], [list], 'L')
+    expect(ids(g.working)).toEqual(['a', 'c']) // 清单里的顺序不影响处理顺序,仍按全局顺序
+    expect(ids(g.review)).toEqual(['r'])
   })
   it('过滤用的清单不存在时当作「全部」,不会显示成空白页', () => {
-    expect(ids(groupDefects([d('a', 'queued')], [], 'gone').ai)).toEqual(['a'])
-  })
-  it('每组内部保持传入的顺序(自动处理按到达顺序)', () => {
-    expect(ids(groupDefects([d('z', 'queued'), d('a', 'queued')], []).ai)).toEqual(['z', 'a'])
+    expect(ids(groupDefects([d('a', 'queued')], [], 'gone').working)).toEqual(['a'])
   })
 })
 

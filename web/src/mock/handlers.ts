@@ -75,9 +75,8 @@ export const handlers = [
     return run(() => engine.updateList(String(params.id), body))
   }),
   http.delete('*/api/lists/:id', ({ params }) => run(() => engine.deleteList(String(params.id)))),
-  http.post('*/api/lists/:id/start', ({ params }) => run(() => engine.startList(String(params.id)))),
-  http.post('*/api/lists/:id/pause', ({ params }) => run(() => engine.pauseList(String(params.id)))),
-  http.post('*/api/lists/:id/prioritize', ({ params }) => run(() => engine.jumpList(String(params.id)))),
+  http.post('*/api/lists/:id/pin', ({ params }) => run(() => engine.pinList(String(params.id)))),
+  http.delete('*/api/lists/:id/pin', ({ params }) => run(() => engine.unpinList(String(params.id)))),
   http.post('*/api/lists/:id/defects', async ({ params, request }) => {
     const body = (await request.json()) as { defectId: string }
     return run(() => engine.addToList(String(params.id), body.defectId))
@@ -89,10 +88,8 @@ export const handlers = [
   /* 缺陷操作 */
   http.post('*/api/defects/:id/pause', ({ params }) => run(() => engine.pauseDefect(String(params.id)))),
   http.post('*/api/defects/:id/resume', ({ params }) => run(() => engine.resumeDefect(String(params.id)))),
-  http.post('*/api/defects/:id/urgent', async ({ params, request }) => {
-    const body = (await request.json()) as { position: 'front' | 'back' }
-    return run(() => engine.addUrgent(String(params.id), body.position))
-  }),
+  http.post('*/api/defects/:id/pin', ({ params }) => run(() => engine.pinDefect(String(params.id)))),
+  http.delete('*/api/defects/:id/pin', ({ params }) => run(() => engine.unpinDefect(String(params.id)))),
   http.post('*/api/defects/:id/recheck', ({ params }) => run(() => engine.recheck(String(params.id)))),
   http.post('*/api/defects/:id/accept', ({ params }) => run(() => engine.accept(String(params.id)))), // 假接口不模拟提交信息
   http.post('*/api/defects/:id/reject', async ({ params, request }) => {

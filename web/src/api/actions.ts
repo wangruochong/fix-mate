@@ -28,9 +28,9 @@ export interface ListInput {
 
 /** 所有会改变后端状态的操作。业务规则都在后端,这里只负责发请求。 */
 export const actions = {
-  startList: (id: string) => call(`/lists/${id}/start`),
-  pauseList: (id: string) => call(`/lists/${id}/pause`),
-  prioritizeList: (id: string) => call(`/lists/${id}/prioritize`),
+  /** 置顶/取消置顶一个清单:清单里没处理完的缺陷都排到置顶区 */
+  pinList: (id: string) => call(`/lists/${id}/pin`),
+  unpinList: (id: string) => call(`/lists/${id}/pin`, 'DELETE'),
   createList: (input: ListInput) => call<{ id: string }>('/lists', 'POST', input),
   updateList: (id: string, input: ListInput) => call(`/lists/${id}`, 'PATCH', input),
   deleteList: (id: string) => call(`/lists/${id}`, 'DELETE'),
@@ -39,7 +39,9 @@ export const actions = {
 
   pauseDefect: (id: string) => call(`/defects/${id}/pause`),
   resumeDefect: (id: string) => call(`/defects/${id}/resume`),
-  setUrgent: (id: string, position: 'front' | 'back') => call(`/defects/${id}/urgent`, 'POST', { position }),
+  /** 置顶/取消置顶一个缺陷:置顶的缺陷追加到置顶列表末尾,优先处理 */
+  pinDefect: (id: string) => call(`/defects/${id}/pin`),
+  unpinDefect: (id: string) => call(`/defects/${id}/pin`, 'DELETE'),
   recheck: (id: string) => call(`/defects/${id}/recheck`),
   accept: (id: string, prefix = '') => call(`/defects/${id}/accept`, 'POST', { prefix }),
   reject: (id: string, input: { keepChanges: boolean; reason?: string }) => call(`/defects/${id}/reject`, 'POST', input),

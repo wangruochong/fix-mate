@@ -1,9 +1,7 @@
-import { listHasProgress } from '@/lib/defect'
 import { isUndone, type Defect, type Fix, type PauseCause } from '@/types/defect'
 import type { AppNotification, NotificationKind, ServerEvent } from '@/types/events'
-import type { DefectList, ListState } from '@/types/list'
-import { activeList, listState, toApiLists } from './derive'
-import { seedDefects, seedLists, type ListRecord } from './seed'
+import type { DefectList } from '@/types/list'
+import { seedDefects, seedLists, seedPins, type ListRecord } from './seed'
 
 /** AI 每推进一步的间隔。 */
 export const STEP_INTERVAL = 1600
@@ -31,12 +29,18 @@ const NUDGE_GAP = DAY
 export interface EngineOptions {
   random?: () => number
   now?: () => number
-  /** 种子里没有入清单的排队缺陷,是否放进自动处理队列(测试想要一个干净的自动队列时关掉) */
-  autoBacklog?: boolean
+  /** 不放种子数据,从一个空的引擎开始(测试想要干净的初始状态时用) */
+  blank?: boolean
+}
+
+/** 置顶列表里的一项:单个缺陷,或一个清单(清单被置顶期间,里面没处理完的缺陷都算置顶)。 */
+interface Pin {
+  kind: 'defect' | 'list'
+  id: string
 }
 
 /**
- * 浏览器内的模拟后端:保存全部数据,实现清单调度、紧急插队、暂停恢复、接受流程等业务规则。
+ * 浏览器内的模拟后端:保存全部数据,实现处理顺序(置顶 + 到达顺序)、暂停恢复、接受流程等业务规则。
  * 真实后端用 Python 实现同一份接口,界面不需要改动。
  */
 export class Engine {
@@ -46,12 +50,11 @@ export class Engine {
   /** 模拟 main 分支的版本号,每接受一个缺陷加一 */
   mainRev = 0
 
-  private seqN = 3
   private listSeq = 4
   private notifySeq = 0
   private newN = 0
-  private lastActiveId: string | null | undefined
-  private lastStates = new Map<string, ListState>()
+  /** 置顶列表,按置顶的先后顺序。处理顺序 = 正在处理的 + 置顶列表 + 其余按到达顺序 */
+  private pins: Pin[] = []
   private accepting = new Set<string>()
   /** 缺陷暂停时 main 的版本,恢复时用来判断是否要同步最新 main(不对外暴露) */
   private pausedAtRev = new Map<string, number>()
@@ -59,43 +62,36 @@ export class Engine {
   private timer: ReturnType<typeof setInterval> | undefined
   private random: () => number
   private now: () => number
-  private autoBacklog: boolean
-  /** 自动处理队列:按到达顺序排队,优先级最低(用户的清单和紧急清单都排在它前面)。不是清单,不在清单页出现。 */
-  private autoQueue: string[] = []
+  private blank: boolean
   private autoOn = true
   private autoLimit = 10
   private autoToday = 0
   private askCreator = true
-  /** 用户手动「继续处理」/ 对方回复后继续的缺陷:不再占用每日额度 */
+  /** 用户手动「继续处理」/ 对方回复后继续的缺陷:不受总开关和每日额度限制 */
   private forced = new Set<string>()
   private nudgedAt = new Map<string, number>()
 
   constructor(opts: EngineOptions = {}) {
     this.random = opts.random ?? Math.random
     this.now = opts.now ?? Date.now
-    this.autoBacklog = opts.autoBacklog ?? true
+    this.blank = opts.blank ?? false
     this.reset()
   }
 
   /* ---------- 基础 ---------- */
 
   reset() {
-    this.defects = seedDefects()
-    this.lists = seedLists()
+    this.defects = this.blank ? [] : seedDefects()
+    this.lists = this.blank ? [] : seedLists()
+    this.pins = this.blank ? [] : seedPins()
     this.notifications = []
     this.mainRev = 0
-    this.seqN = 3
     this.listSeq = 4
     this.newN = 0
-    this.lastActiveId = undefined
-    this.lastStates.clear()
     this.accepting.clear()
     this.forced.clear()
     this.nudgedAt.clear()
     this.autoToday = 0
-    this.autoQueue = this.autoBacklog
-      ? this.defects.filter((d) => d.state === 'queued' && this.listsOf(d.id).length === 0).map((d) => d.id)
-      : []
     this.tick()
   }
 
@@ -123,10 +119,6 @@ export class Engine {
     return new Date(this.now()).toISOString()
   }
 
-  private byId() {
-    return new Map(this.defects.map((d) => [d.id, d]))
-  }
-
   private get(id: string) {
     return this.defects.find((d) => d.id === id)
   }
@@ -141,26 +133,6 @@ export class Engine {
     const d = this.get(id)
     if (!d) throw new Error(`缺陷不存在:${id}`)
     return d
-  }
-
-  private listsOf(id: string) {
-    return this.lists.filter((l) => l.defectIds.includes(id))
-  }
-
-  private urgent() {
-    return this.lists.find((l) => l.urgent)!
-  }
-
-  private state(l: ListRecord) {
-    return listState(l, this.lists, this.byId())
-  }
-
-  private active() {
-    return activeList(this.lists, this.byId())
-  }
-
-  private defectsOf(l: ListRecord) {
-    return l.defectIds.map((id) => this.get(id)).filter((d): d is Defect => !!d)
   }
 
   private notify(title: string, body: string, kind: NotificationKind, defectId?: string, quiet = false) {
@@ -184,24 +156,54 @@ export class Engine {
 
   /* ---------- 查询 ---------- */
 
-  getDefects() {
-    return this.defects
+  /**
+   * 缺陷的处理顺序:正在处理的排第一,其次是置顶列表(单个缺陷、被置顶清单里没处理完的缺陷),
+   * 最后其余缺陷按到达顺序。只包含没处理完的缺陷;已处理的缺陷不在其中。
+   */
+  queue(): Defect[] {
+    const undone = this.defects.filter(isUndone)
+    const seen = new Set<string>()
+    const out: Defect[] = []
+    const add = (d: Defect | undefined) => {
+      if (d && isUndone(d) && !seen.has(d.id)) {
+        seen.add(d.id)
+        out.push(d)
+      }
+    }
+    undone.filter((d) => d.state === 'analyzing').forEach(add)
+    for (const pin of this.pins) {
+      if (pin.kind === 'defect') add(this.get(pin.id))
+      else this.lists.find((l) => l.id === pin.id)?.defectIds.forEach((id) => add(this.get(id)))
+    }
+    ;[...undone].sort((a, b) => a.createdAt.localeCompare(b.createdAt)).forEach(add)
+    return out
+  }
+
+  /** 这个缺陷是不是被置顶了:自己置顶,还是因为所在清单被置顶。 */
+  private pinOf(d: Defect): 'self' | 'list' | undefined {
+    if (this.pins.some((p) => p.kind === 'defect' && p.id === d.id)) return 'self'
+    const viaList = this.pins.some((p) => p.kind === 'list' && this.lists.find((l) => l.id === p.id)?.defectIds.includes(d.id))
+    return viaList ? 'list' : undefined
+  }
+
+  /** 全部缺陷:没处理完的按处理顺序排在前面,已处理的在后面,每个带上自己的置顶情况。 */
+  getDefects(): Defect[] {
+    const queued = this.queue()
+    const ids = new Set(queued.map((d) => d.id))
+    return [...queued, ...this.defects.filter((d) => !ids.has(d.id))].map((d) => {
+      const pin = isUndone(d) ? this.pinOf(d) : undefined
+      if (pin) d.pin = pin
+      else delete d.pin
+      return d
+    })
   }
 
   getLists(): DefectList[] {
-    return toApiLists(this.lists, this.defects)
+    return this.lists.map((l) => ({ id: l.id, name: l.name, createdAt: l.createdAt, defectIds: [...l.defectIds], pinned: this.pins.some((p) => p.kind === 'list' && p.id === l.id) }))
   }
 
   getNotifications() {
     return this.notifications
-  }
-
-  /** 还在自动处理队列里的缺陷:没处理完、也没被加进任何清单。 */
-  getAutoQueue() {
-    return this.autoQueue.filter((id) => {
-      const d = this.get(id)
-      return d !== undefined && isUndone(d) && this.listsOf(id).length === 0
-    })
   }
 
   getAutoStatus() {
@@ -234,56 +236,49 @@ export class Engine {
     this.changed()
   }
 
-  /* ---------- 清单 ---------- */
+  /* ---------- 清单:只是一个可选的分组,用来筛选缺陷和整体置顶 ---------- */
 
-  /** 开始或继续一个清单:排到处理队列队尾,不打断正在处理的清单。 */
-  startList(id: string) {
-    const l = this.list(id)
-    const before = this.state(l)
-    if (before === 'running' || before === 'queued') return
-    const resumed = listHasProgress(this.defectsOf(l))
-    l.on = true
-    l.seq = ++this.seqN
+  /** 置顶一个缺陷:追加到置顶列表末尾,马上开始处理(正在处理的非置顶缺陷会让位,进度已保存)。 */
+  pinDefect(id: string) {
+    const d = this.defect(id)
+    if (!isUndone(d)) throw new Error('已处理完的缺陷不需要置顶')
+    if (!this.pins.some((p) => p.kind === 'defect' && p.id === id)) this.pins.push({ kind: 'defect', id })
+    this.notify(`已置顶 ${id}`, '会排在其它置顶缺陷之后处理', 'ok', undefined, true)
     this.tick()
-    const after = this.state(l)
-    const a = this.active()
-    if (after === 'running') this.notify(`${resumed ? '继续' : '开始'}处理「${l.name}」`, 'AI 会按顺序逐个修复', 'new', undefined, true)
-    else if (after === 'queued' && a) this.notify(`「${l.name}」已加入处理队列`, `前面还有「${a.name}」,轮到后会自动开始`, 'new', undefined, true)
   }
 
-  pauseList(id: string, silent = false) {
-    const l = this.list(id)
-    l.on = false
-    for (const d of this.defectsOf(l)) if (d.state === 'analyzing') this.pause(d, 'user')
-    if (!silent) {
-      this.notify(`已暂停「${l.name}」`, '进度已保存,继续时从暂停处接着处理', 'skip', undefined, true)
-      this.tick()
-    }
+  unpinDefect(id: string) {
+    this.defect(id)
+    this.pins = this.pins.filter((p) => !(p.kind === 'defect' && p.id === id))
+    this.notify(`已取消置顶 ${id}`, '回到按到达顺序处理', 'skip', undefined, true)
+    this.tick()
   }
 
-  /** 让清单插到队首,正在处理的清单暂时让位。对待处理的清单等于开始并插队。 */
-  jumpList(id: string) {
+  /** 置顶一个清单:里面所有没处理完的缺陷都置顶,排在置顶列表末尾。清单保持置顶期间,之后加进来的缺陷也算置顶。 */
+  pinList(id: string) {
     const l = this.list(id)
-    const a = this.active()
-    const seqs = this.lists.filter((x) => x.on && !x.urgent).map((x) => x.seq)
-    const min = seqs.length ? Math.min(...seqs) : 1
-    l.on = true
-    l.seq = min - 1
+    if (!this.pins.some((p) => p.kind === 'list' && p.id === id)) this.pins.push({ kind: 'list', id })
+    this.notify(`已置顶「${l.name}」`, `里面没处理完的缺陷会优先处理`, 'ok', undefined, true)
     this.tick()
-    this.notify(`已优先处理「${l.name}」`, a && a !== l ? `「${a.name}」暂时让位,进度已保存` : 'AI 会按顺序逐个修复', 'new', undefined, true)
+  }
+
+  unpinList(id: string) {
+    const l = this.list(id)
+    this.pins = this.pins.filter((p) => !(p.kind === 'list' && p.id === id))
+    this.notify(`已取消置顶「${l.name}」`, '单独置顶过的缺陷不受影响', 'skip', undefined, true)
+    this.tick()
   }
 
   createList(input: { name: string; defectIds: string[] }) {
     const id = `L-${String(++this.listSeq).padStart(4, '0')}`
-    this.lists.push({ id, name: input.name.trim(), createdAt: this.iso(), on: false, seq: 0, defectIds: [...input.defectIds] })
-    this.notify(`已创建清单「${input.name.trim()}」`, `${input.defectIds.length} 个缺陷 · 点击卡片即可查看并开始处理`, 'ok', undefined, true)
+    this.lists.push({ id, name: input.name.trim(), createdAt: this.iso(), defectIds: [...input.defectIds] })
+    this.notify(`已创建清单「${input.name.trim()}」`, `${input.defectIds.length} 个缺陷`, 'ok', undefined, true)
     this.tick()
     return id
   }
 
   updateList(id: string, input: { name: string; defectIds: string[] }) {
     const l = this.list(id)
-    if (l.urgent) throw new Error('紧急清单不能编辑')
     l.name = input.name.trim()
     l.defectIds = [...input.defectIds]
     this.notify(`已保存「${l.name}」`, `${l.defectIds.length} 个缺陷`, 'ok', undefined, true)
@@ -292,32 +287,17 @@ export class Engine {
 
   deleteList(id: string) {
     const l = this.list(id)
-    if (l.urgent) throw new Error('紧急清单不能删除')
-    if (this.state(l) === 'running') this.pauseList(id, true)
     this.lists = this.lists.filter((x) => x.id !== id)
-    this.notify(`已删除清单「${l.name}」`, '清单里的缺陷仍可以在搜索中找到', 'skip', undefined, true)
+    this.pins = this.pins.filter((p) => !(p.kind === 'list' && p.id === id))
+    this.notify(`已删除清单「${l.name}」`, '清单里的缺陷仍然在,会照常处理', 'skip', undefined, true)
     this.tick()
   }
 
   addToList(listId: string, defectId: string) {
     const l = this.list(listId)
-    const d = this.defect(defectId)
-    const was = this.state(l)
-    const wasUndone = isUndone(d)
+    this.defect(defectId)
     if (!l.defectIds.includes(defectId)) l.defectIds.push(defectId)
-    // 处理完成的清单加入新的未处理缺陷后,自动排到队尾
-    if (was === 'done' && wasUndone && l.on) l.seq = ++this.seqN
-    const now = this.state(l)
-    let msg = defectId
-    if (was === 'done' && wasUndone) {
-      msg =
-        now === 'running'
-          ? '清单已自动重新开始处理,AI 会处理新加入的缺陷'
-          : now === 'queued'
-            ? '清单重新进入处理队列,轮到后会自动处理'
-            : '清单保持暂停,继续后会处理它'
-    } else if (now === 'running') msg = '已排到清单末尾,会按顺序处理'
-    this.notify(`已添加到「${l.name}」`, msg, 'ok', undefined, true)
+    this.notify(`已添加到「${l.name}」`, defectId, 'ok', undefined, true)
     this.tick()
   }
 
@@ -341,49 +321,19 @@ export class Engine {
     }
   }
 
+  /** 暂停:保存进度,不会被自动恢复,要用户点继续。 */
   pauseDefect(id: string) {
-    const d = this.defect(id)
-    const running = this.listsOf(id).find((l) => this.state(l) === 'running')
-    if (running) {
-      this.pauseList(running.id)
-    } else {
-      this.pause(d, 'user')
-      this.changed()
-    }
+    this.pause(this.defect(id), 'user')
+    this.tick()
   }
 
+  /** 继续:重新排队,不受总开关和每日额度限制。 */
   resumeDefect(id: string) {
-    const ls = this.listsOf(id)
-    const l =
-      ls.find((x) => this.state(x) === 'pending') ??
-      ls.find((x) => ['running', 'queued'].includes(this.state(x))) ??
-      ls[0]
-    if (l) this.startList(l.id)
-    else this.resumeAuto(id)
-  }
-
-  /** 自动处理队列里的缺陷被暂停后,用户点继续:重新排队,不再占额度。 */
-  private resumeAuto(id: string) {
     const d = this.defect(id)
     if (d.state !== 'paused') return
     d.pause = undefined
     d.state = 'queued'
     this.forced.add(id)
-    this.tick()
-  }
-
-  /** 立即处理:加入紧急清单。front 会打断当前的紧急缺陷,back 排在紧急队列后面。 */
-  addUrgent(id: string, position: 'front' | 'back') {
-    const u = this.urgent()
-    if (position === 'front') u.defectIds = [id, ...u.defectIds.filter((x) => x !== id)]
-    else if (!u.defectIds.includes(id)) u.defectIds.push(id)
-    u.on = true
-    if (position === 'front') {
-      for (const x of this.defects) {
-        if (x.state === 'analyzing' && x.id !== id && u.defectIds.includes(x.id)) this.pause(x, 'preempted')
-      }
-    }
-    this.notify('已加入紧急处理', `${id} ${position === 'front' ? '马上开始处理' : '会在紧急队列中依次处理'}`, 'warn', undefined, true)
     this.tick()
   }
 
@@ -475,12 +425,8 @@ export class Engine {
       state: 'queued',
     }
     this.defects.unshift(d)
-    if (this.autoOn) {
-      this.autoQueue.push(d.id)
-      this.notify('收到新缺陷 · 已排队自动处理', `${d.id} · ${d.priority} · ${d.title}`, 'new', d.id)
-    } else {
-      this.notify('收到新缺陷 · 尚未加入清单', `${d.id} · ${d.priority} · ${d.title}`, 'warn', d.id)
-    }
+    if (this.autoOn) this.notify('收到新缺陷 · 已排队自动处理', `${d.id} · ${d.priority} · ${d.title}`, 'new', d.id)
+    else this.notify('收到新缺陷 · 自动处理已关闭', `${d.id} · ${d.priority} · 置顶或点「继续」才会处理`, 'warn', d.id)
     this.tick()
     return d
   }
@@ -607,7 +553,7 @@ export class Engine {
       } else if (d.step >= 3) {
         d.state = 'review'
         d.rebased = undefined
-        d.needsRecheck = this.listsOf(d.id).some((l) => l.defectIds.some((x) => x !== d.id && this.get(x)?.state === 'review'))
+        d.needsRecheck = this.defects.some((x) => x.id !== d.id && x.state === 'review')
         d.fix ??= this.generateFix(d)
         if (d.needsRecheck) d.cached = { at: this.iso(), baseCommit: 'a3f9c21', text: d.fix.conclusion.map((s) => (typeof s === 'string' ? s : 'code' in s ? s.code : s.bold)).join('') }
         this.notify(`方案已就绪 · ${d.id}`, d.title, 'new', d.id)
@@ -616,68 +562,39 @@ export class Engine {
     if (changed) this.tick()
   }
 
+  /** 这个缺陷现在能不能开始处理:用户明确要处理的(置顶、点继续)不受限制;其余要总开关开着、且今天的额度没用完。 */
+  private canStart(d: Defect) {
+    if (d.state === 'paused') return d.pause?.cause === 'preempted' // 被让位的会自动恢复;用户暂停的要手动继续
+    if (d.state !== 'queued') return false
+    if (this.forced.has(d.id) || this.pinOf(d)) return true
+    return this.autoOn && this.autoToday < this.autoLimit
+  }
+
   /**
-   * 核心调度:把不在活跃清单里的处理中缺陷暂停,再从活跃清单里取第一个未处理完的缺陷开始处理。
-   * 每次状态可能变化后都要调用。
+   * 核心调度:同一时间只有一个缺陷在处理。按处理顺序找到第一个能开始的缺陷,AI 空闲就开始;
+   * 如果它是置顶的而正在处理的不是,正在处理的让位(进度已保存,稍后自动恢复)。每次状态可能变化后都要调用。
    */
   tick() {
-    const a = this.active()
-    const auto = new Set(this.getAutoQueue())
-    for (const d of this.defects) {
-      if (d.state === 'analyzing' && !(a && a.defectIds.includes(d.id)) && !(!a && auto.has(d.id))) {
-        this.pause(d, auto.has(d.id) || this.listsOf(d.id).some((l) => l.on) ? 'preempted' : 'user')
+    const cur = this.defects.find((d) => d.state === 'analyzing')
+    const next = this.queue().find((d) => d !== cur && this.canStart(d))
+    if (next && (!cur || (this.pinOf(next) && !this.pinOf(cur)))) {
+      if (cur) {
+        this.pause(cur, 'preempted')
+        this.notify(`置顶的 ${next.id} 马上处理`, `${cur.id} 已暂停并保存进度,稍后自动恢复`, 'warn', next.id)
       }
-    }
-    if (!a && this.autoOn && !this.defects.some((d) => d.state === 'analyzing')) this.startAuto(auto)
-    if (a) {
-      const ds = this.defectsOf(a)
-      if (!ds.some((d) => d.state === 'analyzing')) {
-        const next = ds.find((d) => d.state === 'queued' || d.state === 'paused')
-        if (next) {
-          if (next.state === 'queued') next.step = 0
-          else if (next.pause?.cause === 'preempted' && this.mainRev > (this.pausedAtRev.get(next.id) ?? 0)) next.rebased = true
-          next.pause = undefined
-          next.state = 'analyzing'
-        }
-      }
-    }
-    const activeId = a?.id ?? null
-    if (activeId !== this.lastActiveId) {
-      if (this.lastActiveId !== undefined) {
-        const last = this.lists.find((l) => l.id === this.lastActiveId)
-        if (a?.urgent) this.notify('紧急处理中', 'AI 已切换去处理紧急缺陷,其它清单暂时让位,进度已保存', 'warn')
-        else if (last?.urgent && a) this.notify(`已自动恢复「${a.name}」`, '紧急缺陷处理完成,从上次暂停处继续', 'ok', undefined, true)
-      }
-      this.lastActiveId = activeId
-    }
-    for (const l of this.lists) {
-      const s = this.state(l)
-      const prev = this.lastStates.get(l.id)
-      if (prev !== undefined && prev !== s && s === 'done' && prev !== 'pending') {
-        const n = this.defectsOf(l).filter((d) => d.state === 'review').length
-        this.notify(l.urgent ? '紧急缺陷已处理完' : `「${l.name}」处理完成`, n ? `还有 ${n} 个缺陷等你审核` : '都已处理完毕', 'done')
-      }
-      this.lastStates.set(l.id, s)
+      this.begin(next)
     }
     this.changed()
   }
 
-  /** 没有清单要处理时,按到达顺序取自动处理队列里的下一个;每天最多开始 N 个新的。 */
-  private startAuto(queue: Set<string>) {
-    for (const id of this.autoQueue) {
-      const d = this.get(id)
-      if (!d || !queue.has(id)) continue
-      const resumed = d.state === 'paused' && d.pause?.cause === 'preempted'
-      if (d.state !== 'queued' && !resumed) continue
-      const free = this.forced.has(id) || resumed
-      if (!free && this.autoToday >= this.autoLimit) continue
-      if (!free) this.autoToday++
-      if (d.state === 'queued') d.step = 0
-      d.pause = undefined
-      d.state = 'analyzing'
-      this.forced.delete(id)
-      return
-    }
+  private begin(d: Defect) {
+    if (d.state === 'queued') {
+      d.step = 0
+      if (!this.forced.has(d.id) && !this.pinOf(d)) this.autoToday++ // 只有自动开始的新缺陷占每日额度
+    } else if (d.pause?.cause === 'preempted' && this.mainRev > (this.pausedAtRev.get(d.id) ?? 0)) d.rebased = true
+    d.pause = undefined
+    d.state = 'analyzing'
+    this.forced.delete(d.id)
   }
 
   /* ---------- 生成假方案 ---------- */

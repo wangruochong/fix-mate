@@ -129,6 +129,11 @@ export interface Defect {
   /** analyzing / paused 时所处的步骤,从 0 开始 */
   step?: number
   pause?: PauseInfo
+  /**
+   * 置顶情况(只有没处理完的缺陷才有):self 是缺陷自己被置顶;list 是因为所在清单被置顶。
+   * 缺陷列表里没处理完的缺陷已按处理顺序排好:正在处理的在最前,其次是置顶的(按置顶先后),最后按到达顺序。
+   */
+  pin?: 'self' | 'list'
   /** waiting_reply 时的等待信息 */
   wait?: WaitInfo
   /** 缺陷的创建人(飞书里「报告人」常常是空的,创建人才有值) */

@@ -1,16 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import type { Defect } from '@/types/defect'
-import type { DefectList, ListState } from '@/types/list'
-import { nextReviewFor, partialResult, queuedInfo } from './detail'
+import type { DefectList } from '@/types/list'
+import { nextReviewFor, partialResult } from './detail'
 
 const defect = (id: string, state: Defect['state']): Defect => ({
   id, title: id, type: 'Bug', priority: 'Major', requirement: 'r', version: 'v', reporter: 'x',
   createdAt: new Date().toISOString(), description: '', state,
 })
-const list = (id: string, state: ListState, defectIds: string[]): DefectList => ({
-  id, name: `清单${id}`, createdAt: new Date().toISOString(), defectIds, state,
+const list = (id: string, defectIds: string[]): DefectList => ({
+  id, name: `清单${id}`, createdAt: new Date().toISOString(), defectIds, pinned: false,
 })
-const mapOf = (...ds: Defect[]) => new Map(ds.map((d) => [d.id, d]))
 
 describe('partialResult', () => {
   it('第 0 步还没有结论', () => {
@@ -31,43 +30,29 @@ describe('partialResult', () => {
 
 describe('nextReviewFor', () => {
   const a = defect('A', 'accepted'), b = defect('B', 'review'), c = defect('C', 'review')
-  const lists = [list('L1', 'running', ['A', 'B', 'C']), list('L2', 'pending', ['A']), list('L3', 'pending', ['B'])]
-  it('取正在查看的清单里下一个待审核', () => {
-    const r = nextReviewFor(a, lists, mapOf(a, b, c), 'L1')
+  const all = [a, b, c]
+  const lists = [list('L1', ['A', 'B', 'C']), list('L2', ['A']), list('L3', ['B'])]
+  it('没有查看清单时,在全部缺陷里按顺序取下一个待审核', () => {
+    const r = nextReviewFor(a, all, lists, null)
     expect(r?.next.id).toBe('B')
     expect(r?.count).toBe(2)
+    expect(r?.list).toBeUndefined()
   })
-  it('正在查看的清单不含该缺陷时,取所属的第一个清单', () => {
-    expect(nextReviewFor(a, lists, mapOf(a, b, c), 'L3')?.list.id).toBe('L1')
+  it('正在查看的清单里有它时,只在这个清单里找', () => {
+    const r = nextReviewFor(a, all, lists, 'L1')
+    expect(r?.list?.id).toBe('L1')
+    expect(r?.count).toBe(2)
+    expect(nextReviewFor(a, all, [list('L1', ['A', 'C'])], 'L1')?.next.id).toBe('C')
+  })
+  it('正在查看的清单不含该缺陷时,当作看全部', () => {
+    const r = nextReviewFor(a, all, lists, 'L3')
+    expect(r?.list).toBeUndefined()
+    expect(r?.next.id).toBe('B')
   })
   it('没有待审核的缺陷时返回空', () => {
-    expect(nextReviewFor(a, [list('L2', 'pending', ['A'])], mapOf(a), null)).toBeUndefined()
+    expect(nextReviewFor(a, [a], lists, null)).toBeUndefined()
   })
   it('不把自己算作下一个', () => {
-    expect(nextReviewFor(b, lists, mapOf(a, b, c), 'L1')?.next.id).toBe('C')
-  })
-})
-
-describe('queuedInfo', () => {
-  const q1 = defect('Q1', 'analyzing'), q2 = defect('Q2', 'queued'), q3 = defect('Q3', 'queued'), r = defect('R', 'review')
-  it('在活跃清单里:显示前面还有几个未处理完的缺陷', () => {
-    const info = queuedInfo(q3, [list('L1', 'running', ['Q1', 'Q2', 'Q3'])], mapOf(q1, q2, q3))
-    expect(info).toMatchObject({ kind: 'active', ahead: 2 })
-  })
-  it('清单没开始:提供开始处理', () => {
-    const info = queuedInfo(q2, [list('L1', 'pending', ['Q2'])], mapOf(q2))
-    expect(info).toMatchObject({ kind: 'listed', startLabel: '开始处理' })
-  })
-  it('清单被暂停过(有进度):提供继续处理', () => {
-    const info = queuedInfo(q2, [list('L1', 'pending', ['R', 'Q2'])], mapOf(r, q2))
-    expect(info).toMatchObject({ kind: 'listed', startLabel: '继续处理' })
-  })
-  it('清单在排队:说明前面的清单处理完后会自动开始', () => {
-    const info = queuedInfo(q2, [list('L1', 'queued', ['Q2'])], mapOf(q2))
-    expect(info).toMatchObject({ kind: 'listed' })
-    expect((info as { text: string }).text).toContain('正在排队')
-  })
-  it('不在任何清单里', () => {
-    expect(queuedInfo(q2, [], mapOf(q2))).toEqual({ kind: 'unlisted' })
+    expect(nextReviewFor(b, all, lists, null)?.next.id).toBe('C')
   })
 })

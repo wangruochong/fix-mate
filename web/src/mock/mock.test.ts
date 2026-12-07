@@ -7,18 +7,38 @@ import { Engine, engine } from './engine'
 import { handlers } from './handlers'
 
 const make = () => new Engine({ random: () => 0.5 })
-const state = (e: Engine, id: string) => e.getLists().find((l) => l.id === id)?.state
+/** 空的引擎(没有种子数据),时间每次前进一分钟,保证先到的缺陷排在前面。 */
+const blank = () => {
+  let t = Date.parse('2026-12-01T09:00:00Z')
+  return new Engine({ random: () => 0.5, blank: true, now: () => (t += 60_000) })
+}
 const d = (e: Engine, id: string) => e.getDefects().find((x) => x.id === id)!
 const steps = (e: Engine, n: number) => Array.from({ length: n }, () => e.step())
+const order = (e: Engine) => e.queue().map((x) => x.id)
 
-describe('种子数据推导出的清单状态', () => {
+describe('种子数据', () => {
   const e = make()
-  it('紧急清单为空时是待处理(界面显示「空闲」)', () => expect(state(e, 'L-URGENT')).toBe('pending'))
-  it('已开始且排在最前的清单处理中', () => expect(state(e, 'L-0001')).toBe('running'))
-  it('被用户暂停、还有未处理完缺陷的清单是待处理', () => expect(state(e, 'L-0002')).toBe('pending'))
-  it('没有未处理完缺陷的清单处理完成', () => expect(state(e, 'L-0003')).toBe('done'))
-  it('从未开始的清单是待处理', () => expect(state(e, 'L-0004')).toBe('pending'))
-  it('紧急清单置顶', () => expect(e.getLists()[0].id).toBe('L-URGENT'))
+  it('处理顺序:正在处理的最前,其次是置顶的,其余按到达顺序(早到的在前)', () => {
+    const ids = order(e)
+    expect(ids.slice(0, 3)).toEqual(['BUG-2476', 'BUG-2469', 'SUG-1098'])
+    expect(ids).not.toContain('BUG-2455') // 已处理的不在处理顺序里
+  })
+  it('缺陷列表里没处理完的按处理顺序排在前面,已处理的在后面', () => {
+    const ds = e.getDefects()
+    const firstDone = ds.findIndex((x) => !e.queue().includes(x))
+    expect(ds.slice(0, firstDone).map((x) => x.id)).toEqual(order(e))
+  })
+  it('置顶的缺陷带上置顶情况', () => {
+    expect(d(e, 'BUG-2476').pin).toBe('self')
+    expect(d(e, 'BUG-2469').pin).toBe('self')
+    expect(d(e, 'SUG-1098').pin).toBeUndefined()
+  })
+  it('清单没有「状态」,只有名称、缺陷和是否置顶', () => {
+    const ls = e.getLists()
+    expect(ls.map((l) => l.id)).toEqual(['L-0001', 'L-0002', 'L-0003', 'L-0004'])
+    expect(ls.every((l) => l.pinned === false)).toBe(true)
+    expect(ls.some((l) => 'state' in l || 'urgent' in l)).toBe(false)
+  })
 })
 
 describe('AI 处理推进', () => {
@@ -30,107 +50,183 @@ describe('AI 处理推进', () => {
     expect(d(e, 'BUG-2469').state).toBe('analyzing')
     expect(d(e, 'BUG-2469').step).toBe(0)
   })
-  it('生成方案时,同清单里还有别的待审核缺陷,就标记待复核', () => {
+  it('生成方案时,还有别的待审核缺陷,就标记待复核', () => {
     const e = make()
     steps(e, 2)
     expect(d(e, 'BUG-2476').needsRecheck).toBe(true)
   })
   it('建议类缺陷被 AI 自动跳过', () => {
-    const e = make()
-    e.addUrgent('SUG-1120', 'front')
+    const e = blank()
+    e.simulateNewDefect()
+    e.simulateNewDefect()
+    const sug = e.simulateNewDefect() // 第三个是建议类
+    steps(e, 3)
+    steps(e, 3)
+    expect(d(e, sug.id).state).toBe('analyzing')
     e.step()
-    expect(d(e, 'SUG-1120').state).toBe('passed')
-    expect(d(e, 'SUG-1120').outcome).toMatchObject({ kind: 'passed', auto: true })
+    expect(d(e, sug.id).state).toBe('passed')
+    expect(d(e, sug.id).outcome).toMatchObject({ kind: 'passed', auto: true })
   })
 })
 
-describe('紧急插队与恢复', () => {
-  it('马上处理会打断当前缺陷,并保存为被插队暂停', () => {
-    const e = make()
-    e.addUrgent('BUG-2438', 'front')
-    expect(d(e, 'BUG-2438').state).toBe('analyzing')
-    expect(d(e, 'BUG-2476')).toMatchObject({ state: 'paused', pause: { cause: 'preempted' } })
-    expect(state(e, 'L-URGENT')).toBe('running')
-    expect(state(e, 'L-0001')).toBe('queued')
+describe('置顶缺陷', () => {
+  const three = () => {
+    const e = blank()
+    const [a, b, c] = [e.simulateNewDefect(), e.simulateNewDefect(), e.simulateNewDefect()]
+    return { e, a: a.id, b: b.id, c: c.id }
+  }
+  it('不置顶时按到达顺序处理', () => {
+    const { e, a, b, c } = three()
+    expect(order(e)).toEqual([a, b, c])
+    expect(d(e, a).state).toBe('analyzing')
   })
-  it('紧急缺陷处理完后自动恢复被打断的缺陷,从暂停的步骤继续', () => {
-    const e = make()
-    e.addUrgent('BUG-2438', 'front')
-    steps(e, 3)
-    expect(d(e, 'BUG-2438').state).toBe('review')
-    expect(d(e, 'BUG-2476')).toMatchObject({ state: 'analyzing', step: 1 })
-    expect(d(e, 'BUG-2476').rebased).toBeUndefined()
-    expect(state(e, 'L-0001')).toBe('running')
+  it('置顶一个排队中的缺陷:正在处理的非置顶缺陷让位(保存进度,稍后自动恢复),被置顶的马上开始', () => {
+    const { e, a, b, c } = three()
+    e.pinDefect(c)
+    expect(d(e, c)).toMatchObject({ state: 'analyzing', pin: 'self' })
+    expect(d(e, a)).toMatchObject({ state: 'paused', pause: { cause: 'preempted' } })
+    expect(order(e)).toEqual([c, a, b])
   })
-  it('紧急缺陷被接受、main 已更新后,恢复的缺陷要先同步最新 main', () => {
-    vi.useFakeTimers()
-    const e = make()
-    e.addUrgent('BUG-2438', 'front')
+  it('让位的缺陷在置顶的处理完后自动恢复,从暂停的步骤继续', () => {
+    const { e, a, b } = three()
+    e.step() // a 走到第 1 步
+    e.pinDefect(b)
     steps(e, 3)
-    e.addUrgent('BUG-2420', 'front')
-    e.accept('BUG-2438')
-    vi.advanceTimersByTime(10_000)
-    expect(e.mainRev).toBe(1)
-    steps(e, 3)
-    expect(d(e, 'BUG-2476').state).toBe('analyzing')
-    expect(d(e, 'BUG-2476').rebased).toBe(true)
-    vi.useRealTimers()
+    expect(d(e, b).state).toBe('review')
+    expect(d(e, a)).toMatchObject({ state: 'analyzing', step: 1 })
   })
-  it('排在紧急队列后面不会打断当前的紧急缺陷', () => {
+  it('新置顶的缺陷追加到置顶列表末尾:先置顶的先处理', () => {
+    const { e, b, c } = three()
+    e.pinDefect(c)
+    e.pinDefect(b)
+    expect(order(e).slice(0, 2)).toEqual([c, b]) // c 正在处理,b 排在置顶列表第二
+    steps(e, 3)
+    expect(d(e, b).state).toBe('analyzing') // c 处理完后轮到 b,而不是更早到达的 a
+  })
+  it('后置顶的不会打断已经置顶、正在处理的缺陷', () => {
+    const { e, b, c } = three()
+    e.pinDefect(c)
+    e.pinDefect(b)
+    expect(d(e, c).state).toBe('analyzing')
+    expect(d(e, b).state).toBe('queued')
+  })
+  it('取消置顶:回到按到达顺序', () => {
+    const { e, a, b, c } = three()
+    e.pinDefect(a)
+    e.pinDefect(c)
+    expect(order(e)).toEqual([a, c, b])
+    e.unpinDefect(c)
+    expect(d(e, c).pin).toBeUndefined()
+    expect(order(e)).toEqual([a, b, c])
+  })
+  it('用户自己暂停的缺陷不会因为轮到它就自动恢复,要点继续', () => {
+    const { e, a, b } = three()
+    e.pauseDefect(a)
+    expect(d(e, a)).toMatchObject({ state: 'paused', pause: { cause: 'user' } })
+    expect(d(e, b).state).toBe('analyzing') // 暂停后 AI 去做下一个
+    steps(e, 3)
+    expect(d(e, a).state).toBe('paused')
+    e.resumeDefect(a)
+    expect(['queued', 'analyzing']).toContain(d(e, a).state)
+  })
+  it('已处理完的缺陷不能置顶', () => {
     const e = make()
-    e.addUrgent('BUG-2438', 'front')
-    e.addUrgent('BUG-2420', 'back')
-    expect(d(e, 'BUG-2438').state).toBe('analyzing')
-    expect(d(e, 'BUG-2420').state).toBe('queued')
+    expect(() => e.pinDefect('BUG-2455')).toThrow('不需要置顶')
+  })
+  it('重复置顶不会重复追加', () => {
+    const { e, b, c } = three()
+    e.pinDefect(b)
+    e.pinDefect(c)
+    e.pinDefect(b)
+    expect(order(e).slice(0, 3)).toEqual([b, c, order(e)[2]])
+    expect(order(e).filter((x) => x === b)).toHaveLength(1)
+  })
+  it('置顶的缺陷不受每日额度限制', () => {
+    const { e, c } = three()
+    e.setAutoDailyLimit(1) // a 已经用掉了额度
+    e.pinDefect(c)
+    expect(d(e, c).state).toBe('analyzing')
   })
 })
 
-describe('清单队列', () => {
-  it('暂停清单会保存进度,继续后排到队尾重新开始', () => {
-    const e = make()
-    e.pauseList('L-0001')
-    expect(d(e, 'BUG-2476')).toMatchObject({ state: 'paused', pause: { cause: 'user' } })
-    expect(state(e, 'L-0001')).toBe('pending')
-    e.startList('L-0001')
-    expect(state(e, 'L-0001')).toBe('running')
-    expect(d(e, 'BUG-2476').state).toBe('analyzing')
+describe('置顶清单', () => {
+  const four = () => {
+    const e = blank()
+    const ds = [e.simulateNewDefect(), e.simulateNewDefect(), e.simulateNewDefect(), e.simulateNewDefect()].map((x) => x.id)
+    const [a, b, c, dd] = ds
+    const list = e.createList({ name: '一组', defectIds: [c, dd] })
+    return { e, a, b, c, d: dd, list }
+  }
+  it('置顶清单:里面没处理完的缺陷都排到置顶区,随清单置顶', () => {
+    const { e, a, b, c, d: dd, list } = four()
+    e.pinList(list)
+    expect(e.getLists().find((l) => l.id === list)?.pinned).toBe(true)
+    expect(d(e, c).pin).toBe('list')
+    expect(d(e, dd).pin).toBe('list')
+    expect(d(e, a).pin).toBeUndefined()
+    expect(order(e)).toEqual([c, dd, a, b]) // 置顶的缺陷在前,清单里的顺序不变;c 开始处理,a 让位
+    expect(d(e, c).state).toBe('analyzing')
   })
-  it('继续处理一个清单时,前面有清单在处理就排队,不打断它', () => {
-    const e = make()
-    e.startList('L-0002')
-    expect(state(e, 'L-0002')).toBe('queued')
-    expect(state(e, 'L-0001')).toBe('running')
-    expect(d(e, 'BUG-2476').state).toBe('analyzing')
+  it('清单置顶是持续状态:之后加进清单的缺陷也算置顶', () => {
+    const { e, b, list } = four()
+    e.pinList(list)
+    e.addToList(list, b)
+    expect(d(e, b).pin).toBe('list')
   })
-  it('优先处理会让清单插到队首,原来处理中的清单让位', () => {
-    const e = make()
-    e.startList('L-0002')
-    e.jumpList('L-0002')
-    expect(state(e, 'L-0002')).toBe('running')
-    expect(state(e, 'L-0001')).toBe('queued')
-    expect(d(e, 'BUG-2476')).toMatchObject({ state: 'paused', pause: { cause: 'preempted' } })
-    expect(d(e, 'TST-0933').state).toBe('analyzing')
+  it('取消清单置顶:这些缺陷回到普通顺序;单独置顶过的缺陷不受影响', () => {
+    const { e, a, c, list } = four()
+    e.pinDefect(c)
+    e.pinList(list)
+    e.unpinList(list)
+    expect(e.getLists().find((l) => l.id === list)?.pinned).toBe(false)
+    expect(d(e, c).pin).toBe('self')
+    expect(order(e)[0]).toBe(c)
+    expect(order(e)).toContain(a)
   })
-  it('对待处理的清单点优先处理,等于开始并插队', () => {
-    const e = make()
-    e.jumpList('L-0004')
-    expect(state(e, 'L-0004')).toBe('running')
-    expect(state(e, 'L-0001')).toBe('queued')
+  it('缺陷自己置顶之后又因为清单置顶,算「自己置顶」,可以单独取消', () => {
+    const { e, c, list } = four()
+    e.pinList(list)
+    e.pinDefect(c)
+    expect(d(e, c).pin).toBe('self')
   })
-  it('处理完成的清单加入新的未处理缺陷后,自动重新处理', () => {
+  it('清单置顶时,里面已经处理完的缺陷不置顶', () => {
     const e = make()
-    e.addToList('L-0003', 'BUG-2431')
-    expect(state(e, 'L-0003')).toBe('queued')
+    e.pinList('L-0001')
+    expect(d(e, 'BUG-2455').pin).toBeUndefined() // 已接受
+    expect(d(e, 'BUG-2481').pin).toBeUndefined() // 待审核,不用置顶
   })
+  it('删除置顶的清单:置顶一起消失,缺陷仍然在,照常处理', () => {
+    const { e, c, list } = four()
+    e.pinList(list)
+    e.deleteList(list)
+    expect(d(e, c).pin).toBeUndefined()
+    expect(e.getDefects().some((x) => x.id === c)).toBe(true)
+  })
+})
+
+describe('清单(可选的分组)', () => {
   it('创建、编辑和删除清单', () => {
     const e = make()
     const id = e.createList({ name: ' 新清单 ', defectIds: ['BUG-2431'] })
-    expect(e.getLists().find((l) => l.id === id)).toMatchObject({ name: '新清单', state: 'pending' })
+    expect(e.getLists().find((l) => l.id === id)).toMatchObject({ name: '新清单', pinned: false })
     e.updateList(id, { name: '改名', defectIds: ['BUG-2431', 'BUG-2420'] })
     expect(e.getLists().find((l) => l.id === id)?.defectIds).toHaveLength(2)
     e.deleteList(id)
     expect(e.getLists().some((l) => l.id === id)).toBe(false)
-    expect(() => e.deleteList('L-URGENT')).toThrow()
+    expect(() => e.deleteList('nope')).toThrow('清单不存在')
+  })
+  it('清单不影响处理顺序:没有清单的缺陷照常处理', () => {
+    const e = blank()
+    const a = e.simulateNewDefect()
+    expect(d(e, a.id).state).toBe('analyzing')
+    expect(e.getLists()).toEqual([])
+  })
+  it('加进清单、从清单删除', () => {
+    const e = make()
+    e.addToList('L-0004', 'BUG-2420')
+    expect(e.getLists().find((l) => l.id === 'L-0004')?.defectIds).toContain('BUG-2420')
+    e.removeFromList('L-0004', 'BUG-2420')
+    expect(e.getLists().find((l) => l.id === 'L-0004')?.defectIds).not.toContain('BUG-2420')
   })
 })
 
@@ -208,7 +304,7 @@ describe('通知与新缺陷', () => {
   it('安静的提示只弹出,不进入通知列表', () => {
     const e = make()
     const before = e.getNotifications().length
-    e.pauseList('L-0001')
+    e.pinList('L-0001')
     expect(e.getNotifications()).toHaveLength(before)
   })
   it('标记已读', () => {
@@ -220,22 +316,15 @@ describe('通知与新缺陷', () => {
 })
 
 describe('自动处理新缺陷', () => {
-  /** 一个只有自动处理在跑的引擎:把所有清单都暂停,这样 AI 空闲,新缺陷会立刻被自动处理。 */
-  const idle = () => {
-    const e = new Engine({ random: () => 0.5, autoBacklog: false })
-    for (const l of e.getLists()) if (!l.urgent) e.pauseList(l.id)
-    return e
-  }
-
   it('新缺陷自动开始处理,走完步骤进入待审核,用户不用做任何事', () => {
-    const e = idle()
+    const e = blank()
     const nd = e.simulateNewDefect()
     expect(d(e, nd.id).state).toBe('analyzing')
     steps(e, 3)
     expect(d(e, nd.id).state).toBe('review')
   })
   it('自动处理的缺陷按到达顺序一个一个处理', () => {
-    const e = idle()
+    const e = blank()
     const first = e.simulateNewDefect()
     const second = e.simulateNewDefect()
     expect(d(e, first.id).state).toBe('analyzing')
@@ -244,34 +333,24 @@ describe('自动处理新缺陷', () => {
     expect(d(e, first.id).state).toBe('review')
     expect(d(e, second.id).state).toBe('analyzing')
   })
-  it('不会打断用户自己清单里正在处理的缺陷:自动处理的排在用户清单后面', () => {
+  it('新缺陷不会打断正在处理的缺陷:排在后面', () => {
     const e = make()
-    expect(d(e, 'BUG-2476').state).toBe('analyzing') // 种子里「本周迭代」正在处理
     const nd = e.simulateNewDefect()
     expect(d(e, 'BUG-2476').state).toBe('analyzing')
     expect(d(e, nd.id).state).toBe('queued')
+    expect(order(e).at(-1)).toBe(nd.id) // 最晚到,排在最后
   })
-  it('自动处理的清单不出现在清单页,也不算「处理完成」', () => {
-    const e = idle()
-    e.simulateNewDefect()
-    expect(e.getLists().some((l) => l.id === 'L-AUTO')).toBe(false)
-  })
-  it('用户把它加进自己的清单后,由那个清单处理,不再重复排队', () => {
-    const e = idle()
-    const nd = e.simulateNewDefect()
-    e.addToList('L-0004', nd.id)
-    expect(e.getAutoQueue()).not.toContain(nd.id)
-  })
-  it('总开关关掉后,新缺陷回到手动:不自动处理,通知提示还没加入清单', () => {
-    const e = idle()
+  it('总开关关掉后,新缺陷不自动处理,通知说明;置顶的照常处理', () => {
+    const e = blank()
     e.setAutoProcess(false)
     const nd = e.simulateNewDefect()
     expect(d(e, nd.id).state).toBe('queued')
-    expect(e.getAutoQueue()).not.toContain(nd.id)
-    expect(e.getNotifications()[0].title).toContain('尚未加入清单')
+    expect(e.getNotifications()[0].title).toContain('自动处理已关闭')
+    e.pinDefect(nd.id) // 用户明确要处理的不受开关限制
+    expect(d(e, nd.id).state).toBe('analyzing')
   })
   it('每天最多自动处理 N 个:用完后新缺陷留在队列里,不开始处理', () => {
-    const e = idle()
+    const e = blank()
     e.setAutoDailyLimit(2)
     const [a, b, c] = [e.simulateNewDefect(), e.simulateNewDefect(), e.simulateNewDefect()]
     steps(e, 3)
@@ -282,7 +361,7 @@ describe('自动处理新缺陷', () => {
     expect(e.getAutoStatus()).toMatchObject({ today: 2, limit: 2 })
   })
   it('第二天额度重置,留在队列里的继续处理', () => {
-    const e = idle()
+    const e = blank()
     e.setAutoDailyLimit(1)
     const [a, b] = [e.simulateNewDefect(), e.simulateNewDefect()]
     steps(e, 3)
@@ -295,11 +374,7 @@ describe('自动处理新缺陷', () => {
 })
 
 describe('信息不足时等待补充', () => {
-  const idle = () => {
-    const e = new Engine({ random: () => 0.5, autoBacklog: false })
-    for (const l of e.getLists()) if (!l.urgent) e.pauseList(l.id)
-    return e
-  }
+  const idle = () => blank()
   const asked = () => {
     const e = idle()
     const nd = e.simulateNewDefect()
@@ -413,19 +488,27 @@ describe('假接口', () => {
   it('GET /api/defects/:id 找不到时返回 404', async () => {
     expect((await fetch('http://localhost/api/defects/NOPE')).status).toBe(404)
   })
-  it('GET /api/lists 返回 5 个清单并带状态', async () => {
+  it('GET /api/lists 返回 4 个清单并带是否置顶', async () => {
     const lists = (await (await fetch('http://localhost/api/lists')).json()) as DefectList[]
-    expect(lists).toHaveLength(5)
-    expect(lists.every((l) => l.state)).toBe(true)
+    expect(lists).toHaveLength(4)
+    expect(lists.every((l) => l.pinned === false)).toBe(true)
   })
-  it('POST 暂停清单后,清单变为待处理', async () => {
-    expect((await post('/lists/L-0001/pause')).status).toBe(200)
-    expect(engine.getLists().find((l) => l.id === 'L-0001')?.state).toBe('pending')
+  it('POST 置顶清单后清单置顶,DELETE 取消置顶', async () => {
+    expect((await post('/lists/L-0001/pin')).status).toBe(200)
+    expect(engine.getLists().find((l) => l.id === 'L-0001')?.pinned).toBe(true)
+    expect((await fetch('http://localhost/api/lists/L-0001/pin', { method: 'DELETE' })).status).toBe(200)
+    expect(engine.getLists().find((l) => l.id === 'L-0001')?.pinned).toBe(false)
+  })
+  it('POST 置顶缺陷后缺陷带 pin,DELETE 取消置顶', async () => {
+    expect((await post('/defects/BUG-2438/pin')).status).toBe(200)
+    expect(engine.getDefects().find((x) => x.id === 'BUG-2438')?.pin).toBe('self')
+    expect((await fetch('http://localhost/api/defects/BUG-2438/pin', { method: 'DELETE' })).status).toBe(200)
+    expect(engine.getDefects().find((x) => x.id === 'BUG-2438')?.pin).toBeUndefined()
   })
   it('引擎报错时返回 400 和中文提示', async () => {
-    const res = await fetch('http://localhost/api/lists/L-URGENT', { method: 'DELETE' })
+    const res = await fetch('http://localhost/api/lists/L-9999', { method: 'DELETE' })
     expect(res.status).toBe(400)
-    expect(((await res.json()) as { message: string }).message).toBe('紧急清单不能删除')
+    expect(((await res.json()) as { message: string }).message).toBe('清单不存在:L-9999')
   })
   it('批量生成缺陷', async () => {
     await post('/dev/bulk', { count: 300 })
