@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 
-export type View = 'work' | 'search' | 'settings' | 'onboard'
+export type View = 'work' | 'settings' | 'onboard'
 
 export type DrawerState =
   | { kind: 'detail'; defectId: string }
@@ -27,9 +27,6 @@ interface UiState {
   viewListId: string | null
   drawer: DrawerState
   dialog: DialogState
-  searchQuery: string
-  /** 已搜索过的关键词;为空表示还没搜索 */
-  searchedQuery: string
   /** 接受流程的进度,由 SSE 事件更新 */
   acceptProgress: Record<string, AcceptProgress>
 
@@ -40,8 +37,6 @@ interface UiState {
   closeDrawer: () => void
   openDialog: (dialog: NonNullable<DialogState>) => void
   closeDialog: () => void
-  setSearchQuery: (q: string) => void
-  runSearch: () => void
   setAcceptProgress: (defectId: string, p: AcceptProgress) => void
   clearAcceptProgress: (defectId: string) => void
 }
@@ -51,8 +46,6 @@ export const useUi = create<UiState>((set) => ({
   viewListId: null,
   drawer: null,
   dialog: null,
-  searchQuery: '',
-  searchedQuery: '',
   acceptProgress: {},
 
   // 侧栏开着时不允许切换页面,与原型一致
@@ -63,8 +56,6 @@ export const useUi = create<UiState>((set) => ({
   closeDrawer: () => set({ drawer: null }),
   openDialog: (dialog) => set({ dialog }),
   closeDialog: () => set({ dialog: null }),
-  setSearchQuery: (searchQuery) => set({ searchQuery }),
-  runSearch: () => set((s) => ({ searchedQuery: s.searchQuery.trim() })),
   setAcceptProgress: (defectId, p) => set((s) => ({ acceptProgress: { ...s.acceptProgress, [defectId]: p } })),
   clearAcceptProgress: (defectId) =>
     set((s) => {

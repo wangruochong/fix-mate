@@ -1,0 +1,20 @@
+import { describe, expect, it } from 'vitest'
+import type { Defect } from '@/types/defect'
+import { searchDefects } from './defect'
+
+const d = (id: string, title: string): Defect => ({
+  id, title, type: 'Bug', priority: 'Major', requirement: 'r', version: 'v', reporter: 'x',
+  createdAt: '2026-11-01T00:00:00Z', description: '', state: 'queued',
+})
+const ds = [d('BUG-2481', '登录页点击「忘记密码」无响应'), d('BUG-2462', '登录失败时提示信息不准确'), d('SUG-1120', '希望设置页支持深色模式手动切换')]
+
+describe('searchDefects', () => {
+  it('空关键词没有结果', () => expect(searchDefects(ds, '  ')).toEqual([]))
+  it('标题包含关键词', () => expect(searchDefects(ds, '登录').map((x) => x.id)).toEqual(['BUG-2481', 'BUG-2462']))
+  it('编号也能搜,不分大小写', () => expect(searchDefects(ds, 'sug-11').map((x) => x.id)).toEqual(['SUG-1120']))
+  it('包含的排在前面,模糊匹配(字符按顺序出现)的追加在后面', () => {
+    expect(searchDefects(ds, '登录提示').map((x) => x.id)).toEqual(['BUG-2462']) // 「登录」…「提示」按顺序出现
+    expect(searchDefects(ds, '设深').map((x) => x.id)).toEqual(['SUG-1120'])
+  })
+  it('没有匹配返回空', () => expect(searchDefects(ds, 'zzzz')).toEqual([]))
+})

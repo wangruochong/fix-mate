@@ -11,11 +11,10 @@ import { ListEditor } from '@/drawers/list-editor'
 import { DebugPanel } from '@/layout/debug-panel'
 import { Rail } from '@/layout/rail'
 import { DefectsPage } from '@/pages/defects-page'
-import { SearchPage } from '@/pages/search-page'
 import { OnboardPage, SettingsPage } from '@/pages/settings-page'
 import { useUi } from '@/store/ui'
 
-const PAGES = { work: DefectsPage, search: SearchPage, settings: SettingsPage, onboard: OnboardPage }
+const PAGES = { work: DefectsPage, settings: SettingsPage, onboard: OnboardPage }
 
 /** 引擎在运行之后才能用的主界面。 */
 function Workspace() {

@@ -44,11 +44,12 @@ export function fuzzy(query: string, target: string) {
   return i === q.length
 }
 
-/** 先匹配包含关键词的,再追加模糊匹配的。 */
+/** 先匹配标题或编号里包含关键词的,再追加标题模糊匹配的。 */
 export function searchDefects(defects: Defect[], query: string) {
   const q = query.trim()
   if (!q) return []
-  const exact = defects.filter((d) => d.title.toLowerCase().includes(q.toLowerCase()))
+  const lower = q.toLowerCase()
+  const exact = defects.filter((d) => d.title.toLowerCase().includes(lower) || d.id.toLowerCase().includes(lower))
   const loose = defects.filter((d) => !exact.includes(d) && fuzzy(q, d.title))
   return [...exact, ...loose]
 }

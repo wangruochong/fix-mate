@@ -39,8 +39,7 @@ test('主页面可以切换;清单在缺陷页的清单选择器里,选中后只
   await expect(page.getByText('只看「账号体系改版」')).toBeVisible()
   await expect(row(page, '补充登录模块的单元测试')).toBeVisible()
   await expect(page.getByText('弱网下订单提交可能重复扣款')).toHaveCount(0) // 不在这个清单里
-  await nav(page, '搜索').click()
-  await expect(page.getByText('搜索任意缺陷')).toBeVisible()
+  await expect(nav(page, '搜索')).toHaveCount(0) // 搜索在缺陷页里,左侧导航里没有
 })
 
 test('设置页显示环境检查,飞书和 Jenkins 标为未接入', async ({ page }) => {
@@ -51,14 +50,70 @@ test('设置页显示环境检查,飞书和 Jenkins 标为未接入', async ({ p
   await expect(page.getByRole('switch', { name: '收到新缺陷时通知' })).toHaveAttribute('aria-checked', 'true')
 })
 
-test('搜索支持模糊匹配和无结果', async ({ page }) => {
-  await nav(page, '搜索').click()
-  await page.getByPlaceholder(/关键词/).fill('登录')
-  await page.keyboard.press('Enter')
-  await expect(page.getByText('找到 3 个匹配「登录」的缺陷')).toBeVisible()
-  await page.getByPlaceholder(/关键词/).fill('zzzz')
-  await page.keyboard.press('Enter')
+test('缺陷页的搜索框:按编号或标题模糊匹配,弹出匹配的缺陷;没有匹配时说明', async ({ page }) => {
+  const box = page.getByRole('combobox', { name: '搜索缺陷' })
+  await box.fill('登录')
+  const options = page.getByRole('listbox', { name: '匹配的缺陷' }).getByRole('option')
+  await expect(options).toHaveCount(3) // 登录页…、登录失败…、补充登录模块…
+  await box.fill('BUG-2481') // 编号也能搜
+  await expect(options).toHaveCount(1)
+  await box.fill('zzzz')
   await expect(page.getByText('没有找到相关缺陷')).toBeVisible()
+})
+
+test('搜索选中一个缺陷:列表滚动到它刚好在固定工具条下面,并显示一个会淡出的选中特效', async ({ page }) => {
+  await page.getByRole('button', { name: '批量生成 300 条' }).click() // 缺陷多了列表才有得滚
+  await expect(page.getByRole('navigation', { name: '分组导航' }).getByRole('button', { name: /^处理中/ })).toContainText(/\d{3}/) // 等新数据到齐,免得它把已经滚好的位置挤歪
+  await page.getByRole('combobox', { name: '搜索缺陷' }).fill('BUG-2438')
+  await page.getByRole('option', { name: /BUG-2438/ }).click()
+  const target = page.locator('#row-BUG-2438')
+  const scroller = page.locator('#page-scroll')
+  await expect.poll(async () => {
+    const [t, s, bar] = await Promise.all([
+      target.evaluate((el) => el.getBoundingClientRect().top),
+      scroller.evaluate((el) => el.getBoundingClientRect().top),
+      page.locator('.sticky.top-0').first().evaluate((el) => el.getBoundingClientRect().bottom),
+    ])
+    return Math.abs(t - Math.max(s, bar)) < 80 // 目标行紧贴在固定工具条下面
+  }, { timeout: 5000 }).toBe(true)
+  await expect.poll(() => target.evaluate((el) => el.getAnimations().length)).toBeGreaterThan(0) // 选中特效
+  await expect.poll(() => target.evaluate((el) => el.getAnimations().length), { timeout: 8000 }).toBe(0) // 特效淡出消失
+})
+
+test('搜索选中「已处理」里的缺陷:先展开已处理再定位', async ({ page }) => {
+  await expect(page.locator('#row-BUG-2455')).toHaveCount(0) // 折叠着
+  await page.getByRole('combobox', { name: '搜索缺陷' }).fill('BUG-2455')
+  await page.getByRole('option', { name: /BUG-2455/ }).click()
+  await expect(page.locator('#row-BUG-2455')).toBeVisible()
+})
+
+test('搜索只在当前列表里找:选了清单后,清单外的缺陷搜不到', async ({ page }) => {
+  await openLists(page)
+  await page.getByText('账号体系改版', { exact: true }).click()
+  await page.getByRole('combobox', { name: '搜索缺陷' }).fill('弱网')
+  await expect(page.getByText('没有找到相关缺陷')).toBeVisible()
+})
+
+test('左侧分组导航:点一个分组,列表滚动到它的标题;空分组点不了', async ({ page }) => {
+  await page.getByRole('button', { name: '批量生成 300 条' }).click()
+  const nav4 = page.getByRole('navigation', { name: '分组导航' })
+  await expect(nav4.getByRole('button', { name: /^处理中/ })).toContainText(/\d{3}/)
+  for (const name of ['需要你处理', '处理中', '等对方回复', '已处理']) await expect(nav4.getByRole('button', { name })).toBeVisible()
+  await expect(nav4.getByRole('button', { name: /^需要你处理/ })).toHaveAttribute('aria-current', 'true') // 一开始在最上面
+  // 点「处理中」:它的标题滚到固定工具条下面
+  await nav4.getByRole('button', { name: /^处理中/ }).click()
+  await expect.poll(async () => {
+    const t = await page.locator('#group-working').evaluate((el) => el.getBoundingClientRect().top)
+    const bar = await page.locator('.sticky.top-0').first().evaluate((el) => el.getBoundingClientRect().bottom)
+    return Math.abs(t - bar) < 20
+  }, { timeout: 5000 }).toBe(true)
+  await expect(nav4.getByRole('button', { name: /^处理中/ })).toHaveAttribute('aria-current', 'true')
+  // 后面的分组下面没有足够的内容,滚不到顶部:尽量滚,导航仍然会高亮它
+  await nav4.getByRole('button', { name: /^等对方回复/ }).click()
+  await expect(nav4.getByRole('button', { name: /^等对方回复/ })).toHaveAttribute('aria-current', 'true')
+  // 折叠着的已处理:先展开再滚动
+  await nav4.getByRole('button', { name: /^已处理/ }).click()
+  await expect(page.locator('#group-done [id^="row-"]').first()).toBeVisible()
 })
 
 test('AI 会自己推进:处理中的缺陷走完后进入待审核', async ({ page }) => {
@@ -218,12 +273,7 @@ test('拒绝和跳过都会记录原因', async ({ page }) => {
 })
 
 test('置顶缺陷:追加到置顶列表末尾,在「处理中」里就排在已置顶的缺陷后面', async ({ page }) => {
-  await nav(page, '搜索').click()
-  await page.getByPlaceholder(/关键词/).fill('夜间模式')
-  await page.keyboard.press('Enter')
-  await page.getByRole('button', { name: '置顶', exact: true }).click()
-  await expect(page.getByText('置顶', { exact: true }).first()).toBeVisible() // 搜索结果行上的「置顶」标签
-  await nav(page, '缺陷').click()
+  await row(page, '夜间模式下图表坐标轴标签看不清').getByRole('button', { name: '置顶', exact: true }).click()
   // 演示数据里已经置顶了 BUG-2476、BUG-2469,新置顶的排在它们后面,是处理顺序里的第 3 个
   const rows = page.locator('#group-working [id^="row-"]')
   await expect(rows.nth(0)).toContainText('BUG-2476')

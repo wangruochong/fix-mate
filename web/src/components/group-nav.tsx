@@ -1,0 +1,35 @@
+import { cn } from 'cn'
+
+export interface GroupNavItem {
+  /** 分组标题所在元素的 id */
+  id: string
+  label: string
+  count: number
+}
+
+/**
+ * 缺陷页左侧的分组导航:列出各个分组和数量,点一个就把列表滚动到那个分组的标题。
+ * 没有缺陷的分组灰着、点不了(位置不变,免得导航跟着数据跳)。当前滚动到的分组高亮。
+ */
+export function GroupNav({ items, active, onSelect, className }: { items: GroupNavItem[]; active?: string; onSelect: (id: string) => void; className?: string }) {
+  return (
+    <nav aria-label="分组导航" className={cn('flex flex-col gap-0.5', className)}>
+      {items.map((it) => (
+        <button
+          type="button"
+          key={it.id}
+          disabled={it.count === 0}
+          aria-current={active === it.id ? 'true' : undefined}
+          onClick={() => onSelect(it.id)}
+          className={cn(
+            'flex items-center justify-between gap-2 rounded-md border-l-2 border-transparent px-2.5 py-1.5 text-left text-[13px] text-muted-foreground transition-colors hover:bg-subtle hover:text-foreground disabled:pointer-events-none disabled:opacity-40',
+            active === it.id && 'border-primary bg-primary-soft font-medium text-primary-text hover:bg-primary-soft hover:text-primary-text',
+          )}
+        >
+          <span className="truncate">{it.label}</span>
+          <span className="font-mono text-xs">{it.count}</span>
+        </button>
+      ))}
+    </nav>
+  )
+}

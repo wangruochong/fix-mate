@@ -6,6 +6,8 @@ import { useAppData, useSetup } from '@/api/queries'
 import { EmptyBlock } from '@/components/common/feedback'
 import { PinTag, PriorityDot, StateBadge, StateIcon } from '@/components/common/defect-bits'
 import { Tag } from '@/components/common/tag'
+import { DefectSearch } from '@/components/defect-search'
+import { GroupNav } from '@/components/group-nav'
 import { PageContainer } from '@/components/page'
 import { PinButton } from '@/components/pin-button'
 import { Button } from '@/components/ui/button'
@@ -33,7 +35,23 @@ function fadeBackground(el: HTMLElement | null) {
   )
 }
 
-function DefectRow({ defect: d, index, flash }: { defect: Defect; index?: number; flash?: boolean }) {
+/**
+ * 搜索选中、点「查看」定位到某一行时的选中特效:一圈主色描边加淡淡的主色背景,马上出现,然后柔和地淡出消失。
+ * 延迟 250ms 开始淡出,让用户先看到它(这时列表正在滚动过去)。
+ */
+function highlightRow(el: HTMLElement | null) {
+  if (!el?.animate) return
+  const base = getComputedStyle(el).backgroundColor
+  el.animate(
+    [
+      { boxShadow: '0 0 0 3px color-mix(in srgb, var(--primary) 55%, transparent)', backgroundColor: `color-mix(in srgb, var(--primary) 14%, ${base})` },
+      { boxShadow: '0 0 0 3px color-mix(in srgb, var(--primary) 0%, transparent)', backgroundColor: base },
+    ],
+    { duration: 2600, delay: 250, easing: 'ease-out', fill: 'backwards' },
+  )
+}
+
+function DefectRow({ defect: d, index }: { defect: Defect; index?: number }) {
   const selected = useUi((s) => s.drawer?.kind === 'detail' && s.drawer.defectId === d.id)
   const openDetail = useUi((s) => s.openDetail)
   const ref = useRef<HTMLDivElement>(null)
@@ -61,9 +79,8 @@ function DefectRow({ defect: d, index, flash }: { defect: Defect; index?: number
       onClick={() => openDetail(d.id)}
       onKeyDown={(e) => e.key === 'Enter' && openDetail(d.id)}
       className={cn(
-        'mb-2 flex cursor-pointer items-center gap-3.5 rounded-lg border bg-card px-4 py-[13px] transition-colors hover:border-faint',
+        'mb-2 flex scroll-mt-[68px] cursor-pointer items-center gap-3.5 rounded-lg border bg-card px-4 py-[13px] transition-colors hover:border-faint',
         selected && 'border-primary/40 bg-primary-soft hover:border-primary/40',
-        flash && 'ring-2 ring-primary/30 ring-offset-2',
       )}
     >
       {index !== undefined && <span className="w-[18px] flex-none text-right font-mono text-xs text-faint" title="处理顺序">{index}</span>}
@@ -94,20 +111,19 @@ function DefectRow({ defect: d, index, flash }: { defect: Defect; index?: number
   )
 }
 
-/** 一个分组:标题、数量,可以折叠。空组不显示。 */
-function Group({ id, title, hint, defects, numbered = false, collapsible = false, flashId }: { id: string; title: string; hint: string; defects: Defect[]; numbered?: boolean; collapsible?: boolean; flashId?: string }) {
-  const [open, setOpen] = useState(!collapsible)
+/** 一个分组:标题、数量,可以折叠(折叠状态由页面控制,因为搜索、导航要能把它展开)。空组不显示。 */
+function Group({ id, title, hint, defects, numbered = false, collapsible = false, open = true, onOpenChange }: { id: string; title: string; hint: string; defects: Defect[]; numbered?: boolean; collapsible?: boolean; open?: boolean; onOpenChange?: (open: boolean) => void }) {
   if (!defects.length) return null
   const Chevron = open ? ChevronDown : ChevronRight
   return (
-    <section id={id} aria-label={title} className="mb-5 scroll-mt-4">
-      <button type="button" aria-expanded={open} disabled={!collapsible} onClick={() => setOpen(!open)} className="mb-2 flex w-full items-center gap-2 text-left disabled:cursor-default">
+    <section id={id} aria-label={title} className="mb-5 scroll-mt-[64px]">
+      <button type="button" aria-expanded={open} disabled={!collapsible} onClick={() => onOpenChange?.(!open)} className="mb-2 flex w-full items-center gap-2 text-left disabled:cursor-default">
         {collapsible && <Chevron className="size-4 text-faint" />}
         <h2 className="text-[13.5px] font-semibold">{title}</h2>
         <Tag tone="soft">{defects.length}</Tag>
         <span className="text-xs text-faint">{hint}</span>
       </button>
-      {open && defects.map((d, i) => <DefectRow key={d.id} defect={d} index={numbered ? i + 1 : undefined} flash={d.id === flashId} />)}
+      {open && defects.map((d, i) => <DefectRow key={d.id} defect={d} index={numbered ? i + 1 : undefined} />)}
     </section>
   )
 }
@@ -186,37 +202,98 @@ function ListFilter({ lists, defects, current, undone }: { lists: DefectList[]; 
   )
 }
 
-/** 缺陷页:缺陷按「待审核 / 处理中 / 已处理」分组。处理中从上到下就是处理顺序;清单只是可选的筛选和整体置顶。 */
+const GROUPS = [
+  { id: 'group-needs-you', label: '需要你处理' },
+  { id: 'group-working', label: '处理中' },
+  { id: 'group-waiting', label: '等对方回复' },
+  { id: 'group-done', label: '已处理' },
+] as const
+
+/**
+ * 缺陷页:缺陷按「需要你处理 / 处理中 / 等对方回复 / 已处理」分组。处理中从上到下就是处理顺序;清单只是可选的筛选和批量置顶。
+ * 顶部的工具条固定不动(搜索、自动处理、清单);左侧是分组导航;搜索和导航都是把列表滚动到目标位置。
+ */
 export function DefectsPage() {
   const { defects, lists } = useAppData()
   const setup = useSetup().data
   const viewListId = useUi((s) => s.viewListId)
   const detailOpen = useUi((s) => s.drawer?.kind === 'detail')
   const go = useUi((s) => s.go)
-  const [flashId, setFlashId] = useState<string>()
-  const flashTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const [doneOpen, setDoneOpen] = useState(false)
+  const [activeGroup, setActiveGroup] = useState<string>()
+  const pending = useRef<{ kind: 'row' | 'group'; id: string } | null>(null)
+  // 点导航后的一小段时间里,高亮固定为点的那个分组:滚动途中不跟着闪过别的分组;
+  // 目标分组滚不到顶部(下面内容不够)时,也不会因为滚到底了就高亮成前一个分组
+  const navLock = useRef<{ id: string; timer: ReturnType<typeof setTimeout> } | null>(null)
 
   const filter = lists.find((l) => l.id === viewListId)
   const g = groupDefects(defects, lists, viewListId)
-  const shown = g.needsYou.length + g.working.length + g.waiting.length + g.done.length
+  const shownDefects = [...g.needsYou, ...g.working, ...g.waiting, ...g.done]
+  const shown = shownDefects.length
   const banner = waitingBanner(g.waiting)
   const settings = setup?.settings
   const autoOn = settings?.autoProcess ?? true
   const undone = defects.filter(isUndone).length
+  const counts = [g.needsYou.length, g.working.length, g.waiting.length, g.done.length]
+  const navItems = GROUPS.map((x, i) => ({ ...x, count: counts[i] }))
+
+  /** 滚动到目标:标题或行刚好在固定工具条下面(列表太短滚不到那么高时,滚到底为止)。已处理折叠着就先展开。 */
+  const scrollTo = (target: { kind: 'row' | 'group'; id: string }) => {
+    const inDone = target.kind === 'group' ? target.id === 'group-done' : g.done.some((d) => d.id === target.id)
+    if (inDone && !doneOpen) {
+      pending.current = target
+      setDoneOpen(true)
+      return
+    }
+    const el = document.getElementById(target.kind === 'row' ? `row-${target.id}` : target.id)
+    if (!el) return
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    if (target.kind === 'row') highlightRow(el)
+    else {
+      if (navLock.current) clearTimeout(navLock.current.timer)
+      navLock.current = { id: target.id, timer: setTimeout(() => (navLock.current = null), 1000) }
+      setActiveGroup(target.id)
+    }
+  }
+  // 刚展开「已处理」后(渲染完成再滚动),继续完成被打断的滚动
+  useEffect(() => {
+    if (!doneOpen || !pending.current) return
+    const target = pending.current
+    pending.current = null
+    requestAnimationFrame(() => scrollTo(target))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doneOpen])
+
+  // 导航高亮跟着滚动:最后一个标题已经滚到工具条下面的分组
+  const countsKey = counts.join(',')
+  useEffect(() => {
+    const scroller = document.getElementById('page-scroll')
+    if (!scroller) return
+    const update = () => {
+      if (navLock.current) return setActiveGroup(navLock.current.id)
+      const line = scroller.getBoundingClientRect().top + 90
+      let current: string | undefined
+      for (const x of GROUPS) {
+        const el = document.getElementById(x.id)
+        if (el && el.getBoundingClientRect().top <= line) current = x.id
+      }
+      setActiveGroup(current ?? GROUPS.find((_, i) => counts[i] > 0)?.id)
+    }
+    update()
+    scroller.addEventListener('scroll', update, { passive: true })
+    return () => scroller.removeEventListener('scroll', update)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [countsKey, doneOpen])
 
   const showWaiting = () => {
     const target = g.waiting.find((d) => d.state === 'waiting_reply')
-    if (!target) return
-    document.getElementById(`row-${target.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    setFlashId(target.id)
-    clearTimeout(flashTimer.current)
-    flashTimer.current = setTimeout(() => setFlashId(undefined), 1600)
+    if (target) scrollTo({ kind: 'row', id: target.id })
   }
 
   const left = shown - g.done.length
   return (
     <PageContainer>
-      <div className="pt-[30px] pb-[18px]">
+      <div className="pt-[30px] pb-[10px]">
         <div className="flex items-start gap-4">
           <div>
             <h1 className="mb-0.5 text-2xl font-bold tracking-[0.2px]">缺陷</h1>
@@ -234,44 +311,52 @@ export function DefectsPage() {
         </div>
       </div>
 
-      <div className="mb-3 flex flex-wrap items-center gap-2.5">
+      {/* 工具条固定在顶部:往下滚动时搜索和清单仍然在手边;列表滚动的目标位置就在它下面 */}
+      <div className="sticky top-0 z-20 -mx-2 mb-2 flex h-14 items-center gap-2.5 bg-background px-2">
+        <DefectSearch defects={shownDefects} onPick={(id) => scrollTo({ kind: 'row', id })} className="min-w-0 max-w-[340px] flex-1" />
+        <span className="flex-1" />
         <button
           type="button"
           onClick={() => go('settings')}
           title="去设置里调整自动处理"
-          className={cn('inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[12.5px] hover:bg-primary-soft', autoOn ? 'bg-subtle text-muted-foreground' : 'bg-warning-soft text-warning')}
+          className={cn('inline-flex h-8 flex-none items-center gap-1.5 rounded-md px-2.5 text-[12.5px] hover:bg-primary-soft', autoOn ? 'bg-subtle text-muted-foreground' : 'bg-warning-soft text-warning')}
         >
           <Zap className="size-3.5" />
           {autoOn ? `自动处理已开启 · 今天 ${setup?.autoToday ?? 0}/${settings?.autoDailyLimit ?? 10}` : '自动处理已关闭'}
         </button>
-        <span className="flex-1" />
         <ListFilter lists={lists} defects={defects} current={filter} undone={undone} />
       </div>
 
-      {banner && (
-        <div role="note" aria-label="等待补充提示" className="mb-4 flex items-center gap-2.5 rounded-lg bg-primary-soft px-3.5 py-2 text-[13px] text-primary-text">
-          <MessageCircleQuestion className="size-4 flex-none" />
-          <span className="min-w-0 flex-1 truncate">
-            {banner.count} 个缺陷在等 {banner.names.map((n) => `@${n}`).join('、')} 补充信息 · 最久已等 {banner.longest}
-          </span>
-          <Button variant="ghost" size="sm" onClick={showWaiting}>
-            查看
-          </Button>
+      <div className="flex items-start gap-6">
+        {/* 详情侧栏打开时页面变窄,分组导航先让出位置 */}
+        {!detailOpen && <GroupNav items={navItems} active={activeGroup} onSelect={(id) => scrollTo({ kind: 'group', id })} className="sticky top-[72px] w-[150px] flex-none" />}
+        <div className="min-w-0 flex-1">
+          {banner && (
+            <div role="note" aria-label="等待补充提示" className="mb-4 flex items-center gap-2.5 rounded-lg bg-primary-soft px-3.5 py-2 text-[13px] text-primary-text">
+              <MessageCircleQuestion className="size-4 flex-none" />
+              <span className="min-w-0 flex-1 truncate">
+                {banner.count} 个缺陷在等 {banner.names.map((n) => `@${n}`).join('、')} 补充信息 · 最久已等 {banner.longest}
+              </span>
+              <Button variant="ghost" size="sm" onClick={showWaiting}>
+                查看
+              </Button>
+            </div>
+          )}
+
+          <Group id="group-needs-you" title="需要你处理" hint="待审核,或系统处理不了、转给你的" defects={g.needsYou} />
+          <Group id="group-working" title="处理中" hint="从上到下就是处理顺序,置顶的排在前面" defects={g.working} numbered />
+          <Group id="group-waiting" title="等对方回复" hint="已在评论区提问;不占用 AI,不在处理顺序里" defects={g.waiting} />
+          <Group id="group-done" title="已处理" hint="已接受、已拒绝或已跳过" defects={g.done} collapsible open={doneOpen} onOpenChange={setDoneOpen} />
+
+          {shown === 0 && (
+            <EmptyBlock
+              icon={Zap}
+              title={filter ? '这个清单里还没有缺陷' : '没有待处理的缺陷'}
+              desc={filter ? '在清单的编辑里加入缺陷,或在缺陷详情里把缺陷加进来。' : '新缺陷会自动出现在这里并开始处理。'}
+            />
+          )}
         </div>
-      )}
-
-      <Group id="group-needs-you" title="需要你处理" hint="待审核,或系统处理不了、转给你的" defects={g.needsYou} />
-      <Group id="group-working" title="处理中" hint="从上到下就是处理顺序,置顶的排在前面" defects={g.working} numbered />
-      <Group id="group-waiting" title="等对方回复" hint="已在评论区提问;不占用 AI,不在处理顺序里" defects={g.waiting} flashId={flashId} />
-      <Group id="group-done" title="已处理" hint="已接受、已拒绝或已跳过" defects={g.done} collapsible />
-
-      {shown === 0 && (
-        <EmptyBlock
-          icon={Zap}
-          title={filter ? '这个清单里还没有缺陷' : '没有待处理的缺陷'}
-          desc={filter ? '在清单的编辑里加入缺陷,或在缺陷详情里把缺陷加进来。' : '新缺陷会自动出现在这里并开始处理。'}
-        />
-      )}
+      </div>
     </PageContainer>
   )
 }
