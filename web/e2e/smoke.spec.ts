@@ -15,7 +15,7 @@ test.beforeEach(async ({ page }) => {
   // 直接发请求并等它返回:真实后端清理分支和检查点需要时间,必须等重置真正完成再加载页面
   await page.evaluate(() => fetch('/api/dev/reset', { method: 'POST' }))
   await page.reload()
-  await page.getByText('本周迭代').first().waitFor()
+  await page.getByRole('heading', { name: '缺陷', exact: true }).waitFor()
 })
 
 test.afterEach(() => {
@@ -27,10 +27,11 @@ const row = (page: Page, title: string) => page.getByRole('button').filter({ has
 
 test('三个主页面可以切换,清单卡片点击跳到缺陷页', async ({ page }) => {
   await nav(page, '清单').click()
-  await expect(page.getByText('把要处理的缺陷分组')).toBeVisible()
-  await expect(page.getByText('有 3 个缺陷还没加入任何清单')).toBeVisible()
+  await expect(page.getByText('没有清单也不影响新缺陷的自动处理')).toBeVisible()
+  await expect(page.getByText('还没加入任何清单')).toHaveCount(0) // 不再催用户把缺陷归类:新缺陷会自动处理
   await page.getByText('账号体系改版', { exact: true }).first().click()
-  await expect(page.getByText('已暂停于 TST-0933')).toBeVisible()
+  await expect(page.getByText('只看「账号体系改版」')).toBeVisible() // 点清单卡片:缺陷页只看这个清单里的缺陷
+  await expect(row(page, '补充登录模块的单元测试')).toBeVisible()
   await nav(page, '搜索').click()
   await expect(page.getByText('搜索任意缺陷')).toBeVisible()
 })
@@ -53,12 +54,13 @@ test('搜索支持模糊匹配和无结果', async ({ page }) => {
   await expect(page.getByText('没有找到相关缺陷')).toBeVisible()
 })
 
-test('暂停和继续清单', async ({ page }) => {
-  await expect(page.getByText('处理中').first()).toBeVisible()
-  await page.getByRole('button', { name: '暂停处理' }).click()
-  await expect(page.getByText(/已暂停于 [A-Z]+-\d+/)).toBeVisible()
-  await page.getByRole('button', { name: '继续处理' }).first().click()
-  await expect(page.getByText('已暂停于')).toHaveCount(0)
+test('暂停和继续:在缺陷行上点暂停,保存进度;再点继续', async ({ page }) => {
+  const target = row(page, '弱网下订单提交可能重复扣款')
+  await expect(target).toContainText('AI 处理中')
+  await target.getByTitle('暂停修复').click()
+  await expect(target).toContainText('已暂停')
+  await target.getByTitle('继续修复').click()
+  await expect(target).toContainText('AI 处理中')
 })
 
 test('AI 会自己推进:处理中的缺陷走完后进入待审核', async ({ page }) => {
@@ -135,14 +137,14 @@ test('设置里有两个「用哪个应用」:外部 diff 工具和代码编辑�
 test('设置里用选择器选外部 diff 工具,而不是手填;可以清除', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'mock', '真实后端会弹出 macOS 的选择窗口,无法在自动化里操作')
   await nav(page, '设置').click()
-  await expect(page.getByText('还没有选择')).toBeVisible()
+  await expect(page.getByText('还没有选择')).toHaveCount(2) // diff 工具和代码编辑器都还没选
   await expect(page.getByPlaceholder('Fork')).toHaveCount(0) // 不再有可以手填的输入框
-  await page.getByRole('button', { name: '选择应用…' }).click()
+  await page.getByRole('button', { name: '选择应用…' }).first().click()
   await expect(page.getByText('Fork', { exact: true })).toBeVisible() // 显示的是应用名,不是路径;选完立即保存
   await expect(page.getByRole('button', { name: '保存设置' })).toHaveCount(0) // 不再有保存栏
   // 刷新后是否保留由后端测试覆盖:假接口的设置只存在页面内存里,刷新就回到默认值
   await page.getByRole('button', { name: '清除' }).click()
-  await expect(page.getByText('还没有选择')).toBeVisible()
+  await expect(page.getByText('还没有选择')).toHaveCount(2)
 })
 
 test('选了不认识的应用要先确认,确认才保存;已知的应用直接保存', async ({ page }, testInfo) => {
@@ -227,17 +229,72 @@ test('新建、编辑、删除清单', async ({ page }) => {
   await expect(page.getByText('测试清单', { exact: true })).toHaveCount(0)
 })
 
-test('一键新建清单会预选所有未入清单的缺陷', async ({ page }) => {
-  await nav(page, '清单').click()
-  await page.getByRole('button', { name: '一键新建清单' }).click()
-  await expect(page.getByRole('button', { name: /保存清单 · 3 条/ })).toBeVisible()
+test('模拟新缺陷:自动排队处理,出现通知红点和提示', async ({ page }) => {
+  await page.getByRole('button', { name: '＋ 模拟新缺陷' }).click()
+  await expect(page.getByText('收到新缺陷 · 已排队自动处理').first()).toBeVisible()
+  await nav(page, '通知').click()
+  await expect(page.getByText('收到新缺陷 · 已排队自动处理').last()).toBeVisible()
 })
 
-test('模拟新缺陷:出现通知红点和提示', async ({ page }) => {
+// 下面是「自动处理」和「等待补充」:新缺陷自动处理,信息不足时 @ 创建人等回复。
+// 这些要靠调试面板的按钮触发,只有假接口有(真实后端要等后端按这套设计实现之后再加)
+const mockOnly = (testInfo: { project: { name: string } }) => test.skip(testInfo.project.name !== 'mock', '后端还没实现自动处理和等待补充')
+const group = (page: Page, name: string) => page.getByRole('region', { name })
+
+test('缺陷页按「需要我做什么」分组,已处理默认折叠', async ({ page }, testInfo) => {
+  mockOnly(testInfo)
+  for (const name of ['需要你处理', 'AI 正在处理', '等对方回复', '已处理']) await expect(group(page, name)).toBeVisible()
+  await expect(group(page, '需要你处理').getByText('登录页点击「忘记密码」无响应')).toBeVisible()
+  await expect(group(page, '等对方回复').getByText('个人中心头像上传后偶尔不刷新')).toBeVisible()
+  await expect(group(page, '已处理').getByText('BUG-2455')).toHaveCount(0) // 折叠着
+  await group(page, '已处理').getByRole('button', { name: /已处理/ }).click()
+  await expect(group(page, '已处理').getByText('BUG-2455')).toBeVisible()
+  await expect(nav(page, '缺陷')).toContainText(/缺陷[1-9]/) // 角标:有几个要你处理的
+})
+
+test('等待补充:顶部提示条、详情里的多轮对话、催一下和继续处理', async ({ page }, testInfo) => {
+  mockOnly(testInfo)
+  await expect(page.getByRole('note', { name: '等待补充提示' })).toContainText('2 个缺陷在等 @张德宁、@李辰 补充信息')
+  await row(page, '消息推送点击后跳转到错误页面').click()
+  await expect(page.getByText('等待补充信息')).toBeVisible()
+  await expect(page.getByText('第 2 / 3 轮')).toBeVisible()
+  await expect(page.getByText('打开的是首页,期望是订单详情。好像是订单类的推送。')).toBeVisible() // 上一轮对方的回复还在
+  await page.getByRole('button', { name: '催一下' }).click()
+  await expect(page.getByText('还在等你补充').first()).toBeVisible()
+  await page.getByRole('button', { name: '继续处理' }).click()
+  await expect(group(page, '等对方回复').getByText('消息推送点击后跳转到错误页面')).toHaveCount(0)
+})
+
+test('新缺陷自动处理;AI 觉得信息不足就 @ 创建人,对方补充后继续', async ({ page }, testInfo) => {
+  mockOnly(testInfo)
   await page.getByRole('button', { name: '＋ 模拟新缺陷' }).click()
-  await expect(page.getByText('收到新缺陷 · 尚未加入清单').first()).toBeVisible()
-  await nav(page, '通知').click()
-  await expect(page.getByText('收到新缺陷 · 尚未加入清单').last()).toBeVisible()
+  await expect(group(page, 'AI 正在处理').getByText('启动页偶现白屏超过 3 秒')).toBeVisible()
+  // 「让当前缺陷信息不足」作用在 AI 正在处理的那一个:演示数据里是「弱网下订单提交可能重复扣款」
+  const waiting = group(page, '等对方回复')
+  await page.getByRole('button', { name: '让当前缺陷信息不足' }).click()
+  await expect(page.getByText('已 @ 赵一鸣 请补充信息').first()).toBeVisible()
+  await expect(waiting.getByText('弱网下订单提交可能重复扣款')).toBeVisible()
+  await expect(waiting.getByText('等 @赵一鸣 补充 · 第 1 轮')).toBeVisible()
+  await expect(group(page, 'AI 正在处理').getByText('启动页偶现白屏超过 3 秒')).toBeVisible() // 等待不占用 AI
+  await page.getByRole('button', { name: '对方回复但不够' }).click() // 信息仍不够:进入第 2 轮
+  await expect(waiting.getByText('第 2 轮').first()).toBeVisible()
+  await page.getByRole('button', { name: '对方已补充' }).click()
+  await expect(waiting.getByText('弱网下订单提交可能重复扣款')).toHaveCount(0)
+})
+
+test('设置里的「自动处理」:总开关、每天上限、信息不足时 @ 创建人', async ({ page }, testInfo) => {
+  mockOnly(testInfo)
+  await nav(page, '设置').click()
+  await expect(page.getByRole('heading', { name: '自动处理' })).toBeVisible()
+  const sw = page.getByRole('switch', { name: '自动处理新缺陷' })
+  await expect(sw).toHaveAttribute('aria-checked', 'true')
+  await expect(page.getByLabel(/每天最多自动处理/)).toHaveValue('10')
+  await expect(page.getByRole('switch', { name: '信息不足时 @ 创建人' })).toHaveAttribute('aria-checked', 'true')
+  await sw.click()
+  await expect(sw).toHaveAttribute('aria-checked', 'false')
+  await expect(page.getByLabel(/每天最多自动处理/)).toHaveCount(0) // 关掉后不需要设上限
+  await nav(page, '缺陷').click()
+  await expect(page.getByText('自动处理已关闭')).toBeVisible()
 })
 
 test('300 条缺陷:搜索和编辑清单仍然流畅', async ({ page }) => {
