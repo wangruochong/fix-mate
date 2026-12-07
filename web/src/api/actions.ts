@@ -37,7 +37,6 @@ export const actions = {
   addToList: (listId: string, defectId: string) => call(`/lists/${listId}/defects`, 'POST', { defectId }),
   removeFromList: (listId: string, defectId: string) => call(`/lists/${listId}/defects/${defectId}`, 'DELETE'),
 
-  pauseDefect: (id: string) => call(`/defects/${id}/pause`),
   resumeDefect: (id: string) => call(`/defects/${id}/resume`),
   /** 立即处理:暂停正在处理的缺陷,把这个缺陷放到置顶列表最前面并马上开始 */
   processNow: (id: string) => call(`/defects/${id}/process-now`),
@@ -79,6 +78,7 @@ export const actions = {
     newDefect: () => call('/dev/new-defect'),
     bulk: (count: number) => call('/dev/bulk', 'POST', { count }),
     reset: () => call('/dev/reset'),
+    fail: () => call('/dev/fail', 'POST', {}),
     needsInfo: () => call('/dev/needs-info', 'POST', {}),
     reply: (enough: boolean) => call('/dev/reply', 'POST', { enough }),
     timeout: () => call('/dev/timeout', 'POST', {}),

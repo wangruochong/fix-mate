@@ -86,7 +86,6 @@ export const handlers = [
   ),
 
   /* 缺陷操作 */
-  http.post('*/api/defects/:id/pause', ({ params }) => run(() => engine.pauseDefect(String(params.id)))),
   http.post('*/api/defects/:id/resume', ({ params }) => run(() => engine.resumeDefect(String(params.id)))),
   http.post('*/api/defects/:id/process-now', ({ params }) => run(() => engine.processNow(String(params.id)))),
   http.post('*/api/defects/:id/pin', ({ params }) => run(() => engine.pinDefect(String(params.id)))),
@@ -113,6 +112,14 @@ export const handlers = [
   http.post('*/api/defects/:id/nudge', ({ params }) => run(() => engine.nudge(String(params.id)))),
 
   /* 开发调试,只存在于假接口里 */
+  http.post('*/api/dev/fail', async ({ request }) => {
+    const { id } = (await request.json()) as { id?: string }
+    return run(() => {
+      const target = id ?? engine.getDefects().find((d) => d.state === 'analyzing')?.id
+      if (!target) throw new Error('现在没有正在处理的缺陷')
+      engine.simulateError(target)
+    })
+  }),
   http.post('*/api/dev/needs-info', async ({ request }) => {
     const { id } = (await request.json()) as { id?: string }
     return run(() => {

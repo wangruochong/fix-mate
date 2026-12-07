@@ -61,15 +61,6 @@ test('搜索支持模糊匹配和无结果', async ({ page }) => {
   await expect(page.getByText('没有找到相关缺陷')).toBeVisible()
 })
 
-test('暂停和继续:在缺陷行上点暂停,保存进度;再点继续', async ({ page }) => {
-  const target = row(page, '弱网下订单提交可能重复扣款')
-  await expect(target).toContainText('AI 处理中')
-  await target.getByTitle('暂停修复').click()
-  await expect(target).toContainText('已暂停')
-  await target.getByTitle('继续修复').click()
-  await expect(target).not.toContainText('已暂停') // 继续后重新排队,轮到它时自动开始
-})
-
 test('AI 会自己推进:处理中的缺陷走完后进入待审核', async ({ page }) => {
   await expect(row(page, '弱网下订单提交可能重复扣款')).toContainText('AI 处理中')
   await expect(row(page, '弱网下订单提交可能重复扣款')).toContainText('待审核', { timeout: 10_000 })
@@ -296,18 +287,34 @@ test('模拟新缺陷:自动排队处理,出现通知红点和提示', async ({ 
 const mockOnly = (testInfo: { project: { name: string } }) => test.skip(testInfo.project.name !== 'mock', '后端还没实现自动处理和等待补充')
 const group = (page: Page, name: string) => page.getByRole('region', { name })
 
-test('缺陷页分四组:待审核、处理中、等待中、已处理;已处理默认折叠', async ({ page }, testInfo) => {
+test('AI 修复出错:转给你(进「需要你处理」),不会自动重试;处理后点继续重新排队', async ({ page }, testInfo) => {
   mockOnly(testInfo)
-  for (const name of ['待审核', '处理中', '等待中', '已处理']) await expect(group(page, name)).toBeVisible()
-  await expect(group(page, '待审核').getByText('登录页点击「忘记密码」无响应')).toBeVisible()
+  const target = row(page, '弱网下订单提交可能重复扣款')
   await expect(group(page, '处理中').getByText('弱网下订单提交可能重复扣款')).toBeVisible()
-  // 等待补充(等别人)和你手动暂停的(等你)不占用 AI,不在处理顺序里,放在「等待中」
-  await expect(group(page, '等待中').getByText('个人中心头像上传后偶尔不刷新')).toBeVisible()
-  await expect(group(page, '等待中').getByText('等待补充').first()).toBeVisible()
-  await expect(group(page, '等待中').getByText('已暂停')).toBeVisible()
+  await expect(target.getByTitle('暂停修复')).toHaveCount(0) // 没有「手动暂停」:要先做别的用置顶或立即处理,不想做了用跳过
+  await page.getByRole('button', { name: '让当前缺陷出错' }).click()
+  await expect(group(page, '需要你处理').getByText('弱网下订单提交可能重复扣款')).toBeVisible()
+  await expect(target).toContainText('已暂停')
+  await expect(target).toContainText('需要你处理')
+  await expect(target.getByTitle('处理顺序')).toHaveCount(0) // 轮不到它,所以没有处理顺序
+  await target.getByTitle('继续修复').click()
+  await expect(group(page, '需要你处理').getByText('弱网下订单提交可能重复扣款')).toHaveCount(0) // 继续后重新排队
+})
+
+test('缺陷页分四组:需要你处理、处理中、等对方回复、已处理;已处理默认折叠', async ({ page }, testInfo) => {
+  mockOnly(testInfo)
+  for (const name of ['需要你处理', '处理中', '等对方回复', '已处理']) await expect(group(page, name)).toBeVisible()
+  await expect(group(page, '需要你处理').getByText('登录页点击「忘记密码」无响应')).toBeVisible() // 待审核
+  await expect(group(page, '处理中').getByText('弱网下订单提交可能重复扣款')).toBeVisible()
+  // 系统处理不了、转给你的已暂停缺陷,和待审核一样球在你手里,放在「需要你处理」;等待补充是球在别人手里,单独一组
+  await expect(group(page, '需要你处理').getByText('补充登录模块的单元测试')).toBeVisible()
+  await expect(group(page, '需要你处理').getByText('已暂停')).toBeVisible()
+  await expect(group(page, '等对方回复').getByText('个人中心头像上传后偶尔不刷新')).toBeVisible()
+  await expect(group(page, '等对方回复').getByText('等待补充').first()).toBeVisible()
   await expect(group(page, '处理中').getByText('等待补充')).toHaveCount(0)
   await expect(group(page, '处理中').getByTitle('处理顺序').first()).toHaveText('1') // 处理中的行带处理顺序的序号
-  await expect(group(page, '等待中').getByTitle('处理顺序')).toHaveCount(0) // 等待中的没有序号
+  await expect(group(page, '等对方回复').getByTitle('处理顺序')).toHaveCount(0) // 轮不到的没有序号
+  await expect(group(page, '需要你处理').getByTitle('处理顺序')).toHaveCount(0)
   await expect(group(page, '已处理').getByText('BUG-2455')).toHaveCount(0) // 折叠着
   await group(page, '已处理').getByRole('button', { name: /已处理/ }).click()
   await expect(group(page, '已处理').getByText('BUG-2455')).toBeVisible()
@@ -318,7 +325,7 @@ test('选了某个清单后,同样分成三组,处理顺序不变', async ({ pag
   mockOnly(testInfo)
   await openLists(page)
   await page.getByText('本周迭代', { exact: true }).click()
-  for (const name of ['待审核', '处理中', '已处理']) await expect(group(page, name)).toBeVisible()
+  for (const name of ['需要你处理', '处理中', '已处理']) await expect(group(page, name)).toBeVisible()
   const rows = page.locator('#group-working [id^="row-"]')
   await expect(rows.nth(0)).toContainText('BUG-2476') // 全局顺序里排最前的,在这个清单里仍然最前
 })
@@ -342,10 +349,10 @@ test('新缺陷自动处理;AI 觉得信息不足就 @ 创建人,对方补充后
   await page.getByRole('button', { name: '＋ 模拟新缺陷' }).click()
   await expect(group(page, '处理中').getByText('启动页偶现白屏超过 3 秒')).toBeVisible()
   // 「让当前缺陷信息不足」作用在 AI 正在处理的那一个:演示数据里是「弱网下订单提交可能重复扣款」
-  const waiting = group(page, '等待中')
+  const waiting = group(page, '等对方回复')
   await page.getByRole('button', { name: '让当前缺陷信息不足' }).click()
   await expect(page.getByText('已 @ 赵一鸣 请补充信息').first()).toBeVisible()
-  await expect(waiting.getByText('弱网下订单提交可能重复扣款')).toBeVisible() // 等待补充的进了「等待中」,不占用 AI
+  await expect(waiting.getByText('弱网下订单提交可能重复扣款')).toBeVisible() // 等待补充的进了「等对方回复」,不占用 AI
   await expect(waiting.getByText('等 @赵一鸣 补充 · 第 1 轮')).toBeVisible()
   await expect(group(page, '处理中').getByText('启动页偶现白屏超过 3 秒')).toBeVisible() // 等待不占用 AI
   await page.getByRole('button', { name: '对方回复但不够' }).click() // 信息仍不够:进入第 2 轮

@@ -1,4 +1,4 @@
-import { BellRing, Check, ChevronRight, Code2, ExternalLink, Pause, Play, RotateCcw, SkipForward, X } from 'lucide-react'
+import { BellRing, Check, ChevronRight, Code2, ExternalLink, Play, RotateCcw, SkipForward, X } from 'lucide-react'
 import { actions } from '@/api/actions'
 import { Button } from '@/components/ui/button'
 import { isFinal, STEPS } from '@/lib/defect'
@@ -127,16 +127,6 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
         </Bar>
       )
     }
-
-    case 'analyzing':
-      return (
-        <Bar hint="暂停后会保存当前进度,之后可以从这里接着处理">
-          <Button variant="outline" onClick={() => void actions.pauseDefect(id)}>
-            <Pause />
-            暂停修复
-          </Button>
-        </Bar>
-      )
 
     case 'paused':
       if (defect.pause?.cause === 'preempted') return <Bar hint="置顶的缺陷处理完后会自动恢复,无需手动操作" />

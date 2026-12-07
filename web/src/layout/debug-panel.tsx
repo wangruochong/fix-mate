@@ -15,6 +15,13 @@ export function DebugPanel() {
         <button
           type="button"
           className={btn}
+          onClick={() => void actions.dev.fail().catch(() => {})}
+        >
+          让当前缺陷出错
+        </button>
+        <button
+          type="button"
+          className={btn}
           onClick={() => void actions.dev.needsInfo().catch(() => {})}
         >
           让当前缺陷信息不足

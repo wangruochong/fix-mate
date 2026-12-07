@@ -118,15 +118,21 @@ describe('置顶缺陷', () => {
     expect(d(e, c).pinned).toBeUndefined()
     expect(order(e)).toEqual([a, b, c])
   })
-  it('用户自己暂停的缺陷不会因为轮到它就自动恢复,要点继续', () => {
+  it('出错转给你的缺陷不会因为轮到它就自动恢复,也不会自动重试,要你处理后点继续', () => {
     const { e, a, b } = three()
-    e.pauseDefect(a)
+    e.simulateError(a)
     expect(d(e, a)).toMatchObject({ state: 'paused', pause: { cause: 'user' } })
+    expect(d(e, a).pause?.note).toContain('出错')
     expect(d(e, b).state).toBe('analyzing') // 暂停后 AI 去做下一个
     steps(e, 3)
     expect(d(e, a).state).toBe('paused')
     e.resumeDefect(a)
     expect(['queued', 'analyzing']).toContain(d(e, a).state)
+  })
+  it('只有处理中或排队中的缺陷会出错;没有「手动暂停」', () => {
+    const e = make()
+    expect(() => e.simulateError('BUG-2455')).toThrow('只有处理中或排队中')
+    expect('pauseDefect' in e).toBe(false)
   })
   it('已处理完的缺陷不能置顶', () => {
     const e = make()
@@ -181,9 +187,9 @@ describe('立即处理', () => {
     expect(order(e).filter((x) => x === c)).toHaveLength(1)
     expect(order(e)[0]).toBe(c)
   })
-  it('用户暂停的缺陷也可以立即处理', () => {
+  it('出错转给你的缺陷也可以立即处理', () => {
     const { e, a } = three()
-    e.pauseDefect(a)
+    e.simulateError(a)
     e.processNow(a)
     expect(d(e, a).state).toBe('analyzing')
   })

@@ -343,9 +343,15 @@ export class Engine {
     }
   }
 
-  /** 暂停:保存进度,不会被自动恢复,要用户点继续。 */
-  pauseDefect(id: string) {
-    this.pause(this.defect(id), 'user')
+  /**
+   * 模拟 AI 修复出错:缺陷变为已暂停并写明原因,不会自动重试也不会自动恢复,要用户处理后点「继续」。
+   * (没有「手动暂停」功能:要让 AI 先做别的用置顶或立即处理,不想做了用跳过。)
+   */
+  simulateError(id: string, note = '修改代码时出错:同步最新 main 时遇到冲突,需要你看一下') {
+    const d = this.defect(id)
+    if (d.state !== 'analyzing' && d.state !== 'queued') throw new Error('只有处理中或排队中的缺陷会出错')
+    this.pause(d, 'user', note)
+    this.notify(`${id} 处理出错,需要你处理`, note, 'warn', id)
     this.tick()
   }
 
