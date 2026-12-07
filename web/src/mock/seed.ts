@@ -342,7 +342,4 @@ export const seedLists = (): ListRecord[] => [
 ]
 
 /** 初始的置顶列表:演示数据里置顶了正在处理的缺陷和排在它后面的一个,让一打开就能看到置顶的样子。 */
-export const seedPins = () => [
-  { kind: 'defect' as const, id: 'BUG-2476' },
-  { kind: 'defect' as const, id: 'BUG-2469' },
-]
+export const seedPins = () => ['BUG-2476', 'BUG-2469']

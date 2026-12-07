@@ -33,12 +33,6 @@ export interface EngineOptions {
   blank?: boolean
 }
 
-/** 置顶列表里的一项:单个缺陷,或一个清单(清单被置顶期间,里面没处理完的缺陷都算置顶)。 */
-interface Pin {
-  kind: 'defect' | 'list'
-  id: string
-}
-
 /**
  * 浏览器内的模拟后端:保存全部数据,实现处理顺序(置顶 + 到达顺序)、暂停恢复、接受流程等业务规则。
  * 真实后端用 Python 实现同一份接口,界面不需要改动。
@@ -54,7 +48,7 @@ export class Engine {
   private notifySeq = 0
   private newN = 0
   /** 置顶列表,按置顶的先后顺序。处理顺序 = 正在处理的 + 置顶列表 + 其余按到达顺序 */
-  private pins: Pin[] = []
+  private pins: string[] = []
   private accepting = new Set<string>()
   /** 缺陷暂停时 main 的版本,恢复时用来判断是否要同步最新 main(不对外暴露) */
   private pausedAtRev = new Map<string, number>()
@@ -171,19 +165,14 @@ export class Engine {
       }
     }
     undone.filter((d) => d.state === 'analyzing').forEach(add)
-    for (const pin of this.pins) {
-      if (pin.kind === 'defect') add(this.get(pin.id))
-      else this.lists.find((l) => l.id === pin.id)?.defectIds.forEach((id) => add(this.get(id)))
-    }
+    for (const id of this.pins) add(this.get(id))
     ;[...undone].sort((a, b) => a.createdAt.localeCompare(b.createdAt)).forEach(add)
     return out
   }
 
-  /** 这个缺陷是不是被置顶了:自己置顶,还是因为所在清单被置顶。 */
-  private pinOf(d: Defect): 'self' | 'list' | undefined {
-    if (this.pins.some((p) => p.kind === 'defect' && p.id === d.id)) return 'self'
-    const viaList = this.pins.some((p) => p.kind === 'list' && this.lists.find((l) => l.id === p.id)?.defectIds.includes(d.id))
-    return viaList ? 'list' : undefined
+  /** 这个缺陷是不是在置顶列表里。 */
+  private pinOf(d: Defect) {
+    return this.pins.includes(d.id)
   }
 
   /** 全部缺陷:没处理完的按处理顺序排在前面,已处理的在后面,每个带上自己的置顶情况。 */
@@ -191,15 +180,14 @@ export class Engine {
     const queued = this.queue()
     const ids = new Set(queued.map((d) => d.id))
     return [...queued, ...this.defects.filter((d) => !ids.has(d.id))].map((d) => {
-      const pin = isUndone(d) ? this.pinOf(d) : undefined
-      if (pin) d.pin = pin
-      else delete d.pin
+      if (isUndone(d) && this.pinOf(d)) d.pinned = true
+      else delete d.pinned
       return d
     })
   }
 
   getLists(): DefectList[] {
-    return this.lists.map((l) => ({ id: l.id, name: l.name, createdAt: l.createdAt, defectIds: [...l.defectIds], pinned: this.pins.some((p) => p.kind === 'list' && p.id === l.id) }))
+    return this.lists.map((l) => ({ id: l.id, name: l.name, createdAt: l.createdAt, defectIds: [...l.defectIds] }))
   }
 
   getNotifications() {
@@ -236,13 +224,13 @@ export class Engine {
     this.changed()
   }
 
-  /* ---------- 清单:只是一个可选的分组,用来筛选缺陷和整体置顶 ---------- */
+  /* ---------- 清单:只是一个可选的分组,用来筛选缺陷和批量置顶 ---------- */
 
   /** 置顶一个缺陷:追加到置顶列表末尾,马上开始处理(正在处理的非置顶缺陷会让位,进度已保存)。 */
   pinDefect(id: string) {
     const d = this.defect(id)
     if (!isUndone(d)) throw new Error('已处理完的缺陷不需要置顶')
-    if (!this.pins.some((p) => p.kind === 'defect' && p.id === id)) this.pins.push({ kind: 'defect', id })
+    if (!this.pins.includes(id)) this.pins.push(id)
     this.notify(`已置顶 ${id}`, '会排在其它置顶缺陷之后处理', 'ok', undefined, true)
     this.tick()
   }
@@ -255,7 +243,7 @@ export class Engine {
     const d = this.defect(id)
     if (d.state === 'waiting_reply') throw new Error('正在等对方补充信息,不能立即处理。可以点「继续处理」用现有信息判断')
     if (!['queued', 'paused', 'analyzing'].includes(d.state)) throw new Error('这个缺陷不需要处理')
-    this.pins = [{ kind: 'defect', id }, ...this.pins.filter((p) => !(p.kind === 'defect' && p.id === id))]
+    this.pins = [id, ...this.pins.filter((x) => x !== id)]
     const cur = this.defects.find((x) => x.state === 'analyzing')
     if (cur && cur.id !== id) {
       this.pause(cur, 'preempted')
@@ -270,24 +258,38 @@ export class Engine {
 
   unpinDefect(id: string) {
     this.defect(id)
-    this.pins = this.pins.filter((p) => !(p.kind === 'defect' && p.id === id))
+    this.pins = this.pins.filter((x) => x !== id)
     this.notify(`已取消置顶 ${id}`, '回到按到达顺序处理', 'skip', undefined, true)
     this.tick()
   }
 
-  /** 置顶一个清单:里面所有没处理完的缺陷都置顶,排在置顶列表末尾。清单保持置顶期间,之后加进来的缺陷也算置顶。 */
-  pinList(id: string) {
-    const l = this.list(id)
-    if (!this.pins.some((p) => p.kind === 'list' && p.id === id)) this.pins.push({ kind: 'list', id })
-    this.notify(`已置顶「${l.name}」`, `里面没处理完的缺陷会优先处理`, 'ok', undefined, true)
-    this.tick()
+  /** 清单里没处理完、能置顶的缺陷(排队中、处理中、已暂停、等待补充)。 */
+  private pinnable(l: ListRecord) {
+    return l.defectIds.map((id) => this.get(id)).filter((d): d is Defect => !!d && ['queued', 'analyzing', 'paused', 'waiting_reply'].includes(d.state))
   }
 
+  /**
+   * 置顶一个清单:对里面没处理完、还没置顶的缺陷各执行一次置顶,按清单里的顺序追加到置顶列表末尾。
+   * 清单没有置顶状态:之后加进清单的缺陷不会自动置顶,已经置顶的缺陷位置不变。返回新置顶了几个。
+   */
+  pinList(id: string) {
+    const l = this.list(id)
+    const todo = this.pinnable(l).filter((d) => !this.pins.includes(d.id))
+    this.pins.push(...todo.map((d) => d.id))
+    this.notify(todo.length ? `已置顶 ${todo.length} 个缺陷` : '没有需要置顶的缺陷', `「${l.name}」`, todo.length ? 'ok' : 'skip', undefined, true)
+    this.tick()
+    return { count: todo.length }
+  }
+
+  /** 取消置顶一个清单:对里面的缺陷各执行一次取消置顶(不管当初是不是通过这个清单置顶的)。返回取消了几个。 */
   unpinList(id: string) {
     const l = this.list(id)
-    this.pins = this.pins.filter((p) => !(p.kind === 'list' && p.id === id))
-    this.notify(`已取消置顶「${l.name}」`, '单独置顶过的缺陷不受影响', 'skip', undefined, true)
+    const ids = new Set(this.pinnable(l).map((d) => d.id))
+    const hit = this.pins.filter((x) => ids.has(x))
+    this.pins = this.pins.filter((x) => !ids.has(x))
+    this.notify(hit.length ? `已取消 ${hit.length} 个缺陷的置顶` : '里面没有置顶的缺陷', `「${l.name}」`, 'skip', undefined, true)
     this.tick()
+    return { count: hit.length }
   }
 
   createList(input: { name: string; defectIds: string[] }) {
@@ -309,7 +311,6 @@ export class Engine {
   deleteList(id: string) {
     const l = this.list(id)
     this.lists = this.lists.filter((x) => x.id !== id)
-    this.pins = this.pins.filter((p) => !(p.kind === 'list' && p.id === id))
     this.notify(`已删除清单「${l.name}」`, '清单里的缺陷仍然在,会照常处理', 'skip', undefined, true)
     this.tick()
   }

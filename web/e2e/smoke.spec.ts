@@ -248,15 +248,20 @@ test('缺陷行右侧的置顶按钮:置顶、取消置顶', async ({ page }) =>
   await expect(page.locator('#group-working [id^="row-"]').nth(2)).not.toContainText('BUG-2438')
 })
 
-test('置顶清单:里面没处理完的缺陷都置顶,随清单置顶;取消后恢复', async ({ page }) => {
+test('置顶清单:对里面没处理完的缺陷各置顶一次;全部置顶后同一个按钮变成取消置顶', async ({ page }) => {
   await openLists(page)
+  await expect(page.getByText('账号体系改版', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: '置顶清单 账号体系改版' }).click()
   await page.keyboard.press('Escape')
-  await expect(row(page, '补充登录模块的单元测试')).toContainText('随清单置顶')
+  await expect(row(page, '补充登录模块的单元测试')).toContainText('置顶') // 清单里没处理完的缺陷各自带「置顶」标签
   await openLists(page)
+  await expect(page.getByText('3 个缺陷 · 1 个已置顶')).toBeVisible() // 副标题是现算的,不是清单的状态
   await page.getByRole('button', { name: '取消置顶清单 账号体系改版' }).click()
   await page.keyboard.press('Escape')
   await expect(row(page, '补充登录模块的单元测试')).not.toContainText('置顶')
+  // 之后每个缺陷仍然可以单独置顶、取消
+  await row(page, '补充登录模块的单元测试').getByRole('button', { name: '置顶', exact: true }).click()
+  await expect(row(page, '补充登录模块的单元测试').getByRole('button', { name: '取消置顶' })).toBeVisible()
 })
 
 test('新建、编辑、删除清单(入口在缺陷页的清单选择器里)', async ({ page }) => {

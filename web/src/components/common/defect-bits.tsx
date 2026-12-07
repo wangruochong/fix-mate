@@ -102,8 +102,8 @@ export function ListChips({ lists, defectId, max = 2 }: { lists: DefectList[]; d
   )
 }
 
-/** 置顶标签:自己被置顶是「置顶」,因为所在清单被置顶是「随清单置顶」。 */
-export function PinTag({ defect }: { defect: Pick<Defect, 'pin'> }) {
-  if (!defect.pin) return null
-  return <Tag tone="urgent">{defect.pin === 'list' ? '随清单置顶' : '置顶'}</Tag>
+/** 置顶标签:在置顶列表里的缺陷。 */
+export function PinTag({ defect }: { defect: Pick<Defect, 'pinned'> }) {
+  if (!defect.pinned) return null
+  return <Tag tone="urgent">置顶</Tag>
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Defect } from '@/types/defect'
 import type { DefectList } from '@/types/list'
-import { groupDefects, needsYouCount, queuePosition, rowExtra, waitingBanner, waitSummary } from './work'
+import { groupDefects, listPinInfo, needsYouCount, queuePosition, rowExtra, waitingBanner, waitSummary } from './work'
 
 const d = (id: string, state: Defect['state'], extra: Partial<Defect> = {}): Defect => ({
   id, title: id, type: 'Bug', priority: 'Major', requirement: 'r', version: 'v', reporter: 'x',
@@ -59,10 +59,10 @@ describe('缺陷页分组:待审核、处理中、已处理', () => {
     expect([...g.review, ...g.working, ...g.done].map((x) => x.id).sort()).toEqual(ids(all).sort())
   })
   it('每组内部保持传入的顺序:处理中从上到下就是处理顺序(后端已经排好,前端不重排)', () => {
-    expect(ids(groupDefects([d('z', 'queued', { pin: 'self' }), d('a', 'queued'), d('m', 'queued')], []).working)).toEqual(['z', 'a', 'm'])
+    expect(ids(groupDefects([d('z', 'queued', { pinned: true }), d('a', 'queued'), d('m', 'queued')], []).working)).toEqual(['z', 'a', 'm'])
   })
   it('只看某个清单时,只显示里面的缺陷,相对顺序不变,所有分组都按同样的规则', () => {
-    const list: DefectList = { id: 'L', name: 'L', createdAt: '', pinned: false, defectIds: ['c', 'a', 'r'] }
+    const list: DefectList = { id: 'L', name: 'L', createdAt: '', defectIds: ['c', 'a', 'r'] }
     const g = groupDefects([d('a', 'queued'), d('b', 'queued'), d('c', 'queued'), d('r', 'review')], [list], 'L')
     expect(ids(g.working)).toEqual(['a', 'c']) // 清单里的顺序不影响处理顺序,仍按全局顺序
     expect(ids(g.review)).toEqual(['r'])
@@ -112,5 +112,23 @@ describe('waitingBanner 顶部提示条', () => {
   it('统计个数、在等哪些人、最久等了多久', () => {
     const b = waitingBanner([w('张德宁', '2026-12-04T09:00:00Z'), w('李辰', '2026-12-04T11:40:00Z'), w('张德宁', '2026-12-04T10:00:00Z')], NOW)
     expect(b).toEqual({ count: 3, names: ['张德宁', '李辰'], longest: '3 小时' })
+  })
+})
+
+describe('listPinInfo 清单的置顶情况(现算的,清单没有置顶状态)', () => {
+  const list = { defectIds: ['a', 'b', 'r', 'x'] }
+  it('只数没处理完的缺陷;待审核和已处理的不算', () => {
+    const ds = [d('a', 'queued'), d('b', 'analyzing', { pinned: true }), d('r', 'review'), d('x', 'accepted')]
+    expect(listPinInfo(list, ds)).toEqual({ pinnable: 2, pinned: 1, allPinned: false })
+  })
+  it('全部置顶时按钮是「取消置顶」', () => {
+    const ds = [d('a', 'queued', { pinned: true }), d('b', 'waiting_reply', { pinned: true })]
+    expect(listPinInfo(list, ds).allPinned).toBe(true)
+  })
+  it('里面没有能置顶的缺陷时不算全部置顶(按钮禁用)', () => {
+    expect(listPinInfo(list, [d('r', 'review'), d('x', 'accepted')])).toEqual({ pinnable: 0, pinned: 0, allPinned: false })
+  })
+  it('不在清单里的缺陷不算', () => {
+    expect(listPinInfo({ defectIds: ['a'] }, [d('a', 'queued'), d('z', 'queued', { pinned: true })])).toEqual({ pinnable: 1, pinned: 0, allPinned: false })
   })
 })

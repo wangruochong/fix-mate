@@ -14,7 +14,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import type { Defect } from '@/types/defect'
 import type { DefectList } from '@/types/list'
 import { isUndone } from '@/types/defect'
-import { groupDefects, rowExtra, waitingBanner } from '@/lib/work'
+import { groupDefects, listPinInfo, rowExtra, waitingBanner } from '@/lib/work'
 import { useUi } from '@/store/ui'
 
 function DefectRow({ defect: d, index, flash }: { defect: Defect; index?: number; flash?: boolean }) {
@@ -95,7 +95,7 @@ function Group({ id, title, hint, defects, numbered = false, collapsible = false
  * 清单过滤器:选「全部缺陷」或某个清单,只看它里面的缺陷。
  * 每个清单右侧有「置顶」按钮(置顶后清单里没处理完的缺陷都排到置顶区)、编辑和删除;底部可以新建清单。
  */
-function ListFilter({ lists, current, undone }: { lists: DefectList[]; current?: DefectList; undone: number }) {
+function ListFilter({ lists, defects, current, undone }: { lists: DefectList[]; defects: Defect[]; current?: DefectList; undone: number }) {
   const setViewListId = useUi((s) => s.setViewListId)
   const openEditor = useUi((s) => s.openEditor)
   const openDialog = useUi((s) => s.openDialog)
@@ -110,7 +110,6 @@ function ListFilter({ lists, current, undone }: { lists: DefectList[]; current?:
       <PopoverTrigger className="inline-flex h-8 items-center gap-2 rounded-md border bg-card px-3 text-[13px] hover:border-faint" aria-label="选择清单">
         <Layers className="size-3.5 text-muted-foreground" />
         {current ? current.name : '全部缺陷'}
-        {current?.pinned && <Pin className="size-3 text-urgent" />}
         <ChevronDown className="size-3.5 text-muted-foreground" />
       </PopoverTrigger>
       <PopoverContent align="end" sideOffset={8} className="w-[380px] gap-0 overflow-hidden rounded-lg p-0 pb-1.5 shadow-pop">
@@ -122,33 +121,39 @@ function ListFilter({ lists, current, undone }: { lists: DefectList[]; current?:
           </div>
           {!current ? <Check className="size-4 text-primary" /> : <i className="w-4 flex-none" />}
         </button>
-        {lists.map((l) => (
-          <div key={l.id} className="mx-1.5 mb-1 flex items-center gap-1 rounded-md pr-1 hover:bg-primary-soft">
-            <button type="button" onClick={() => pick(l.id)} className="flex min-w-0 flex-1 items-center gap-2.5 px-2.5 py-[9px] text-left">
-              <div className="min-w-0 flex-1">
-                <b className="block truncate text-[13.5px] font-semibold">{l.name}</b>
-                <span className="text-xs text-muted-foreground">{l.defectIds.length} 个缺陷{l.pinned && ' · 已置顶'}</span>
-              </div>
-              {current?.id === l.id ? <Check className="size-4 text-primary" /> : <i className="w-4 flex-none" />}
-            </button>
-            <button
-              type="button"
-              className={cn(iconBtn, l.pinned && 'text-urgent')}
-              title={l.pinned ? '取消置顶' : '置顶:里面没处理完的缺陷都优先处理'}
-              aria-label={`${l.pinned ? '取消置顶' : '置顶'}清单 ${l.name}`}
-              aria-pressed={l.pinned}
-              onClick={() => void (l.pinned ? actions.unpinList(l.id) : actions.pinList(l.id)).catch(() => {})}
-            >
-              <Pin className={cn('size-4', l.pinned && 'fill-current')} />
-            </button>
-            <button type="button" className={iconBtn} title="编辑清单" aria-label={`编辑清单 ${l.name}`} onClick={() => { setOpen(false); openEditor(l.id) }}>
-              <Pencil className="size-4" />
-            </button>
-            <button type="button" className={iconBtn} title="删除清单" aria-label={`删除清单 ${l.name}`} onClick={() => { setOpen(false); openDialog({ kind: 'deleteList', listId: l.id }) }}>
-              <Trash2 className="size-4" />
-            </button>
-          </div>
-        ))}
+        {lists.map((l) => {
+          const { pinnable, pinned, allPinned } = listPinInfo(l, defects)
+          const label = allPinned ? '取消置顶' : '置顶'
+          return (
+            <div key={l.id} className="mx-1.5 mb-1 flex items-center gap-1 rounded-md pr-1 hover:bg-primary-soft">
+              <button type="button" onClick={() => pick(l.id)} className="flex min-w-0 flex-1 items-center gap-2.5 px-2.5 py-[9px] text-left">
+                <div className="min-w-0 flex-1">
+                  <b className="block truncate text-[13.5px] font-semibold">{l.name}</b>
+                  <span className="text-xs text-muted-foreground">
+                    {l.defectIds.length} 个缺陷{pinned > 0 && ` · ${pinned} 个已置顶`}
+                  </span>
+                </div>
+                {current?.id === l.id ? <Check className="size-4 text-primary" /> : <i className="w-4 flex-none" />}
+              </button>
+              <button
+                type="button"
+                disabled={pinnable === 0}
+                className={cn(iconBtn, allPinned && 'text-urgent', pinnable === 0 && 'opacity-40')}
+                title={pinnable === 0 ? '里面没有需要置顶的缺陷' : allPinned ? '取消里面所有缺陷的置顶' : '把里面没处理完的缺陷都置顶'}
+                aria-label={`${label}清单 ${l.name}`}
+                onClick={() => void (allPinned ? actions.unpinList(l.id) : actions.pinList(l.id)).catch(() => {})}
+              >
+                <Pin className={cn('size-4', allPinned && 'fill-current')} />
+              </button>
+              <button type="button" className={iconBtn} title="编辑清单" aria-label={`编辑清单 ${l.name}`} onClick={() => { setOpen(false); openEditor(l.id) }}>
+                <Pencil className="size-4" />
+              </button>
+              <button type="button" className={iconBtn} title="删除清单" aria-label={`删除清单 ${l.name}`} onClick={() => { setOpen(false); openDialog({ kind: 'deleteList', listId: l.id }) }}>
+                <Trash2 className="size-4" />
+              </button>
+            </div>
+          )
+        })}
         <div className="mt-1 border-t px-1.5 pt-1.5">
           <Button variant="ghost" size="sm" className="w-full justify-start" onClick={() => { setOpen(false); openEditor() }}>
             <Plus />
@@ -219,7 +224,7 @@ export function DefectsPage() {
           {autoOn ? `自动处理已开启 · 今天 ${setup?.autoToday ?? 0}/${settings?.autoDailyLimit ?? 10}` : '自动处理已关闭'}
         </button>
         <span className="flex-1" />
-        <ListFilter lists={lists} current={filter} undone={undone} />
+        <ListFilter lists={lists} defects={defects} current={filter} undone={undone} />
       </div>
 
       {banner && (

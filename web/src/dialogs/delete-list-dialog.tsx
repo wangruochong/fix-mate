@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { actions } from '@/api/actions'
 import { useAppData } from '@/api/queries'
-import { Note } from '@/components/common/feedback'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { shortDate } from '@/lib/format'
@@ -45,7 +44,6 @@ export function DeleteListDialog() {
                 。缺陷本身不会被删除。
               </DialogDescription>
             </DialogHeader>
-            {list.pinned && <Note className="mt-0">这个清单已置顶,删除后里面的缺陷不再置顶,回到按到达顺序处理(单独置顶过的除外)。</Note>}
             <DialogFooter className="-mx-4 -mb-4 border-t-0 bg-transparent">
               <Button variant="outline" onClick={closeDialog}>
                 取消

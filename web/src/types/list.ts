@@ -8,6 +8,4 @@ export interface DefectList {
   createdAt: string
   /** 缺陷在清单中的顺序 */
   defectIds: string[]
-  /** 清单被置顶:里面所有没处理完的缺陷都排在置顶区(之后加进来的也算),取消置顶后回到普通顺序 */
-  pinned: boolean
 }

@@ -36,6 +36,16 @@ export function queuePosition(defects: Defect[], id: string) {
   return defects.filter(isUndone).findIndex((d) => d.id === id) + 1
 }
 
+/**
+ * 清单的置顶情况,现算出来的,清单本身没有置顶状态:
+ * 没处理完且能置顶的缺陷有几个、其中几个已经置顶;全部已置顶时,清单上的按钮是「取消置顶」,否则是「置顶」(把没置顶的补上)。
+ */
+export function listPinInfo(list: Pick<DefectList, 'defectIds'>, defects: Defect[]) {
+  const mine = defects.filter((d) => list.defectIds.includes(d.id) && ['queued', 'analyzing', 'paused', 'waiting_reply'].includes(d.state))
+  const pinned = mine.filter((d) => d.pinned).length
+  return { pinnable: mine.length, pinned, allPinned: mine.length > 0 && pinned === mine.length }
+}
+
 /** 导航上缺陷页签的角标:真正需要你做点什么的数量(不算 AI 在做的、也不算在等别人回复的)。 */
 export const needsYouCount = (defects: Defect[]) => defects.filter(waitsForYou).length
 

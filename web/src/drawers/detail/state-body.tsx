@@ -241,8 +241,8 @@ function QueuedCard({ defect, defects }: { defect: Defect; defects: Defect[] }) 
         排队中
       </CardTitle>
       <p className="opacity-90">
-        {defect.pin
-          ? `已${defect.pin === 'list' ? '随清单' : ''}置顶,排在置顶缺陷之后依次处理,前面还有 ${Math.max(pos - 1, 0)} 个缺陷。`
+        {defect.pinned
+          ? `已置顶,排在置顶缺陷之后依次处理,前面还有 ${Math.max(pos - 1, 0)} 个缺陷。`
           : autoOn
             ? `按到达顺序处理,前面还有 ${Math.max(pos - 1, 0)} 个缺陷,轮到它时会自动开始。想让它先做,可以置顶。`
             : '自动处理已关闭,所以不会自动开始。置顶它,或在设置里打开自动处理。'}

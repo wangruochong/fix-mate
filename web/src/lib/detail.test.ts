@@ -8,7 +8,7 @@ const defect = (id: string, state: Defect['state']): Defect => ({
   createdAt: new Date().toISOString(), description: '', state,
 })
 const list = (id: string, defectIds: string[]): DefectList => ({
-  id, name: `清单${id}`, createdAt: new Date().toISOString(), defectIds, pinned: false,
+  id, name: `清单${id}`, createdAt: new Date().toISOString(), defectIds,
 })
 
 describe('partialResult', () => {

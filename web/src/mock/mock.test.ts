@@ -29,15 +29,14 @@ describe('种子数据', () => {
     expect(ds.slice(0, firstDone).map((x) => x.id)).toEqual(order(e))
   })
   it('置顶的缺陷带上置顶情况', () => {
-    expect(d(e, 'BUG-2476').pin).toBe('self')
-    expect(d(e, 'BUG-2469').pin).toBe('self')
-    expect(d(e, 'SUG-1098').pin).toBeUndefined()
+    expect(d(e, 'BUG-2476').pinned).toBe(true)
+    expect(d(e, 'BUG-2469').pinned).toBe(true)
+    expect(d(e, 'SUG-1098').pinned).toBeUndefined()
   })
-  it('清单没有「状态」,只有名称、缺陷和是否置顶', () => {
+  it('清单没有「状态」,只有名称和缺陷', () => {
     const ls = e.getLists()
     expect(ls.map((l) => l.id)).toEqual(['L-0001', 'L-0002', 'L-0003', 'L-0004'])
-    expect(ls.every((l) => l.pinned === false)).toBe(true)
-    expect(ls.some((l) => 'state' in l || 'urgent' in l)).toBe(false)
+    expect(ls.some((l) => 'state' in l || 'urgent' in l || 'pinned' in l)).toBe(false) // 清单没有状态,也没有置顶状态
   })
 })
 
@@ -83,7 +82,7 @@ describe('置顶缺陷', () => {
   it('置顶一个排队中的缺陷:正在处理的非置顶缺陷让位(保存进度,稍后自动恢复),被置顶的马上开始', () => {
     const { e, a, b, c } = three()
     e.pinDefect(c)
-    expect(d(e, c)).toMatchObject({ state: 'analyzing', pin: 'self' })
+    expect(d(e, c)).toMatchObject({ state: 'analyzing', pinned: true })
     expect(d(e, a)).toMatchObject({ state: 'paused', pause: { cause: 'preempted' } })
     expect(order(e)).toEqual([c, a, b])
   })
@@ -116,7 +115,7 @@ describe('置顶缺陷', () => {
     e.pinDefect(c)
     expect(order(e)).toEqual([a, c, b])
     e.unpinDefect(c)
-    expect(d(e, c).pin).toBeUndefined()
+    expect(d(e, c).pinned).toBeUndefined()
     expect(order(e)).toEqual([a, b, c])
   })
   it('用户自己暂停的缺陷不会因为轮到它就自动恢复,要点继续', () => {
@@ -159,7 +158,7 @@ describe('立即处理', () => {
     const { e, a, b } = three()
     e.step() // a 走到第 1 步
     e.processNow(b)
-    expect(d(e, b)).toMatchObject({ state: 'analyzing', pin: 'self' })
+    expect(d(e, b)).toMatchObject({ state: 'analyzing', pinned: true })
     expect(d(e, a)).toMatchObject({ state: 'paused', step: 1, pause: { cause: 'preempted' } })
     expect(order(e)[0]).toBe(b)
   })
@@ -195,58 +194,67 @@ describe('立即处理', () => {
   })
 })
 
-describe('置顶清单', () => {
+describe('置顶清单(对里面的缺陷各置顶一次,清单没有置顶状态)', () => {
   const four = () => {
     const e = blank()
-    const ds = [e.simulateNewDefect(), e.simulateNewDefect(), e.simulateNewDefect(), e.simulateNewDefect()].map((x) => x.id)
-    const [a, b, c, dd] = ds
+    const [a, b, c, dd] = [e.simulateNewDefect(), e.simulateNewDefect(), e.simulateNewDefect(), e.simulateNewDefect()].map((x) => x.id)
     const list = e.createList({ name: '一组', defectIds: [c, dd] })
     return { e, a, b, c, d: dd, list }
   }
-  it('置顶清单:里面没处理完的缺陷都排到置顶区,随清单置顶', () => {
+  it('把里面没处理完的缺陷按清单里的顺序追加到置顶列表末尾', () => {
     const { e, a, b, c, d: dd, list } = four()
-    e.pinList(list)
-    expect(e.getLists().find((l) => l.id === list)?.pinned).toBe(true)
-    expect(d(e, c).pin).toBe('list')
-    expect(d(e, dd).pin).toBe('list')
-    expect(d(e, a).pin).toBeUndefined()
-    expect(order(e)).toEqual([c, dd, a, b]) // 置顶的缺陷在前,清单里的顺序不变;c 开始处理,a 让位
+    expect(e.pinList(list)).toEqual({ count: 2 })
+    expect(d(e, c).pinned).toBe(true)
+    expect(d(e, dd).pinned).toBe(true)
+    expect(d(e, a).pinned).toBeUndefined()
+    expect(order(e)).toEqual([c, dd, a, b]) // 置顶的在前,清单里的顺序不变;c 马上开始,a 让位
     expect(d(e, c).state).toBe('analyzing')
   })
-  it('清单置顶是持续状态:之后加进清单的缺陷也算置顶', () => {
+  it('清单本身没有置顶状态:之后加进清单的缺陷不会自动置顶', () => {
     const { e, b, list } = four()
     e.pinList(list)
     e.addToList(list, b)
-    expect(d(e, b).pin).toBe('list')
+    expect(d(e, b).pinned).toBeUndefined()
+    expect('pinned' in e.getLists()[0]).toBe(false)
   })
-  it('取消清单置顶:这些缺陷回到普通顺序;单独置顶过的缺陷不受影响', () => {
-    const { e, a, c, list } = four()
-    e.pinDefect(c)
-    e.pinList(list)
-    e.unpinList(list)
-    expect(e.getLists().find((l) => l.id === list)?.pinned).toBe(false)
-    expect(d(e, c).pin).toBe('self')
-    expect(order(e)[0]).toBe(c)
-    expect(order(e)).toContain(a)
+  it('已经置顶的缺陷位置不变,只追加没置顶的', () => {
+    const { e, a, c, d: dd, list } = four()
+    e.pinDefect(dd)
+    e.pinList(list) // c、dd 都在清单里,dd 已置顶
+    expect(e.queue().map((x) => x.id).slice(0, 2)).toEqual([dd, c]) // dd 原来在前,c 追加在后
+    expect(e.pinList(list)).toEqual({ count: 0 }) // 再点一次没有新的可置顶
+    expect(d(e, a).pinned).toBeUndefined()
   })
-  it('缺陷自己置顶之后又因为清单置顶,算「自己置顶」,可以单独取消', () => {
-    const { e, c, list } = four()
-    e.pinList(list)
-    e.pinDefect(c)
-    expect(d(e, c).pin).toBe('self')
-  })
-  it('清单置顶时,里面已经处理完的缺陷不置顶', () => {
+  it('已处理完、待审核的缺陷不置顶', () => {
     const e = make()
     e.pinList('L-0001')
-    expect(d(e, 'BUG-2455').pin).toBeUndefined() // 已接受
-    expect(d(e, 'BUG-2481').pin).toBeUndefined() // 待审核,不用置顶
+    expect(d(e, 'BUG-2455').pinned).toBeUndefined() // 已接受
+    expect(d(e, 'BUG-2481').pinned).toBeUndefined() // 待审核,不用置顶
+    expect(d(e, 'SUG-1120').pinned).toBe(true) // 排队中
   })
-  it('删除置顶的清单:置顶一起消失,缺陷仍然在,照常处理', () => {
+  it('取消置顶清单:对里面的缺陷各取消一次,不管当初是不是通过这个清单置顶的', () => {
+    const { e, a, c, d: dd, list } = four()
+    e.pinDefect(c) // 单独置顶过
+    e.pinDefect(a) // 清单外的,不受影响
+    expect(e.unpinList(list)).toEqual({ count: 1 }) // 只有 c 在置顶列表里;dd 本来就没置顶
+    expect(d(e, c).pinned).toBeUndefined()
+    expect(d(e, dd).pinned).toBeUndefined()
+    expect(d(e, a).pinned).toBe(true)
+  })
+  it('取消后再置顶:追加到置顶列表末尾,不回到原来的位置', () => {
+    const { e, a, c, d: dd, list } = four()
+    e.pinList(list)
+    e.pinDefect(a)
+    e.unpinList(list)
+    e.pinList(list)
+    expect(e.queue().map((x) => x.id)).toEqual(expect.arrayContaining([a, c, dd]))
+    expect(e.queue().map((x) => x.id).indexOf(a)).toBeLessThan(e.queue().map((x) => x.id).indexOf(c))
+  })
+  it('删除清单不影响缺陷的置顶', () => {
     const { e, c, list } = four()
     e.pinList(list)
     e.deleteList(list)
-    expect(d(e, c).pin).toBeUndefined()
-    expect(e.getDefects().some((x) => x.id === c)).toBe(true)
+    expect(d(e, c).pinned).toBe(true)
   })
 })
 
@@ -254,7 +262,7 @@ describe('清单(可选的分组)', () => {
   it('创建、编辑和删除清单', () => {
     const e = make()
     const id = e.createList({ name: ' 新清单 ', defectIds: ['BUG-2431'] })
-    expect(e.getLists().find((l) => l.id === id)).toMatchObject({ name: '新清单', pinned: false })
+    expect(e.getLists().find((l) => l.id === id)).toMatchObject({ name: '新清单' })
     e.updateList(id, { name: '改名', defectIds: ['BUG-2431', 'BUG-2420'] })
     expect(e.getLists().find((l) => l.id === id)?.defectIds).toHaveLength(2)
     e.deleteList(id)
@@ -534,22 +542,24 @@ describe('假接口', () => {
   it('GET /api/defects/:id 找不到时返回 404', async () => {
     expect((await fetch('http://localhost/api/defects/NOPE')).status).toBe(404)
   })
-  it('GET /api/lists 返回 4 个清单并带是否置顶', async () => {
+  it('GET /api/lists 返回 4 个清单', async () => {
     const lists = (await (await fetch('http://localhost/api/lists')).json()) as DefectList[]
     expect(lists).toHaveLength(4)
-    expect(lists.every((l) => l.pinned === false)).toBe(true)
   })
-  it('POST 置顶清单后清单置顶,DELETE 取消置顶', async () => {
-    expect((await post('/lists/L-0001/pin')).status).toBe(200)
-    expect(engine.getLists().find((l) => l.id === 'L-0001')?.pinned).toBe(true)
-    expect((await fetch('http://localhost/api/lists/L-0001/pin', { method: 'DELETE' })).status).toBe(200)
-    expect(engine.getLists().find((l) => l.id === 'L-0001')?.pinned).toBe(false)
+  it('POST 置顶清单:里面没处理完的缺陷都置顶,DELETE 取消', async () => {
+    const res = await post('/lists/L-0002/pin') // 账号体系改版:待审核 2 个 + 已暂停的 TST-0933
+    expect(res.status).toBe(200)
+    expect(((await res.json()) as { count: number }).count).toBe(1)
+    expect(engine.getDefects().find((x) => x.id === 'TST-0933')?.pinned).toBe(true)
+    const del = await fetch('http://localhost/api/lists/L-0002/pin', { method: 'DELETE' })
+    expect(((await del.json()) as { count: number }).count).toBe(1)
+    expect(engine.getDefects().find((x) => x.id === 'TST-0933')?.pinned).toBeUndefined()
   })
-  it('POST 置顶缺陷后缺陷带 pin,DELETE 取消置顶', async () => {
+  it('POST 置顶缺陷后缺陷带 pinned,DELETE 取消置顶', async () => {
     expect((await post('/defects/BUG-2438/pin')).status).toBe(200)
-    expect(engine.getDefects().find((x) => x.id === 'BUG-2438')?.pin).toBe('self')
+    expect(engine.getDefects().find((x) => x.id === 'BUG-2438')?.pinned).toBe(true)
     expect((await fetch('http://localhost/api/defects/BUG-2438/pin', { method: 'DELETE' })).status).toBe(200)
-    expect(engine.getDefects().find((x) => x.id === 'BUG-2438')?.pin).toBeUndefined()
+    expect(engine.getDefects().find((x) => x.id === 'BUG-2438')?.pinned).toBeUndefined()
   })
   it('引擎报错时返回 400 和中文提示', async () => {
     const res = await fetch('http://localhost/api/lists/L-9999', { method: 'DELETE' })
