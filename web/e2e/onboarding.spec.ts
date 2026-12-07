@@ -47,9 +47,9 @@ test('从零开始:检查、准备专属仓库、开始使用、保存设置、�
   await expect(page.getByText(/project · main · 已是最新 · 工作区干净/)).toBeVisible()
   await expect(page.getByLabel('工作仓库状态').getByText(/projects\/project-[0-9a-f]{8}\/repo/)).toBeVisible() // 专属仓库路径由系统决定,只读显示
 
-  // 3. 开始使用:进入主界面。全新的数据库只有内置的「紧急」清单,没有缺陷
+  // 3. 开始使用:进入主界面。全新的数据库没有缺陷
   await page.getByRole('button', { name: '开始使用' }).click()
-  await expect(page.getByText('没有紧急缺陷')).toBeVisible()
+  await expect(page.getByText('没有待处理的缺陷')).toBeVisible()
   await expect(page.getByText(/project\s+main/)).toBeVisible() // 缺陷页顶部显示真实的仓库名和主分支
 
   // 4. 设置页:通知开关即时生效,刷新后仍然保持

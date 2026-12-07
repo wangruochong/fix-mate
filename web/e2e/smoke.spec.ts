@@ -10,6 +10,7 @@ test.beforeEach(async ({ page }) => {
   errors = []
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()))
   page.on('pageerror', (e) => errors.push(String(e)))
+  page.on('response', (r) => r.status() === 404 && errors.push('404 ' + r.url()))
   await page.goto('/')
   await page.getByRole('button', { name: '重置数据' }).waitFor() // 调试面板出现,说明应用(和假接口)已启动完成
   // 直接发请求并等它返回:真实后端清理分支和检查点需要时间,必须等重置真正完成再加载页面
@@ -23,15 +24,19 @@ test.afterEach(() => {
 })
 
 const nav = (page: Page, name: string) => page.locator('nav').getByRole('button', { name }).first()
+/** 打开缺陷页右上角的清单选择器(清单是可选的分组,入口在这里,没有单独的页面) */
+const openLists = async (page: Page) => {
+  await page.getByRole('button', { name: '选择清单' }).click()
+}
 const row = (page: Page, title: string) => page.getByRole('button').filter({ hasText: title }).first()
 
-test('三个主页面可以切换,清单卡片点击跳到缺陷页', async ({ page }) => {
-  await nav(page, '清单').click()
-  await expect(page.getByText('没有清单也不影响新缺陷的自动处理')).toBeVisible()
-  await expect(page.getByText('还没加入任何清单')).toHaveCount(0) // 不再催用户把缺陷归类:新缺陷会自动处理
-  await page.getByText('账号体系改版', { exact: true }).first().click()
-  await expect(page.getByText('只看「账号体系改版」')).toBeVisible() // 点清单卡片:缺陷页只看这个清单里的缺陷
+test('主页面可以切换;清单在缺陷页的清单选择器里,选中后只看这个清单', async ({ page }) => {
+  await expect(page.getByRole('button', { name: '清单', exact: true })).toHaveCount(0) // 左侧导航里没有清单
+  await openLists(page)
+  await page.getByText('账号体系改版', { exact: true }).click()
+  await expect(page.getByText('只看「账号体系改版」')).toBeVisible()
   await expect(row(page, '补充登录模块的单元测试')).toBeVisible()
+  await expect(page.getByText('弱网下订单提交可能重复扣款')).toHaveCount(0) // 不在这个清单里
   await nav(page, '搜索').click()
   await expect(page.getByText('搜索任意缺陷')).toBeVisible()
 })
@@ -60,7 +65,7 @@ test('暂停和继续:在缺陷行上点暂停,保存进度;再点继续', async
   await target.getByTitle('暂停修复').click()
   await expect(target).toContainText('已暂停')
   await target.getByTitle('继续修复').click()
-  await expect(target).toContainText('AI 处理中')
+  await expect(target).not.toContainText('已暂停') // 继续后重新排队,轮到它时自动开始
 })
 
 test('AI 会自己推进:处理中的缺陷走完后进入待审核', async ({ page }) => {
@@ -203,29 +208,58 @@ test('拒绝和跳过都会记录原因', async ({ page }) => {
   await expect(page.getByText('范围偏大').first()).toBeVisible()
 })
 
-test('紧急插队:打断当前缺陷,顶部出现紧急提示条', async ({ page }) => {
+test('置顶缺陷:追加到置顶列表末尾,在「处理中」里就排在已置顶的缺陷后面', async ({ page }) => {
   await nav(page, '搜索').click()
   await page.getByPlaceholder(/关键词/).fill('夜间模式')
   await page.keyboard.press('Enter')
-  await page.getByRole('button', { name: '立即处理', exact: true }).click()
-  await expect(page.getByRole('button', { name: /紧急处理中 BUG-/ })).toBeVisible() // 顶部提示条(右上角的弹出提示文字相同)
-  await expect(page.getByText('其它清单已暂时让位')).toBeVisible()
+  await page.getByRole('button', { name: '置顶', exact: true }).click()
+  await expect(page.getByText('置顶', { exact: true }).first()).toBeVisible() // 搜索结果行上的「置顶」标签
   await nav(page, '缺陷').click()
-  await expect(row(page, '弱网下订单提交可能重复扣款')).toContainText('紧急插队,已暂停')
+  // 演示数据里已经置顶了 BUG-2476、BUG-2469,新置顶的排在它们后面,是处理顺序里的第 3 个
+  const rows = page.locator('#group-working [id^="row-"]')
+  await expect(rows.nth(0)).toContainText('BUG-2476')
+  await expect(rows.nth(1)).toContainText('BUG-2469')
+  await expect(rows.nth(2)).toContainText('BUG-2438')
+  await expect(rows.nth(2)).toContainText('置顶')
+  // 处理中的行从上到下带处理顺序的序号
+  await expect(rows.nth(2).getByTitle('处理顺序')).toHaveText('3')
 })
 
-test('新建、编辑、删除清单', async ({ page }) => {
-  await nav(page, '清单').click()
-  await page.getByRole('button', { name: '新建清单' }).first().click()
+test('缺陷行右侧的置顶按钮:置顶、取消置顶', async ({ page }) => {
+  const target = row(page, '夜间模式下图表坐标轴标签看不清')
+  await target.getByRole('button', { name: '置顶', exact: true }).click()
+  await expect(target.getByRole('button', { name: '取消置顶' })).toBeVisible()
+  await expect(page.locator('#group-working [id^="row-"]').nth(2)).toContainText('BUG-2438')
+  await target.getByRole('button', { name: '取消置顶' }).click()
+  await expect(target.getByRole('button', { name: '置顶', exact: true })).toBeVisible()
+  await expect(page.locator('#group-working [id^="row-"]').nth(2)).not.toContainText('BUG-2438')
+})
+
+test('置顶清单:里面没处理完的缺陷都置顶,随清单置顶;取消后恢复', async ({ page }) => {
+  await openLists(page)
+  await page.getByRole('button', { name: '置顶清单 账号体系改版' }).click()
+  await page.keyboard.press('Escape')
+  await expect(row(page, '补充登录模块的单元测试')).toContainText('随清单置顶')
+  await openLists(page)
+  await page.getByRole('button', { name: '取消置顶清单 账号体系改版' }).click()
+  await page.keyboard.press('Escape')
+  await expect(row(page, '补充登录模块的单元测试')).not.toContainText('置顶')
+})
+
+test('新建、编辑、删除清单(入口在缺陷页的清单选择器里)', async ({ page }) => {
+  await openLists(page)
+  await page.getByRole('button', { name: '新建清单' }).click()
   // 名称必填
-  await page.getByText('设置页开关切换动画卡顿').click()
+  await page.getByRole('checkbox', { name: /设置页开关切换动画卡顿/ }).click()
   await page.getByRole('button', { name: /保存清单 · 1 条/ }).click()
   await expect(page.getByText('请先给清单起个名字')).toBeVisible()
   await page.getByPlaceholder('例如:本周必修、登录相关').fill('测试清单')
   await page.getByRole('button', { name: /保存清单 · 1 条/ }).click()
+  await openLists(page)
   await expect(page.getByText('测试清单', { exact: true }).first()).toBeVisible()
-  await page.getByRole('button', { name: '删除清单' }).last().click()
+  await page.getByRole('button', { name: '删除清单 测试清单' }).click()
   await page.getByRole('button', { name: '确认删除' }).click()
+  await openLists(page)
   await expect(page.getByText('测试清单', { exact: true })).toHaveCount(0)
 })
 
@@ -241,20 +275,32 @@ test('模拟新缺陷:自动排队处理,出现通知红点和提示', async ({ 
 const mockOnly = (testInfo: { project: { name: string } }) => test.skip(testInfo.project.name !== 'mock', '后端还没实现自动处理和等待补充')
 const group = (page: Page, name: string) => page.getByRole('region', { name })
 
-test('缺陷页按「需要我做什么」分组,已处理默认折叠', async ({ page }, testInfo) => {
+test('缺陷页分三组:待审核、处理中、已处理;已处理默认折叠', async ({ page }, testInfo) => {
   mockOnly(testInfo)
-  for (const name of ['需要你处理', 'AI 正在处理', '等对方回复', '已处理']) await expect(group(page, name)).toBeVisible()
-  await expect(group(page, '需要你处理').getByText('登录页点击「忘记密码」无响应')).toBeVisible()
-  await expect(group(page, '等对方回复').getByText('个人中心头像上传后偶尔不刷新')).toBeVisible()
+  for (const name of ['待审核', '处理中', '已处理']) await expect(group(page, name)).toBeVisible()
+  await expect(page.getByRole('region', { name: '等对方回复' })).toHaveCount(0) // 等待补充也在「处理中」里,靠状态标签区分
+  await expect(group(page, '待审核').getByText('登录页点击「忘记密码」无响应')).toBeVisible()
+  await expect(group(page, '处理中').getByText('个人中心头像上传后偶尔不刷新')).toBeVisible()
+  await expect(group(page, '处理中').getByText('等待补充').first()).toBeVisible()
+  await expect(group(page, '处理中').getByText('已暂停')).toBeVisible() // 用户暂停的也在这里
   await expect(group(page, '已处理').getByText('BUG-2455')).toHaveCount(0) // 折叠着
   await group(page, '已处理').getByRole('button', { name: /已处理/ }).click()
   await expect(group(page, '已处理').getByText('BUG-2455')).toBeVisible()
   await expect(nav(page, '缺陷')).toContainText(/缺陷[1-9]/) // 角标:有几个要你处理的
 })
 
+test('选了某个清单后,同样分成三组,处理顺序不变', async ({ page }, testInfo) => {
+  mockOnly(testInfo)
+  await openLists(page)
+  await page.getByText('本周迭代', { exact: true }).click()
+  for (const name of ['待审核', '处理中', '已处理']) await expect(group(page, name)).toBeVisible()
+  const rows = page.locator('#group-working [id^="row-"]')
+  await expect(rows.nth(0)).toContainText('BUG-2476') // 全局顺序里排最前的,在这个清单里仍然最前
+})
+
 test('等待补充:顶部提示条、详情里的多轮对话、催一下和继续处理', async ({ page }, testInfo) => {
   mockOnly(testInfo)
-  await expect(page.getByRole('note', { name: '等待补充提示' })).toContainText('2 个缺陷在等 @张德宁、@李辰 补充信息')
+  await expect(page.getByRole('note', { name: '等待补充提示' })).toContainText(/2 个缺陷在等 (@张德宁、@李辰|@李辰、@张德宁) 补充信息/)
   await row(page, '消息推送点击后跳转到错误页面').click()
   await expect(page.getByText('等待补充信息')).toBeVisible()
   await expect(page.getByText('第 2 / 3 轮')).toBeVisible()
@@ -262,24 +308,25 @@ test('等待补充:顶部提示条、详情里的多轮对话、催一下和继�
   await page.getByRole('button', { name: '催一下' }).click()
   await expect(page.getByText('还在等你补充').first()).toBeVisible()
   await page.getByRole('button', { name: '继续处理' }).click()
-  await expect(group(page, '等对方回复').getByText('消息推送点击后跳转到错误页面')).toHaveCount(0)
+  await page.keyboard.press('Escape') // 关掉详情,侧栏打开时背后的列表读不到
+  await expect(row(page, '消息推送点击后跳转到错误页面')).not.toContainText('等待补充')
 })
 
 test('新缺陷自动处理;AI 觉得信息不足就 @ 创建人,对方补充后继续', async ({ page }, testInfo) => {
   mockOnly(testInfo)
   await page.getByRole('button', { name: '＋ 模拟新缺陷' }).click()
-  await expect(group(page, 'AI 正在处理').getByText('启动页偶现白屏超过 3 秒')).toBeVisible()
+  await expect(group(page, '处理中').getByText('启动页偶现白屏超过 3 秒')).toBeVisible()
   // 「让当前缺陷信息不足」作用在 AI 正在处理的那一个:演示数据里是「弱网下订单提交可能重复扣款」
-  const waiting = group(page, '等对方回复')
+  const waiting = group(page, '处理中')
   await page.getByRole('button', { name: '让当前缺陷信息不足' }).click()
   await expect(page.getByText('已 @ 赵一鸣 请补充信息').first()).toBeVisible()
   await expect(waiting.getByText('弱网下订单提交可能重复扣款')).toBeVisible()
   await expect(waiting.getByText('等 @赵一鸣 补充 · 第 1 轮')).toBeVisible()
-  await expect(group(page, 'AI 正在处理').getByText('启动页偶现白屏超过 3 秒')).toBeVisible() // 等待不占用 AI
+  await expect(group(page, '处理中').getByText('启动页偶现白屏超过 3 秒')).toBeVisible() // 等待不占用 AI
   await page.getByRole('button', { name: '对方回复但不够' }).click() // 信息仍不够:进入第 2 轮
   await expect(waiting.getByText('第 2 轮').first()).toBeVisible()
   await page.getByRole('button', { name: '对方已补充' }).click()
-  await expect(waiting.getByText('弱网下订单提交可能重复扣款')).toHaveCount(0)
+  await expect(row(page, '弱网下订单提交可能重复扣款')).not.toContainText('等待补充') // 回到队列里继续处理
 })
 
 test('设置里的「自动处理」:总开关、每天上限、信息不足时 @ 创建人', async ({ page }, testInfo) => {
@@ -300,8 +347,8 @@ test('设置里的「自动处理」:总开关、每天上限、信息不足时 
 test('300 条缺陷:搜索和编辑清单仍然流畅', async ({ page }) => {
   await page.getByRole('button', { name: '批量生成 300 条' }).click()
   await page.waitForTimeout(500)
-  await nav(page, '清单').click()
-  await page.getByRole('button', { name: '新建清单' }).first().click()
+  await openLists(page)
+  await page.getByRole('button', { name: '新建清单' }).click()
   const start = Date.now()
   await page.getByRole('button', { name: '全选' }).click()
   await expect(page.getByRole('button', { name: /保存清单 · 31\d 条/ })).toBeVisible()
