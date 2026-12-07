@@ -177,14 +177,14 @@ export function DefectsPage() {
 
   const filter = lists.find((l) => l.id === viewListId)
   const g = groupDefects(defects, lists, viewListId)
-  const shown = g.review.length + g.working.length + g.done.length
-  const banner = waitingBanner(g.working)
+  const shown = g.review.length + g.working.length + g.waiting.length + g.done.length
+  const banner = waitingBanner(g.waiting)
   const settings = setup?.settings
   const autoOn = settings?.autoProcess ?? true
   const undone = defects.filter(isUndone).length
 
   const showWaiting = () => {
-    const target = g.working.find((d) => d.state === 'waiting_reply')
+    const target = g.waiting.find((d) => d.state === 'waiting_reply')
     if (!target) return
     document.getElementById(`row-${target.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
     setFlashId(target.id)
@@ -240,7 +240,8 @@ export function DefectsPage() {
       )}
 
       <Group id="group-review" title="待审核" hint="AI 修好了,等你审核" defects={g.review} />
-      <Group id="group-working" title="处理中" hint="从上到下就是处理顺序,置顶的排在前面" defects={g.working} numbered flashId={flashId} />
+      <Group id="group-working" title="处理中" hint="从上到下就是处理顺序,置顶的排在前面" defects={g.working} numbered />
+      <Group id="group-waiting" title="等待中" hint="等对方回复,或等你继续;不占用 AI,不在处理顺序里" defects={g.waiting} flashId={flashId} />
       <Group id="group-done" title="已处理" hint="已接受、已拒绝或已跳过" defects={g.done} collapsible />
 
       {shown === 0 && (

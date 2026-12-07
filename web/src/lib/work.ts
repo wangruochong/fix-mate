@@ -1,19 +1,24 @@
 import { STEPS } from '@/lib/defect'
-import { isUndone, type Defect } from '@/types/defect'
+import type { Defect } from '@/types/defect'
 import type { DefectList } from '@/types/list'
 
-/** 缺陷页分组:待审核、处理中、已处理。 */
+/** 缺陷页分组:待审核、处理中、等待中、已处理。 */
 export interface DefectGroups {
   /** 待审核:AI 修好了,等你审核 */
   review: Defect[]
-  /** 处理中:还没处理完的,包括处理中、排队中、已暂停、等待补充。顺序就是处理顺序(从上到下依次处理) */
+  /** 处理中:真正按顺序轮到的缺陷(处理中、排队中、给置顶缺陷让位的)。从上到下就是处理顺序 */
   working: Defect[]
+  /** 等待中:现在不会被处理、在等人的缺陷。等待补充(等别人回复)和你手动暂停的(等你继续)。不占用 AI,没有处理顺序 */
+  waiting: Defect[]
   /** 已处理:已接受、已拒绝、已跳过 */
   done: Defect[]
 }
 
 /** 这个缺陷现在是不是在等你。已暂停里,只有你手动暂停的要你继续;给置顶缺陷让位的会自动恢复。 */
 const waitsForYou = (d: Defect) => d.state === 'review' || (d.state === 'paused' && d.pause?.cause !== 'preempted')
+
+/** 是不是在处理顺序里:处理中、排队中、给置顶缺陷让位的已暂停。等待补充和用户暂停的不在,它们不会被轮到。 */
+const inQueue = (d: Defect) => d.state === 'analyzing' || d.state === 'queued' || (d.state === 'paused' && d.pause?.cause === 'preempted')
 
 /**
  * 缺陷页的分组,每组内保持传入的顺序。
@@ -26,14 +31,15 @@ export function groupDefects(defects: Defect[], lists: DefectList[], filterListI
   const shown = filter ? defects.filter((d) => filter.defectIds.includes(d.id)) : defects
   return {
     review: shown.filter((d) => d.state === 'review'),
-    working: shown.filter((d) => ['analyzing', 'queued', 'paused', 'waiting_reply'].includes(d.state)),
+    working: shown.filter(inQueue),
+    waiting: shown.filter((d) => d.state === 'waiting_reply' || (d.state === 'paused' && d.pause?.cause !== 'preempted')),
     done: shown.filter((d) => ['accepted', 'rejected', 'passed'].includes(d.state)),
   }
 }
 
-/** 缺陷在处理顺序里排第几(从 1 开始,只数没处理完的缺陷);已处理完或不存在返回 0。 */
+/** 缺陷在处理顺序里排第几(从 1 开始,只数会被轮到的缺陷,和缺陷页「处理中」组的序号一致);不在处理顺序里(已处理、等待中)返回 0。 */
 export function queuePosition(defects: Defect[], id: string) {
-  return defects.filter(isUndone).findIndex((d) => d.id === id) + 1
+  return defects.filter(inQueue).findIndex((d) => d.id === id) + 1
 }
 
 /**
@@ -76,6 +82,6 @@ export function waitingBanner(defects: Defect[], now = Date.now()) {
 export function rowExtra(d: Defect) {
   if (d.state === 'waiting_reply') return ` · ${waitSummary(d)}`
   if (d.state === 'analyzing') return ` · ${STEPS[Math.min(d.step ?? 0, 2)]}…`
-  if (d.state === 'paused') return d.pause?.cause === 'preempted' ? ' · 让位给置顶缺陷,已暂停' : ` · 暂停于「${STEPS[d.step ?? 0]}」`
+  if (d.state === 'paused') return d.pause?.cause === 'preempted' ? ' · 让位给置顶缺陷,已暂停' : ` · 暂停于「${STEPS[d.step ?? 0]}」,等你继续`
   return ''
 }
