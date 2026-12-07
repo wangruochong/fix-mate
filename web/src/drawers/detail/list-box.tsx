@@ -1,4 +1,4 @@
-import { AlertTriangle, Layers, Minus, Plus } from 'lucide-react'
+import { Layers, Minus, Plus, Zap } from 'lucide-react'
 import { useState } from 'react'
 import { actions } from '@/api/actions'
 import { Tag } from '@/components/common/tag'
@@ -17,11 +17,11 @@ export function ListBox({ defect, lists }: { defect: Defect; lists: DefectList[]
   const mine = listsOf(lists, defect.id)
   if (!mine.length) {
     return (
-      <div className="flex items-center gap-3 rounded-lg border border-warning/30 bg-warning-soft px-[15px] py-3">
-        <AlertTriangle className="size-5 text-warning" />
+      <div className="flex items-center gap-3 rounded-lg border bg-card px-[15px] py-3">
+        <Zap className="size-5 text-muted-foreground" />
         <div className="min-w-0 flex-1">
-          <b className="block text-[13px]">还不在任何清单中</b>
-          <span className="text-xs text-muted-foreground">不在清单里的缺陷不会被自动处理</span>
+          <b className="block text-[13px]">由自动处理排队</b>
+          <span className="text-xs text-muted-foreground">不在清单里也会按到达顺序自动处理。想集中或优先处理,可以加进清单(可选)</span>
         </div>
         <ListPicker mode="add" defect={defect} lists={lists} />
       </div>
@@ -67,7 +67,7 @@ function ListPicker({ mode, defect, lists }: { mode: 'add' | 'remove'; defect: D
       <PopoverTrigger
         render={
           mode === 'add' ? (
-            <Button size="sm">
+            <Button size="sm" variant="outline">
               <Plus />
               添加到清单
             </Button>

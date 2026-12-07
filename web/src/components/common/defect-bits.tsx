@@ -1,4 +1,4 @@
-import { Check, Clock, Pause, SkipForward, X } from 'lucide-react'
+import { Check, Clock, MessageCircleQuestion, Pause, SkipForward, X } from 'lucide-react'
 import { cn } from 'cn'
 import { isInUrgent, isQueuedLive, PRIORITY_COLOR, STATE_LABEL } from '@/lib/defect'
 import { isUndone, type Defect, type DefectState, type Priority } from '@/types/defect'
@@ -37,6 +37,12 @@ export function StateIcon({ state }: { state: DefectState }) {
           <Clock className="size-[15px]" />
         </div>
       )
+    case 'waiting_reply':
+      return (
+        <div className={cn(base, 'bg-primary-soft text-primary')}>
+          <MessageCircleQuestion className="size-3" />
+        </div>
+      )
     case 'paused':
       return (
         <div className={cn(base, 'bg-warning-soft text-warning')}>
@@ -67,6 +73,7 @@ export function StateIcon({ state }: { state: DefectState }) {
 const STATE_TONE = {
   review: 'soft',
   analyzing: 'soft',
+  waiting_reply: 'soft', // 球在别人手里:用主色,和「已暂停」的琥珀色(需要你介入)区分开
   queued: 'gray',
   paused: 'warn',
   passed: 'gray',
@@ -94,10 +101,10 @@ export function ListBadge({ list, hasProgress }: { list: DefectList; hasProgress
   )
 }
 
-/** 缺陷所属清单的标签,最多显示 max 个,不在任何清单里显示「未入清单」。 */
+/** 缺陷所属清单的标签,最多显示 max 个,不在任何清单里显示「自动处理」(由自动处理队列排队,不需要清单)。 */
 export function ListChips({ lists, defectId, max = 2 }: { lists: DefectList[]; defectId: string; max?: number }) {
   const mine = lists.filter((l) => l.defectIds.includes(defectId))
-  if (!mine.length) return <Tag tone="warn">未入清单</Tag>
+  if (!mine.length) return <Tag tone="soft">自动处理</Tag>
   return (
     <>
       {mine.slice(0, max).map((l) => (

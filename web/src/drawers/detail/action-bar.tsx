@@ -1,4 +1,4 @@
-import { Check, ChevronRight, Code2, ExternalLink, Pause, Play, RotateCcw, SkipForward, X } from 'lucide-react'
+import { BellRing, Check, ChevronRight, Code2, ExternalLink, Pause, Play, RotateCcw, SkipForward, X } from 'lucide-react'
 import { actions } from '@/api/actions'
 import { Button } from '@/components/ui/button'
 import { isFinal, listsOf, STEPS } from '@/lib/defect'
@@ -147,16 +147,34 @@ export function ActionBar({ defect, lists, defectMap }: { defect: Defect; lists:
           hint={
             mine.length
               ? `继续后从「${STEPS[defect.step ?? 0]}」接着处理,不会重复已完成的步骤`
-              : '它不在任何清单中,先加入清单才能继续'
+              : `继续后重新排队,由自动处理从「${STEPS[defect.step ?? 0]}」接着处理`
           }
         >
-          <Button disabled={!mine.length} onClick={() => void actions.resumeDefect(id)}>
+          <Button onClick={() => void actions.resumeDefect(id)}>
             <Play />
             继续修复
           </Button>
         </Bar>
       )
     }
+
+    case 'waiting_reply':
+      return (
+        <Bar hint="对方回复后会自动继续。等不及可以催一下,或不等了直接用现有信息判断">
+          <Button variant="outline" onClick={() => openDialog({ kind: 'pass', defectId: id })}>
+            <SkipForward />
+            跳过
+          </Button>
+          <Button variant="outline" onClick={() => void actions.nudge(id).catch(() => {})}>
+            <BellRing />
+            催一下
+          </Button>
+          <Button onClick={() => void actions.continueWaiting(id)}>
+            <Play />
+            继续处理
+          </Button>
+        </Bar>
+      )
 
     case 'queued': {
       const info = queuedInfo(defect, lists, defectMap)

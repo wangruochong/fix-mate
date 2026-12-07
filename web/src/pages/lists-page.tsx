@@ -1,7 +1,7 @@
-import { ArrowRight, Flame, Layers, Pencil, Plus, TriangleAlert, Trash2 } from 'lucide-react'
+import { ArrowRight, Flame, Layers, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useAppData } from '@/api/queries'
 import { ListBadge } from '@/components/common/defect-bits'
-import { Banner, EmptyBlock, Spinner } from '@/components/common/feedback'
+import { EmptyBlock, Spinner } from '@/components/common/feedback'
 import { ListActionButton } from '@/components/list-action'
 import { PageContainer, PageHeader } from '@/components/page'
 import { Button } from '@/components/ui/button'
@@ -9,7 +9,6 @@ import { shortDate } from '@/lib/format'
 import { isUndone, type Defect, type DefectState } from '@/types/defect'
 import type { DefectList } from '@/types/list'
 import { listHasProgress } from '@/lib/defect'
-import { listedIds } from '@/lib/list-editor'
 import { useUi } from '@/store/ui'
 import { cn } from 'cn'
 
@@ -102,7 +101,7 @@ function ListCard({ list, defectMap }: { list: DefectList; defectMap: Map<string
 }
 
 export function ListsPage() {
-  const { defects, lists, defectMap, isPending } = useAppData()
+  const { lists, defectMap, isPending } = useAppData()
   const openEditor = useUi((s) => s.openEditor)
 
   if (isPending) {
@@ -115,24 +114,14 @@ export function ListsPage() {
     )
   }
 
-  const listed = listedIds(lists)
-  const unlisted = defects.filter((d) => !listed.has(d.id)).length
-
   return (
     <PageContainer>
-      <PageHeader title="清单" desc="把要处理的缺陷分组,点开清单即可查看并开始处理">
+      <PageHeader title="清单" desc="可选的:想集中处理一批缺陷、调整先后顺序时,把它们圈成一个清单。没有清单也不影响新缺陷的自动处理。">
         <Button size="lg" onClick={() => openEditor()}>
           <Plus />
           新建清单
         </Button>
       </PageHeader>
-      {unlisted > 0 && (
-        <Banner icon={TriangleAlert} title={`有 ${unlisted} 个缺陷还没加入任何清单`} desc="不在清单里的缺陷不会被自动处理,建议尽快归类。">
-          <Button size="sm" variant="outline" onClick={() => openEditor(undefined, 'unlisted')}>
-            一键新建清单
-          </Button>
-        </Banner>
-      )}
       {lists.length > 0 ? (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-3.5">
           {lists.map((l) => (
@@ -148,8 +137,8 @@ export function ListsPage() {
           </button>
         </div>
       ) : (
-        <EmptyBlock icon={Layers} title="还没有任何清单" desc="新建一个清单,挑选要让 AI 处理的缺陷。">
-          <Button size="lg" onClick={() => openEditor()}>
+        <EmptyBlock icon={Layers} title="还没有清单,这很正常" desc="新缺陷会自动处理,不需要清单。有一批缺陷想集中处理、或想调整先后顺序时,再来新建一个。">
+          <Button size="lg" variant="outline" onClick={() => openEditor()}>
             新建清单
           </Button>
         </EmptyBlock>

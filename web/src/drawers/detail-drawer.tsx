@@ -61,7 +61,7 @@ export function DetailDrawer() {
                 </h1>
                 <div className="mt-2.5 flex flex-wrap gap-1.5">
                   <Tag>{defect.type}</Tag>
-                  <Tag>报告人 {defect.reporter}</Tag>
+                  {defect.creatorName ? <Tag>创建人 {defect.creatorName}</Tag> : defect.reporter && <Tag>报告人 {defect.reporter}</Tag>}
                   <Tag>{timeAgo(defect.createdAt)}</Tag>
                 </div>
               </div>

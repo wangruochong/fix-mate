@@ -1,4 +1,4 @@
-import { Bell, Bot, Code2, FolderOpen, GitCompare, MessageSquare, PartyPopper, Plus, RefreshCw, Rocket, Trash2, User } from 'lucide-react'
+import { Bell, Bot, Code2, FolderOpen, GitCompare, MessageCircleQuestion, MessageSquare, PartyPopper, Plus, RefreshCw, Rocket, Trash2, User, Zap } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { notify } from '@/lib/toast'
@@ -148,6 +148,31 @@ function SettingsForm({ setup }: { setup: SetupState }) {
         <CheckRow icon={User} title="Git 身份" check={checks.git} onRecheck={() => actions.runCheck('git')} />
         <CheckRow icon={Bot} title="Claude Code" check={checks.claude} onRecheck={() => actions.runCheck('claude')} />
         <ProjectSection setup={setup} />
+      </Section>
+
+      <SectionTitle>自动处理</SectionTitle>
+      <Section>
+        <SettingRow
+          icon={Zap}
+          title="自动处理新缺陷"
+          desc="新缺陷到达后自动排队处理,只修到待审核,接受仍由你确认。会自动调用 Claude 产生费用。"
+          below={
+            saved.autoProcess && (
+              <LabeledField label={`每天最多自动处理(今天已处理 ${setup.autoToday} 个)`}>
+                <AutoSaveInput className={`${fieldClass} w-40`} type="number" min="1" step="1" value={String(saved.autoDailyLimit)} onSave={(v) => saveInline({ autoDailyLimit: num(v) }).then(() => {})} />
+              </LabeledField>
+            )
+          }
+        >
+          <Switch label="自动处理新缺陷" checked={saved.autoProcess} onCheckedChange={(v) => toggle({ autoProcess: v })} />
+        </SettingRow>
+        <SettingRow
+          icon={MessageCircleQuestion}
+          title="信息不足时,在评论区 @ 创建人"
+          desc="AI 觉得描述不清楚时,会在飞书缺陷的评论区 @ 创建人,请他补充,并等待回复(最多 3 轮、3 天)。关闭后,信息不足的缺陷会转给你手动处理。"
+        >
+          <Switch label="信息不足时 @ 创建人" checked={saved.askCreator} onCheckedChange={(v) => toggle({ askCreator: v })} />
+        </SettingRow>
       </Section>
 
       <SectionTitle>改代码</SectionTitle>

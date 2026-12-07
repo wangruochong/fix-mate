@@ -5,9 +5,10 @@ import { useAppData, useNotifications } from '@/api/queries'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { NOTIFICATION_STYLE } from '@/lib/toast'
 import { timeAgo } from '@/lib/format'
+import { needsYouCount } from '@/lib/work'
 import { useUi, type View } from '@/store/ui'
 
-function Tab({ label, icon: Icon, active, dot, ...props }: { label: string; icon: LucideIcon; active?: boolean; dot?: boolean } & React.ComponentProps<'button'>) {
+function Tab({ label, icon: Icon, active, dot, count, ...props }: { label: string; icon: LucideIcon; active?: boolean; dot?: boolean; count?: number } & React.ComponentProps<'button'>) {
   return (
     <button
       type="button"
@@ -20,6 +21,9 @@ function Tab({ label, icon: Icon, active, dot, ...props }: { label: string; icon
     >
       <Icon className="size-[22px]" />
       <span>{label}</span>
+      {!!count && (
+        <b className="absolute top-[5px] right-[7px] grid h-4 min-w-4 place-items-center rounded-full border-2 border-card bg-danger px-0.5 text-[10px] leading-none font-semibold text-white">{count}</b>
+      )}
       {dot && <i className="absolute top-[9px] right-3 size-[9px] rounded-full border-2 border-card bg-danger" />}
     </button>
   )
@@ -66,24 +70,23 @@ function Notifications() {
   )
 }
 
-/** 左侧竖栏:缺陷、清单、搜索三个页签,下方一条横线,线下是通知和设置。 */
+/** 左侧竖栏:缺陷、搜索两个主页签(缺陷上的数字是要你处理的个数),下方一条横线,线下是清单、通知和设置。清单是可选的组织工具,所以放在线下。 */
 export function Rail() {
   const view = useUi((s) => s.view)
   const go = useUi((s) => s.go)
-  const { defects, lists } = useAppData()
-  const hasUnlisted = defects.some((d) => !lists.some((l) => l.defectIds.includes(d.id)))
-  const tab = (v: View, label: string, icon: LucideIcon, dot?: boolean) => (
-    <Tab label={label} icon={icon} active={view === v} dot={dot} onClick={() => go(v)} />
+  const { defects } = useAppData()
+  const tab = (v: View, label: string, icon: LucideIcon, count?: number) => (
+    <Tab label={label} icon={icon} active={view === v} count={count} onClick={() => go(v)} />
   )
   return (
     <nav className="z-2 flex w-(--rail-w) flex-none flex-col items-center gap-1.5 border-r bg-card pt-4 pb-[18px]">
       <div className="mb-[18px] grid size-[38px] place-items-center rounded-xl bg-gradient-to-br from-[#7a7af0] to-[#4b4bc8] text-[19px] font-extrabold text-white shadow-[0_6px_16px_rgb(91_91_214/0.35)]">
         F
       </div>
-      {tab('work', '缺陷', Bug)}
-      {tab('lists', '清单', Layers, hasUnlisted)}
+      {tab('work', '缺陷', Bug, needsYouCount(defects))}
       {tab('search', '搜索', Search)}
       <div className="my-2 h-px w-[34px] bg-border" />
+      {tab('lists', '清单', Layers)}
       <Notifications />
       {tab('settings', '设置', Settings)}
       <div className="flex-1" />

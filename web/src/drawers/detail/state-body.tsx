@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, Clock, Flame, Pause, RefreshCw, SkipForward, X } from 'lucide-react'
+import { AlertTriangle, Check, Clock, Flame, MessageCircleQuestion, Pause, RefreshCw, SkipForward, X } from 'lucide-react'
 import { actions } from '@/api/actions'
 import { Card, CardTitle, Mono, Note, Spinner } from '@/components/common/feedback'
 import { Rich } from '@/components/common/rich'
@@ -8,8 +8,9 @@ import { Button } from '@/components/ui/button'
 import { ACCEPT_STEP_NAMES } from '@/lib/accept'
 import { isQueuedLive, STEPS } from '@/lib/defect'
 import { partialResult, queuedInfo } from '@/lib/detail'
-import { clock } from '@/lib/format'
-import type { Defect } from '@/types/defect'
+import { clock, timeAgo } from '@/lib/format'
+import { cn } from 'cn'
+import type { Defect, WaitInfo } from '@/types/defect'
 import type { DefectList } from '@/types/list'
 import { FixCards } from './fix-cards'
 
@@ -69,6 +70,12 @@ export function StateBody({ defect, lists, defectMap }: { defect: Defect; lists:
               <p className="opacity-90">AI 去处理更紧急的缺陷了,已保存这个缺陷的进度。紧急缺陷处理完后会自动恢复,不需要手动操作。</p>
             </Card>
           )}
+          {defect.pause?.note && step < 2 && (
+            <Card tone="warn">
+              <CardTitle icon={MessageCircleQuestion}>需要你来处理</CardTitle>
+              <p className="opacity-90">{defect.pause.note}。补充好之后点「继续修复」。</p>
+            </Card>
+          )}
           <Card tone="warn">
             <CardTitle icon={Pause} sub={`暂停于 ${defect.pause ? clock(defect.pause.at) : '--'}`}>
               已保存的中间结果
@@ -83,6 +90,9 @@ export function StateBody({ defect, lists, defectMap }: { defect: Defect; lists:
           </Card>
         </>
       )
+
+    case 'waiting_reply':
+      return defect.wait ? <WaitingCard wait={defect.wait} /> : null
 
     case 'queued':
       return <QueuedCard defect={defect} lists={lists} defectMap={defectMap} />
@@ -184,6 +194,42 @@ function RecheckCard({ defect }: { defect: Defect }) {
   )
 }
 
+/** 等待补充:AI 觉得信息不够,已在飞书评论区 @ 创建人提问。显示问了什么、每一轮的问答、等了多久。 */
+function WaitingCard({ wait: w }: { wait: WaitInfo }) {
+  const deadline = new Date(w.deadlineAt)
+  return (
+    <>
+      <Card tone="info">
+        <CardTitle icon={MessageCircleQuestion} sub={`第 ${w.round} / ${w.maxRounds} 轮`}>
+          等待补充信息
+        </CardTitle>
+        <p className="opacity-90">AI 判断信息不够,已在飞书评论区 @ {w.askedName} 请补充。对方回复后,AI 会自动继续;不用你守着。</p>
+        <ol className="mt-3 list-decimal space-y-1 pl-5 text-[13px]">
+          {w.questions.map((q) => (
+            <li key={q}>{q}</li>
+          ))}
+        </ol>
+        <Note>
+          已等 {timeAgo(w.askedAt)} · 上次检查评论 {timeAgo(w.lastCheckedAt)} · {deadline.getMonth() + 1} 月 {deadline.getDate()} 日前没有回复,将自动跳过
+        </Note>
+      </Card>
+      <Card>
+        <CardTitle>对话记录</CardTitle>
+        <ul className="space-y-2.5">
+          {w.thread.map((m) => (
+            <li key={`${m.at}-${m.who}`} className={cn('flex flex-col gap-0.5', m.who === 'human' && 'items-end')}>
+              <span className="text-xs text-faint">
+                {m.name} · {timeAgo(m.at)}
+              </span>
+              <p className={cn('max-w-[88%] rounded-lg px-3 py-2 text-[13px]', m.who === 'ai' ? 'bg-subtle' : 'bg-primary-soft text-primary-text')}>{m.text}</p>
+            </li>
+          ))}
+        </ul>
+      </Card>
+    </>
+  )
+}
+
 /** 排队中:区分在活跃清单里、所在清单未开始或在排队、不在任何清单里几种情况。 */
 function QueuedCard({ defect, lists, defectMap }: { defect: Defect; lists: DefectList[]; defectMap: Map<string, Defect> }) {
   const info = queuedInfo(defect, lists, defectMap)
@@ -198,8 +244,8 @@ function QueuedCard({ defect, lists, defectMap }: { defect: Defect; lists: Defec
   if (info.kind === 'unlisted') {
     return (
       <Card>
-        <CardTitle icon={Clock}>未开始</CardTitle>
-        <p className="opacity-90">它还不在任何清单中。加入清单并开始处理后,AI 才会修复它。</p>
+        <CardTitle icon={Clock}>排队中</CardTitle>
+        <p className="opacity-90">它不在任何清单里,由自动处理排队,按到达顺序轮到它时会自动开始。想优先处理,可以点「立即处理」或把它加进清单。</p>
       </Card>
     )
   }

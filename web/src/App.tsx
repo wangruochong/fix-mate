@@ -16,7 +16,6 @@ import { DefectsPage } from '@/pages/defects-page'
 import { ListsPage } from '@/pages/lists-page'
 import { SearchPage } from '@/pages/search-page'
 import { OnboardPage, SettingsPage } from '@/pages/settings-page'
-import { pickViewList } from '@/lib/work'
 import { useUi } from '@/store/ui'
 
 const PAGES = { work: DefectsPage, lists: ListsPage, search: SearchPage, settings: SettingsPage, onboard: OnboardPage }
@@ -24,17 +23,8 @@ const PAGES = { work: DefectsPage, lists: ListsPage, search: SearchPage, setting
 /** 引擎在运行之后才能用的主界面。 */
 function Workspace() {
   const view = useUi((s) => s.view)
-  const { lists, isPending, isError, error } = useAppData()
-  const viewListId = useUi((s) => s.viewListId)
-  const setViewListId = useUi((s) => s.setViewListId)
+  const { isPending, isError, error } = useAppData()
   const Page = PAGES[view]
-
-  // 缺陷页首次显示时固定住当前清单,之后不会因为别的清单开始处理而自动切换
-  useEffect(() => {
-    if (viewListId !== null || lists.length === 0) return
-    const sorted = [...lists].sort((a, b) => Number(!!b.urgent) - Number(!!a.urgent))
-    setViewListId(pickViewList(sorted, null)?.id ?? null)
-  }, [viewListId, lists, setViewListId])
 
   // 切换页面时回到顶部
   useEffect(() => {
