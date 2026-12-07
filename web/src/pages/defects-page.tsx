@@ -1,5 +1,5 @@
 import { Check, ChevronDown, ChevronRight, FolderOpen, GitBranch, Layers, MessageCircleQuestion, Pause, Pencil, Pin, Play, Plus, Trash2, Zap } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { cn } from 'cn'
 import { actions } from '@/api/actions'
 import { useAppData, useSetup } from '@/api/queries'
@@ -9,7 +9,6 @@ import { Tag } from '@/components/common/tag'
 import { PageContainer } from '@/components/page'
 import { PinButton } from '@/components/pin-button'
 import { Button } from '@/components/ui/button'
-import { useReorderAnimation } from '@/components/use-reorder-animation'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import type { Defect } from '@/types/defect'
 import type { DefectList } from '@/types/list'
@@ -17,9 +16,26 @@ import { isUndone } from '@/types/defect'
 import { groupDefects, listPinInfo, rowExtra, waitingBanner } from '@/lib/work'
 import { useUi } from '@/store/ui'
 
+/** 背景从主色浅色淡出到原来的颜色。只用 Web Animations,不改 DOM 状态,所以不会和选中等样式打架。 */
+function fadeBackground(el: HTMLElement | null) {
+  el?.animate?.([{ backgroundColor: 'var(--primary-soft)' }], { duration: 1600, easing: 'ease-out' })
+}
+
 function DefectRow({ defect: d, index, flash }: { defect: Defect; index?: number; flash?: boolean }) {
   const selected = useUi((s) => s.drawer?.kind === 'detail' && s.drawer.defectId === d.id)
   const openDetail = useUi((s) => s.openDetail)
+  const ref = useRef<HTMLDivElement>(null)
+
+  // 置顶或取消置顶后,这一行的位置变了:短暂显示一个淡出的背景,让用户一眼找到它。
+  // 触发条件:置顶状态变了,或者在处理顺序里一下子移动了不止一位(例如「立即处理」一个已经置顶的缺陷)。
+  // 被顺带挤开一位的行不闪;第一次显示也不闪。
+  const last = useRef({ pinned: d.pinned, index })
+  useEffect(() => {
+    const was = last.current
+    last.current = { pinned: d.pinned, index }
+    const jumped = was.index !== undefined && index !== undefined && Math.abs(was.index - index) > 1
+    if (was.pinned !== d.pinned || jumped) fadeBackground(ref.current)
+  }, [d.pinned, index])
   const stop = (fn: () => void) => (e: React.MouseEvent) => {
     e.stopPropagation()
     fn()
@@ -27,7 +43,7 @@ function DefectRow({ defect: d, index, flash }: { defect: Defect; index?: number
   return (
     <div
       id={`row-${d.id}`}
-      data-flip={d.id}
+      ref={ref}
       role="button"
       tabIndex={0}
       onClick={() => openDetail(d.id)}
@@ -74,12 +90,10 @@ function DefectRow({ defect: d, index, flash }: { defect: Defect; index?: number
 /** 一个分组:标题、数量,可以折叠。空组不显示。 */
 function Group({ id, title, hint, defects, numbered = false, collapsible = false, flashId }: { id: string; title: string; hint: string; defects: Defect[]; numbered?: boolean; collapsible?: boolean; flashId?: string }) {
   const [open, setOpen] = useState(!collapsible)
-  const ref = useRef<HTMLElement>(null)
-  useReorderAnimation(ref, numbered ? defects.map((d) => d.id) : [])
   if (!defects.length) return null
   const Chevron = open ? ChevronDown : ChevronRight
   return (
-    <section ref={ref} id={id} aria-label={title} className="mb-5 scroll-mt-4">
+    <section id={id} aria-label={title} className="mb-5 scroll-mt-4">
       <button type="button" aria-expanded={open} disabled={!collapsible} onClick={() => setOpen(!open)} className="mb-2 flex w-full items-center gap-2 text-left disabled:cursor-default">
         {collapsible && <Chevron className="size-4 text-faint" />}
         <h2 className="text-[13.5px] font-semibold">{title}</h2>
