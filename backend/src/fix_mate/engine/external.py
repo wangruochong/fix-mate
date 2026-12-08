@@ -10,23 +10,39 @@ AI 引擎里的图只通过这里的接口和外界打交道:要改代码找 `Co
 import asyncio
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 
-from fix_mate.domain.models import AcceptRecord, Defect, DefectComment, FixFile, RichText
+from fix_mate.domain.models import AcceptRecord, Defect, DefectComment, FixFile, Repro, RichText
 
 # ---------------------------------------------------------------- 改代码(Claude Code)
 
 
+Verdict = Literal["fixable", "needs_info", "unfixable"]
+
+
 @dataclass(frozen=True)
 class Assessment:
-    """AI 对「这个缺陷能不能靠改代码解决」的判断。"""
+    """AI 对「这个缺陷能不能靠改代码解决」的判断。
 
-    fixable: bool
+    三种结论:fixable 能修;needs_info 描述太不清楚,没法判断也没法修,要问创建人(questions 是要问的);
+    unfixable 不是改代码能解决的。
+    """
+
+    verdict: Verdict
     confidence: int
     reason: str
     #: 这次判断花的钱(美元)。拿不到就是 0
     cost: float = 0.0
+    #: needs_info 时要问创建人的问题(已清洗,见 domain/questions.py)
+    questions: tuple[str, ...] = ()
+    #: AI 读代码推断出的复现路径(没有实际运行)。没给就是 None
+    repro: Repro | None = None
+
+    @property
+    def fixable(self) -> bool:
+        return self.verdict == "fixable"
 
 
 @dataclass(frozen=True)
@@ -168,6 +184,21 @@ class AcceptProgressStore(Protocol):
 # ---------------------------------------------------------------- 飞书和 Jenkins
 
 
+@dataclass(frozen=True)
+class ThreadComment:
+    """缺陷评论区里的一条评论,带 id、作者和时间。和 `DefectComment`(只有文字,给 AI 看)分开:
+    这个是给 FixMate 自己判断「对方有没有回复」用的,不交给 AI。"""
+
+    id: str
+    author_key: str
+    author_name: str
+    #: 评论时间。飞书没给或解析不了就是 None,调用方要能退化处理
+    created_at: datetime | None
+    content: str
+    #: 是不是 FixMate 自己发的(以【FixMate】开头)
+    is_own: bool
+
+
 class Feishu(Protocol):
     async def check_writable(self, defect_id: str) -> None:
         """确认接受之后能回写这个缺陷(已登录、找得到它、能流转到已解决),不行就抛出说明原因的异常。只读。
@@ -187,6 +218,18 @@ class Feishu(Protocol):
 
     async def comment(self, defect_id: str, text: str) -> None:
         """在缺陷下发表评论。"""
+
+    async def current_user_key(self) -> str:
+        """当前登录用户的 userkey。创建人就是自己时不 @(自己 @ 自己没有意义)。"""
+
+    async def comment_mentioning(self, defect_id: str, text: str, user_key: str) -> str:
+        """发一条 @ 了这个人的评论(首行是【FixMate】署名),返回评论 id,拿不到就是空字符串。
+
+        @ 的写法和 userkey 到飞书用户的对应见 adapters/feishu.py,**未经真实飞书验证**。
+        """
+
+    async def fetch_thread(self, defect_id: str) -> list[ThreadComment]:
+        """评论区的全部评论(含 FixMate 自己的),按时间从早到晚。用来发现对方的回复。读取失败时抛出异常。"""
 
 
 class Jenkins(Protocol):

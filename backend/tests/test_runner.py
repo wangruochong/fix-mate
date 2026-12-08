@@ -8,7 +8,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from fix_mate.adapters.fakes import FakeCodeFixer
 from fix_mate.engine.checkpoints import open_checkpointer
 from fix_mate.engine.external import CodeFixerError
-from fix_mate.engine.ports import Failed, Fixed, RunRef, Skipped
+from fix_mate.engine.ports import Failed, Fixed, NeedsInfo, RunRef, Skipped
 from fix_mate.engine.runner import GraphRunner
 from tests.conftest import make_defect
 from tests.git_helpers import Repos, run
@@ -381,9 +381,9 @@ class TestComments:
             async def assess(self, defect, repo_dir, comments=()):
                 skip = any("暂时不改" in c.content for c in comments)
                 return (
-                    Assessment(False, 80, "评论里说了「暂时不改了」,所以不处理。")
+                    Assessment("unfixable", 80, "评论里说了「暂时不改了」,所以不处理。")
                     if skip
-                    else Assessment(True, 90, "可修复")
+                    else Assessment("fixable", 90, "可修复")
                 )
 
         async def fetch(defect_id):
@@ -395,3 +395,76 @@ class TestComments:
         )
         result = await rec.wait_finished()
         assert isinstance(result, Skipped) and "暂时不改" in result.reason
+
+
+class TestVerdicts:
+    """判断有三种结论:能修继续往下,信息不足和不可修复到此为止,各自变成不同的结果。"""
+
+    def test_routing_after_the_assessment_is_three_way(self):
+        from langgraph.graph import END
+
+        from fix_mate.engine.fix_graph import route_after_assess, route_at_start
+
+        assert route_after_assess({"verdict": "fixable"}) == "prepare_workspace"
+        assert route_after_assess({"verdict": "needs_info"}) == END
+        assert route_after_assess({"verdict": "unfixable"}) == END
+        # 恢复时:只有判断过「可修复」的才跳过判断。信息不足的缺陷对方回复后重新处理,必须重新判断
+        assert route_at_start({"verdict": "fixable"}) == "prepare_workspace"
+        assert route_at_start({"verdict": "needs_info"}) == "assess"
+        assert route_at_start({"verdict": "unfixable"}) == "assess"
+        assert route_at_start({}) == "assess"
+
+    async def test_needs_info_ends_the_run_with_the_questions_and_no_branch(self, repos):
+        fixer, rec = FakeCodeFixer(delay=0), Recorder()
+        fixer.request_needs_info("BUG-1")
+        make_runner(repos, fixer=fixer).start(RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, rec)
+        result = await rec.wait_finished()
+
+        assert isinstance(result, NeedsInfo)
+        assert result.questions == [
+            "是在 Android 还是 iOS 上出现的?什么机型和系统版本?",
+            "能稳定复现吗?具体的操作步骤是什么?",
+        ]
+        assert result.repro is not None and result.repro.status == "unclear"
+        assert rec.steps == [0] and rec.costs == [0.125]  # 只做了判断,花的钱照常汇报
+        assert run(repos.clone, "branch", "--list", "fixmate/*") == ""
+
+    async def test_unfixable_is_skipped_with_the_reason(self, repos):
+        rec = Recorder()
+        make_runner(repos).start(RunRef("SUG-1", 1), DEFECTS["SUG-1"], False, rec)
+        result = await rec.wait_finished()
+        assert isinstance(result, Skipped) and "没有确定的代码修改目标" in result.reason
+
+    async def test_fixable_carries_the_inferred_reproduction_path_and_the_judgement_text(self, repos):
+        rec = Recorder()
+        make_runner(repos).start(RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, rec)
+        result = await rec.wait_finished()
+        assert isinstance(result, Fixed)
+        assert result.fix.judge == "问题描述明确,可通过修改代码解决。"
+        assert result.fix.repro is not None and result.fix.repro.status == "inferred"
+        assert len(result.fix.repro.steps) == 3
+
+    async def test_after_needs_info_a_second_run_assesses_again_and_goes_on_to_fix(self, repos):
+        """对方回复后重新处理:同一个缺陷第二次运行(缺陷里 step 不为空,按「恢复」启动)要重新判断,不能沿用旧结论。"""
+        checkpointer = InMemorySaver()
+        fixer = FakeCodeFixer(delay=0)
+        fixer.request_needs_info("BUG-1")  # 只生效一次
+        runner, first = make_runner(repos, checkpointer, fixer=fixer), Recorder()
+        runner.start(RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, first)
+        assert isinstance(await first.wait_finished(), NeedsInfo)
+
+        second = Recorder()
+        runner.start(RunRef("BUG-1", 2), DEFECTS["BUG-1"], True, second)
+        result = await second.wait_finished()
+        assert isinstance(result, Fixed)
+        assert second.steps[0] == 0  # 从判断重新开始
+
+    async def test_the_reply_in_the_comments_reaches_the_next_assessment(self, repos):
+        from fix_mate.adapters.fakes import INSUFFICIENT_REPLY
+
+        async def fetch(defect_id):
+            return [a_comment(INSUFFICIENT_REPLY)]
+
+        rec = Recorder()
+        make_runner(repos, fetch_comments=fetch).start(RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, rec)
+        assert isinstance(await rec.wait_finished(), NeedsInfo)  # 回复了但仍然说不清:再次信息不足

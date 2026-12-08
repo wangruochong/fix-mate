@@ -176,3 +176,119 @@ async def test_a_failure_pauses_the_defect_with_the_reason_and_moves_on(real):
     d = real.defect("BUG-2")
     assert d.pause.cause == "user" and d.pause.reason == "error" and "AI 服务不可用" in d.pause.note
     await real.wait_state("BUG-3", "review")  # 出错的不影响其它缺陷
+
+
+# ---------------------------------------------------------------- 信息不足:真实的图 + 假改代码 + 假飞书 + Asker
+
+
+@pytest.fixture
+async def asking(tmp_path):
+    """和 `real` 一样,但接上了假飞书和 Asker:缺陷的创建人是王梅,AI 判断信息不足时会 @ 她。"""
+    from fix_mate.adapters.fakes import FakeFeishu
+    from fix_mate.services.asker import Asker
+    from fix_mate.services.devtools import DevTools
+
+    repos = Repos(tmp_path)
+    repo = Repository(open_database(":memory:"))
+    for d in ("BUG-2", "BUG-3"):
+        repo.save_defect(make_defect(d, title=f"缺陷 {d}", creator_key="u-wang", creator_name="王梅"))
+    settings = AppSettings(auto_process=False)
+    bus = EventBus(coalesce_seconds=0)
+    clock = FakeClock(NOW)
+    feishu = FakeFeishu(clock=clock)
+    feishu.users["u-wang"] = "王梅"
+    fixer = FakeCodeFixer(delay=0.03)
+    notifier = Notifier(repo, bus, clock)
+    async with open_checkpointer(":memory:") as saver:
+        runner = GraphRunner(
+            fixer=fixer,
+            workspace=repos.workspace,
+            sessions=RepositorySessions(repo),
+            checkpointer=saver,
+            load_defect=lambda defect_id: repo.get_defect(defect_id),
+            repo_dir=repos.clone,
+            fetch_comments=feishu.fetch_comments,
+        )
+        scheduler = Scheduler(repo, runner, bus, notifier, clock, settings=lambda: settings)
+        asker = Asker(repo, scheduler, feishu, notifier, bus, clock)
+        stub = StubExecutor(interval=None)
+        commands = Commands(repo, scheduler, stub, stub, bus, notifier, clock, asker=asker)
+        await scheduler.start()
+        env = Real(repos, repo, commands, scheduler, runner, saver, settings)
+        env.asker, env.feishu, env.fixer, env.clock = asker, feishu, fixer, clock  # type: ignore[attr-defined]
+        env.dev = DevTools(repo, scheduler, asker, feishu, clock, fixer)  # type: ignore[attr-defined]
+        yield env
+        await commands.shutdown()
+        await scheduler.stop()
+
+
+async def test_an_unclear_defect_waits_for_the_creator_and_is_fixed_after_the_reply(asking):
+    from datetime import timedelta
+
+    from fix_mate.adapters.fakes import ENOUGH_REPLY
+
+    asking.fixer.request_needs_info("BUG-2")
+    await asking.start_auto()
+    await asking.wait_state("BUG-2", "waiting_reply")
+    await asking.wait_state("BUG-3", "review")  # 等待期间不占 AI:后面的缺陷照常处理完了
+    assert run(asking.repos.clone, "branch", "--list", "fixmate/BUG-2") == ""  # 判断信息不足时没有建过分支
+    assert asking.feishu.mentions[0][0] == "BUG-2" and asking.feishu.mentions[0][2] == "u-wang"
+
+    asking.feishu.add_reply("BUG-2", "u-wang", "王梅", ENOUGH_REPLY, asking.clock.now() + timedelta(minutes=5))
+    asking.clock.advance(minutes=10)
+    await asking.asker.check_waiting()
+    await asking.wait_state("BUG-2", "review")  # 对方回复后重新判断(一次性要求已用掉),这次可以修了
+    d = asking.defect("BUG-2")
+    assert d.fix.branch == "fixmate/BUG-2" and d.fix.repro.status == "inferred"
+    assert [m.who for m in d.wait.thread] == ["ai", "human"]
+
+
+async def test_a_reply_that_is_still_unclear_makes_the_ai_ask_again_for_real(asking):
+    from datetime import timedelta
+
+    from fix_mate.adapters.fakes import INSUFFICIENT_REPLY
+
+    asking.fixer.request_needs_info("BUG-2")
+    await asking.start_auto()
+    await asking.wait_state("BUG-2", "waiting_reply")
+    asking.feishu.add_reply("BUG-2", "u-wang", "王梅", INSUFFICIENT_REPLY, asking.clock.now() + timedelta(minutes=5))
+    asking.clock.advance(minutes=10)
+    await asking.asker.check_waiting()
+    for _ in range(500):  # 重新判断时 AI 读到评论区最新一条还是说不清,于是再问一轮
+        if asking.defect("BUG-2").state == "waiting_reply" and asking.defect("BUG-2").wait.round == 2:
+            break
+        await asyncio.sleep(0.01)
+    d = asking.defect("BUG-2")
+    assert d.state == "waiting_reply" and d.wait.round == 2
+    assert [m.who for m in d.wait.thread] == ["ai", "human", "ai"]
+
+
+async def test_dev_fail_makes_the_next_ai_call_fail_and_hands_the_defect_to_you(asking):
+    await asking.start_auto()
+    await asking.wait_state("BUG-2", "analyzing")
+    await asking.dev.fail()
+    await asking.wait_state("BUG-2", "paused")
+    d = asking.defect("BUG-2")
+    assert (d.pause.cause, d.pause.reason) == ("user", "error") and "模拟的故障" in d.pause.note
+    await asking.wait_state("BUG-3", "review")  # AI 接着做下一个
+
+
+async def test_dev_needs_info_stops_a_half_done_fix_and_starts_over_after_the_reply(asking):
+    from fix_mate.services.devtools import ASK_POOL
+
+    await asking.start_auto()
+    for _ in range(500):  # 等 BUG-2 真的写出了第一段修改
+        if list((asking.worktree("BUG-2") / "fixmate-demo").glob("BUG-2-*.md")):
+            break
+        await asyncio.sleep(0.01)
+    await asking.dev.needs_info()
+
+    d = asking.defect("BUG-2")
+    assert d.state == "waiting_reply" and d.wait.questions == ASK_POOL[0]
+    assert not asking.worktree("BUG-2").exists()
+    assert run(asking.repos.clone, "branch", "--list", "fixmate/BUG-2") == ""  # 做到一半的进度作废了
+    await asking.wait_state("BUG-3", "review")
+
+    await asking.dev.reply(True)
+    await asking.wait_state("BUG-2", "review")
+    assert asking.defect("BUG-2").fix.files[0].additions == 3  # 从头做的,没有混进旧的修改

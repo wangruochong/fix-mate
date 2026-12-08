@@ -426,3 +426,182 @@ async def test_dev_next_day_moves_the_clock_and_resets_todays_numbers(tmp_path):
             assert (await c.post("/api/dev/next-day")).json() == {"ok": True}
             assert clock.now() == datetime(2026, 12, 9, 10, 0, tzinfo=UTC)
             assert (await c.get("/api/setup")).json()["autoToday"] == 0
+
+
+# ---------------------------------------------------------------- 等待补充:继续、催一下,和开发调试的四个入口
+
+
+async def defect_of(client, defect_id):
+    return (await client.get(f"/api/defects/{defect_id}")).json()
+
+
+def dev_feishu(client):
+    return client.app.state.runtime._dev_feishu
+
+
+@pytest.fixture
+async def empty_client(tmp_path):
+    settings = Settings(data_dir=tmp_path, dev=True, seed=False)
+    app = create_app(settings, runner=StubExecutor(interval=None, speed=1000, seed=1))
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
+            c.app = app  # type: ignore[attr-defined]
+            yield c
+
+
+async def test_nudging_mentions_the_creator_again_but_only_once_a_day(client):
+    assert (await client.post("/api/defects/BUG-2486/nudge")).json() == {"ok": True}
+    d = await defect_of(client, "BUG-2486")
+    assert d["state"] == "waiting_reply" and d["wait"]["round"] == 1
+    assert [m["who"] for m in d["wait"]["thread"]] == ["ai", "ai"]
+    assert d["wait"]["thread"][-1]["text"].startswith("@张德宁 还在等你补充")
+    assert dev_feishu(client).mentions[-1][2] == "u-zhangdening"  # @ 的是创建人的 userkey
+
+    again = await client.post("/api/defects/BUG-2486/nudge")
+    assert again.status_code == 400 and again.json() == {"message": "24 小时内只能催一次"}
+
+
+async def test_the_third_mention_is_the_last_one(client):
+    # BUG-2488 已经问了两次
+    assert (await client.post("/api/defects/BUG-2488/nudge")).status_code == 200
+    client.app.state.runtime._clock.advance_days(1)
+    r = await client.post("/api/defects/BUG-2488/nudge")
+    assert r.status_code == 400 and r.json() == {"message": "已 @ 过 3 次,不能再催了"}
+
+
+async def test_not_waiting_any_more_requeues_it_and_it_is_assessed_again(client):
+    assert (await client.post("/api/defects/BUG-2486/continue")).json() == {"ok": True}
+    d = await defect_of(client, "BUG-2486")
+    assert d["state"] in ("queued", "analyzing") and d["wait"]["thread"][0]["who"] == "ai"  # 对话留着
+
+
+async def test_nudge_and_continue_only_apply_to_waiting_defects(client):
+    for action in ("nudge", "continue"):
+        r = await client.post(f"/api/defects/BUG-2455/{action}")
+        assert r.status_code == 400 and r.json() == {"message": "BUG-2455 不在等待补充"}
+        assert (await client.post(f"/api/defects/NOPE/{action}")).status_code == 404
+
+
+async def test_dev_needs_info_stops_the_working_defect_and_mentions_its_creator(client):
+    assert (await client.post("/api/dev/needs-info", json={})).json() == {"ok": True}
+    d = await defect_of(client, "BUG-2476")  # 种子里正在处理的
+    assert d["state"] == "waiting_reply" and d["wait"]["askedName"] == "赵一鸣" and d["wait"]["round"] == 1
+    assert "pause" not in d and "step" not in d
+    assert d["wait"]["questions"] == [
+        "是在 Android 还是 iOS 上出现的?什么机型和系统版本?",
+        "能稳定复现吗?具体的操作步骤是什么?",
+    ]
+    assert dev_feishu(client).mentions[0][0] == "BUG-2476"
+    notes = (await client.get("/api/notifications")).json()
+    assert notes[0]["kind"] == "ask" and notes[0]["title"] == "已 @ 赵一鸣 请补充信息"
+    # AI 空出来了,接着处理下一个
+    assert (await defect_of(client, "BUG-2469"))["state"] == "analyzing"
+
+
+async def test_dev_needs_info_on_a_chosen_defect_uses_the_next_question_set_each_round(client):
+    await client.post("/api/dev/needs-info", json={"id": "BUG-2469"})
+    assert (await defect_of(client, "BUG-2469"))["wait"]["round"] == 1
+    # 第二次判断信息不足(先让它回到处理中):问题换成下一组
+    await client.post("/api/dev/reply", json={"id": "BUG-2469", "enough": False})
+    await client.post("/api/dev/needs-info", json={"id": "BUG-2469"})
+    d = await defect_of(client, "BUG-2469")
+    assert d["wait"]["round"] == 2 and d["wait"]["questions"][0].startswith("谢谢,还差一点")
+
+
+async def test_dev_needs_info_hands_off_when_the_creator_is_unknown(client):
+    await client.post("/api/dev/bulk", json={"count": 1})  # 批量生成的缺陷没有创建人
+    bulk = next(d for d in (await client.get("/api/defects")).json() if d["id"] == "BUG-5000")
+    assert "creatorKey" not in bulk
+    await client.post("/api/dev/needs-info", json={"id": "BUG-5000"})
+    d = await defect_of(client, "BUG-5000")
+    assert d["state"] == "paused" and d["pause"]["cause"] == "user" and d["pause"]["reason"] == "needs_info"
+    assert d["pause"]["note"].startswith("信息不足,需要你自己补充或确认后再继续")
+
+
+async def test_dev_reply_enough_requeues_it_and_keeps_the_conversation(client):
+    assert (await client.post("/api/dev/reply", json={"id": "BUG-2486", "enough": True})).json() == {"ok": True}
+    d = await defect_of(client, "BUG-2486")
+    assert d["state"] in ("queued", "analyzing")
+    assert [m["who"] for m in d["wait"]["thread"]] == ["ai", "human"]
+    assert d["wait"]["thread"][1]["name"] == "张德宁"
+    notes = (await client.get("/api/notifications")).json()
+    assert any(n["title"] == "张德宁 已回复,继续处理 BUG-2486" for n in notes)
+
+
+async def test_dev_reply_without_an_id_picks_the_first_waiting_defect(client):
+    await client.post("/api/dev/reply", json={"enough": True})
+    states = {i: (await defect_of(client, i))["state"] for i in ("BUG-2486", "BUG-2488")}
+    assert list(states.values()).count("waiting_reply") == 1  # 只回复了一个
+
+
+async def test_dev_timeout_skips_it_automatically(client):
+    assert (await client.post("/api/dev/timeout", json={"id": "BUG-2488"})).json() == {"ok": True}
+    d = await defect_of(client, "BUG-2488")
+    assert d["state"] == "passed"
+    assert d["outcome"]["kind"] == "passed" and d["outcome"]["auto"] is True and d["outcome"]["category"] == "timeout"
+    assert "3 天" in d["outcome"]["reason"]
+
+
+async def test_dev_fail_hands_the_working_defect_to_you(client):
+    assert (await client.post("/api/dev/fail", json={})).json() == {"ok": True}
+    d = await defect_of(client, "BUG-2476")
+    assert d["state"] == "paused" and d["pause"]["cause"] == "user" and d["pause"]["reason"] == "error"
+    assert "处理出错" in d["pause"]["note"]
+    assert (await defect_of(client, "BUG-2469"))["state"] == "analyzing"  # AI 接着做下一个
+
+
+async def test_dev_routes_accept_an_empty_body_too(client):
+    assert (await client.post("/api/dev/fail")).status_code == 200
+
+
+async def test_dev_error_messages_when_there_is_nothing_to_act_on(empty_client):
+    c = empty_client
+    for path in ("fail", "needs-info"):
+        r = await c.post(f"/api/dev/{path}", json={})
+        assert r.status_code == 400 and r.json() == {"message": "现在没有正在处理的缺陷"}
+    for path, body in (("reply", {"enough": True}), ("timeout", {})):
+        r = await c.post(f"/api/dev/{path}", json=body)
+        assert r.status_code == 400 and r.json() == {"message": "现在没有等待补充的缺陷"}
+
+
+async def test_dev_routes_reject_defects_in_the_wrong_state(client):
+    r = await client.post("/api/dev/reply", json={"id": "BUG-2455", "enough": True})
+    assert r.status_code == 400 and r.json() == {"message": "BUG-2455 不在等待补充"}
+    r = await client.post("/api/dev/timeout", json={"id": "BUG-2455"})
+    assert r.status_code == 400 and r.json() == {"message": "BUG-2455 不在等待补充"}
+    assert (await client.post("/api/dev/fail", json={"id": "BUG-2455"})).status_code == 400
+    assert (await client.post("/api/dev/needs-info", json={"id": "BUG-2455"})).status_code == 400
+    assert (await client.post("/api/dev/reply", json={"id": "NOPE", "enough": True})).status_code == 404
+    assert (await client.post("/api/dev/reply", json={})).status_code == 422  # enough 是必填的
+
+
+async def test_resetting_the_demo_data_also_forgets_the_fake_feishu_comments(client):
+    await client.post("/api/dev/reply", json={"id": "BUG-2486", "enough": True})
+    assert await dev_feishu(client).fetch_thread("BUG-2486")
+    await client.post("/api/dev/reset")
+    assert await dev_feishu(client).fetch_thread("BUG-2486") == []
+    assert (await defect_of(client, "BUG-2486"))["state"] == "waiting_reply"  # 重新灌入的演示数据仍在等待
+
+
+async def test_the_new_dev_routes_are_absent_outside_dev_mode(tmp_path):
+    app = create_app(Settings(data_dir=tmp_path, dev=False, seed=True), runner=StubExecutor(interval=None))
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url="http://localhost") as c,
+    ):
+        for path in ("fail", "needs-info", "reply", "timeout"):
+            assert (await c.post(f"/api/dev/{path}", json={"enough": True})).status_code in (404, 405)
+
+
+async def test_continue_and_nudge_without_feishu_say_so(tmp_path):
+    app = create_app(Settings(data_dir=tmp_path, dev=False, seed=True), runner=StubExecutor(interval=None))
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url="http://localhost") as c,
+    ):
+        for action in ("continue", "nudge"):
+            r = await c.post(f"/api/defects/BUG-2486/{action}")
+            assert r.status_code == 400 and r.json() == {"message": "飞书还没有接入,没有等待补充的缺陷。"}

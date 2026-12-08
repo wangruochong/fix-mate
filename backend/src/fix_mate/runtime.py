@@ -36,7 +36,10 @@ from fix_mate.engine.external import CodeFixer
 from fix_mate.engine.ports import Accepter, Rechecker, Runner
 from fix_mate.engine.runner import GraphRunner
 from fix_mate.engine.stub import PlaceholderRechecker, StubExecutor
+from fix_mate.seed import seed_creators
+from fix_mate.services.asker import Asker
 from fix_mate.services.commands import Commands
+from fix_mate.services.devtools import DevTools
 from fix_mate.services.errors import DomainError
 from fix_mate.services.events import EventBus
 from fix_mate.services.notifier import Notifier
@@ -94,6 +97,10 @@ class Engine:
     commands: Commands
     poller: FeishuPoller | None
     stack: AsyncExitStack
+    #: 信息不足时 @ 创建人并等待。没有飞书可用(测试里直接指定了执行器)时为空
+    asker: Asker | None = None
+    #: 开发模式的调试操作
+    dev: DevTools | None = None
 
     async def stop(self) -> None:
         if self.poller:
@@ -127,7 +134,10 @@ class Runtime:
         self._dev_jenkins = FakeJenkins(delay=1.0 / startup.stub_speed)
         # 联调开关:真实模式下只把 Jenkins 换成假的,版本号 999001、999002…,一眼能看出不是真包
         self._fake_jenkins = FakeJenkins(delay=1.0 / startup.stub_speed, version="999{n:03d}", first=1)
-        self._dev_feishu = FakeFeishu()
+        self._dev_feishu = FakeFeishu(clock=clock)
+        self._dev_feishu.users.update(seed_creators())  # 演示数据里缺陷的创建人,假飞书要认识
+        #: 当前引擎用的假改代码(开发模式调试用:让它出错)。真实 Claude 或模拟执行器时为空
+        self._fake_fixer: FakeCodeFixer | None = None
         self.dev_fakes = DevFakes(self._dev_jenkins, self._dev_feishu)
         self.feishu = self._new_feishu()
 
@@ -241,6 +251,7 @@ class Runtime:
         ov = self._overrides
         runner, accepter, rechecker, feishu = ov.runner, ov.accepter, ov.rechecker, None
         self._reviewer = None  # 真实引擎装配时才有:假的引擎没有真实的专属仓库可打开
+        self._fake_fixer = None
 
         if runner is None and self._startup.engine == "graph":
             try:
@@ -261,6 +272,9 @@ class Runtime:
             recorder=self.recorder,
             settings=self.setup.settings,
         )
+        # 信息不足时 @ 创建人要用飞书。开发模式没有真实飞书时用假的,这样调试面板的「信息不足」「对方回复」也能用
+        ask_feishu = feishu or (self._dev_feishu if self._startup.dev else None)
+        asker = Asker(self._repo, scheduler, ask_feishu, notifier, self._bus, self._clock) if ask_feishu else None
         commands = Commands(
             self._repo,
             scheduler,
@@ -271,6 +285,7 @@ class Runtime:
             self._clock,
             feishu,
             self._reviewer,
+            asker,
         )
         await scheduler.start()
         await commands.recover_accepts()
@@ -284,9 +299,13 @@ class Runtime:
                 notifier=notifier,
                 on_status_change=self._bus.changed,
                 clock=self._clock,
+                asker=asker,
             )
             poller.start()
-        return Engine(scheduler, commands, poller, stack)
+        dev = None
+        if self._startup.dev and asker is not None:
+            dev = DevTools(self._repo, scheduler, asker, self._dev_feishu, self._clock, self._fake_fixer)
+        return Engine(scheduler, commands, poller, stack, asker, dev)
 
     async def _build_graph_engine(
         self, settings: AppSettings, stack: AsyncExitStack
@@ -326,8 +345,10 @@ class Runtime:
             else:
                 jenkins = JenkinsClient(settings=self.setup.settings, token=lambda: self._secrets.get(JENKINS_TOKEN))
             feishu = self.feishu
+        fixer = self._build_fixer(settings)
+        self._fake_fixer = fixer if isinstance(fixer, FakeCodeFixer) else None
         runner = GraphRunner(
-            fixer=self._build_fixer(settings),
+            fixer=fixer,
             workspace=workspace,
             sessions=RepositorySessions(self._repo),
             checkpointer=saver,
@@ -365,6 +386,14 @@ class Runtime:
         if self.engine is None:
             raise ServiceNotReady("请先完成首次设置(或者设置正在应用中,请稍后重试)。")
         return self.engine.commands
+
+    def dev_tools(self) -> DevTools:
+        """开发调试操作(仅开发模式)。"""
+        self.commands()  # 引擎没有运行就是 503
+        assert self.engine is not None
+        if self.engine.dev is None:
+            raise DomainError("当前模式不支持这个调试操作")
+        return self.engine.dev
 
     def sync_status(self) -> SyncStatus:
         if self.engine and self.engine.poller:

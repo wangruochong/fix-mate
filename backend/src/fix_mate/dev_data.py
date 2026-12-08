@@ -72,6 +72,14 @@ def fake_defects(n: int, start_id: int = 5000, rng: random.Random | None = None)
     return result
 
 
+#: 开发模式里假飞书认识的创建人(userkey -> 姓名)。种子数据、模拟的新缺陷用它们,这样「@ 创建人」能走通
+FAKE_CREATORS = {
+    "u-zhangdening": "张德宁",
+    "u-lichen": "李辰",
+    "u-wangmei": "王梅",
+    "u-chenhao": "陈浩",
+}
+
 _INCOMING_TITLES = [
     "图片上传后偶现旋转 90 度",
     "夜间模式下弹窗按钮看不清",
@@ -83,6 +91,7 @@ _INCOMING_TITLES = [
 def make_incoming_defect(n: int) -> Defect:
     """假装从飞书拉取到的第 n 条新缺陷。"""
     title = _INCOMING_TITLES[(n - 1) % len(_INCOMING_TITLES)]
+    creator_key, creator_name = list(FAKE_CREATORS.items())[(n - 1) % len(FAKE_CREATORS)]
     return Defect(
         id=f"BUG-{3000 + n}",
         title=title,
@@ -94,4 +103,6 @@ def make_incoming_defect(n: int) -> Defect:
         created_at=datetime.now(UTC),
         description=f"(来自假飞书){title}。",
         state="queued",
+        creator_key=creator_key,
+        creator_name=creator_name,
     )

@@ -19,6 +19,7 @@ from typing import Literal
 
 from fix_mate.adapters.review import ReviewOpener
 from fix_mate.clock import Clock
+from fix_mate.dev_data import FAKE_CREATORS
 from fix_mate.domain.models import (
     USER_PASS_CATEGORY_LABEL,
     Accepted,
@@ -38,6 +39,7 @@ from fix_mate.domain.stats import Stats
 from fix_mate.engine.external import Feishu
 from fix_mate.engine.ports import Accepter, AcceptFailed, Rechecker
 from fix_mate.seed import apply_seed
+from fix_mate.services.asker import Asker
 from fix_mate.services.errors import DomainError, InvalidInput, NotFound
 from fix_mate.services.events import EventBus
 from fix_mate.services.notifier import Notifier
@@ -67,7 +69,10 @@ class Commands:
         clock: Clock,
         feishu: Feishu | None = None,
         reviewer: ReviewOpener | None = None,
+        asker: Asker | None = None,
     ):
+        #: 信息不足时 @ 创建人并等待。没有(没接飞书)时「继续处理」「催一下」不可用
+        self._asker = asker
         #: 审核时跳转到外部 git 客户端。没有(早期演示、开发模式)时「去审核」会说明当前不支持
         self._reviewer = reviewer
         self._repo = repo
@@ -216,6 +221,21 @@ class Commands:
             self._scheduler.recorder.resumed(defect_id)
             await self._scheduler.reconcile()
 
+    async def continue_waiting(self, defect_id: str) -> None:
+        """不等了:等待补充的缺陷用现有的信息重新判断,不受额度限制。"""
+        async with self._scheduler.lock:
+            await self._need_asker().continue_waiting(defect_id)
+
+    async def nudge(self, defect_id: str) -> None:
+        """催一下:在评论区再 @ 创建人一次(算一次 @,24 小时内只能一次)。"""
+        async with self._scheduler.lock:
+            await self._need_asker().nudge(defect_id)
+
+    def _need_asker(self) -> Asker:
+        if self._asker is None:
+            raise DomainError("飞书还没有接入,没有等待补充的缺陷。")
+        return self._asker
+
     def _requeue(self, defect: Defect) -> None:
         """转给用户的缺陷重新排队:去掉暂停信息、保留已有进度(开始时接着做),强制处理(不受额度限制)。"""
         defect.pause = None
@@ -350,6 +370,7 @@ class Commands:
                     "needs_recheck": None,
                     "cached": None,
                     "accept_error": None,
+                    "wait": None,  # 重新处理是新的一轮:@ 次数从头算
                 }
             )
             self._repo.save_defect(reset)
@@ -498,6 +519,7 @@ class Commands:
         async with self._scheduler.lock:
             n = self._repo.next_counter("simulated_defect")
             title, type_, priority, requirement, version = _NEW_DEFECT_POOL[(n - 1) % len(_NEW_DEFECT_POOL)]
+            creator_key, creator_name = list(FAKE_CREATORS.items())[(n - 1) % len(FAKE_CREATORS)]
             defect = Defect(
                 id=f"{'SUG' if type_ == '建议' else 'BUG'}-{2490 + n}",
                 title=title,
@@ -509,6 +531,8 @@ class Commands:
                 created_at=self._clock(),
                 description=f"(模拟的新缺陷){title}。",
                 state="queued",
+                creator_key=creator_key,
+                creator_name=creator_name,
             )
             self._repo.save_defect(defect)
             self._scheduler.recorder.arrived(defect)
@@ -537,7 +561,9 @@ class Commands:
 
     def _notify_arrived(self, defect_id: str | None, body: str) -> None:
         if self._scheduler.settings().auto_process:
-            self._notifier.notify("收到新缺陷 · 已排队自动处理", body, "new", defect_id, category="new_defect")
+            self._notifier.notify(
+                "收到新缺陷 · 已排队自动处理", body, "new", defect_id, category="new_defect", system="new_defect"
+            )
         else:
             self._notifier.notify(
                 "收到新缺陷 · 自动处理已关闭",
@@ -545,6 +571,7 @@ class Commands:
                 "warn",
                 defect_id,
                 category="new_defect",
+                system="new_defect",
             )
 
     async def add_defects(self, defects: list[Defect]) -> None:

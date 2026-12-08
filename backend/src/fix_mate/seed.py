@@ -48,6 +48,19 @@ def _line(kind: str, text: str) -> DiffLine:
 
 
 def seed_defects() -> list[Defect]:
+    defects = _raw_seed_defects()
+    for d in defects:  # 没处理完的缺陷都有创建人(就取报告人),这样在开发模式里「信息不足」能走通 @ 创建人这条路
+        if d.is_undone and d.reporter and not d.creator_key:
+            d.creator_name, d.creator_key = d.reporter, f"u-{d.id.lower()}"
+    return defects
+
+
+def seed_creators() -> dict[str, str]:
+    """种子数据里所有创建人(userkey -> 姓名),开发模式的假飞书要认识他们。"""
+    return {d.creator_key: d.creator_name or d.creator_key for d in seed_defects() if d.creator_key}
+
+
+def _raw_seed_defects() -> list[Defect]:
     return [
         Defect(
             id="BUG-2481",
@@ -322,6 +335,7 @@ def seed_defects() -> list[Defect]:
             version="v3.8.0",
             reporter="",
             creator_name="张德宁",
+            creator_key="u-zhangdening",
             created_at=_ago(_hours(4)),
             description="上传头像后,个人中心有时还显示旧头像。",
             state="waiting_reply",
@@ -355,6 +369,7 @@ def seed_defects() -> list[Defect]:
             version="v3.8.0",
             reporter="",
             creator_name="李辰",
+            creator_key="u-lichen",
             created_at=_ago(_days(1) + _hours(2)),
             description="点推送通知,没有打开对应的订单页。",
             state="waiting_reply",

@@ -174,6 +174,11 @@ def option(call: list[str], flag: str) -> str:
     return call[call.index(flag) + 1]
 
 
+def story_gets(fake: FakeMeegle) -> list[list[str]]:
+    """查需求(所属项目)的 workitem get。创建人也是用 workitem get 查的,要分开数。"""
+    return [c for c in fake.args_of("workitem get") if "field_b1035c" in option(c, "--fields")]
+
+
 def feishu(fake: FakeMeegle, space="TP项目管理", projects=("TP1", "TP4")) -> FeishuProject:
     return FeishuProject(space=lambda: space, projects=lambda: list(projects), runner=fake)
 
@@ -277,7 +282,7 @@ class TestProject:
         fake = FakeMeegle(**{"workitem query": ok(result(row(own_project="TP4")))})
         d = (await feishu(fake).fetch_assigned())[0]
         assert d.project == "TP4" and d.skip_reason is None
-        assert len(fake.args_of("workitem get")) == 0  # 没有关联需求,不需要查需求
+        assert story_gets(fake) == []  # 没有关联需求,不需要查需求
 
     async def test_the_requirement_beats_the_defects_own_project(self):
         fake = FakeMeegle(
@@ -322,7 +327,7 @@ class TestProject:
             **{"workitem query": ok(result(row(1, story=(5, "x")), row(2, story=(5, "x")), row(3, story=(5, "x"))))}
         )
         defects = await feishu(fake).fetch_assigned()
-        assert len(fake.args_of("workitem get")) == 1 and [d.project for d in defects] == ["TP1"] * 3
+        assert len(story_gets(fake)) == 1 and [d.project for d in defects] == ["TP1"] * 3
 
     def test_the_rules_in_isolation(self):
         known = ["TP1", "TP4"]
@@ -782,3 +787,286 @@ class TestComment:
         assert option(call, "--work-item-id") == "7062131562"
         assert option(call, "--content") == "【FixMate】\n\n#3.8.0.2401"
         assert option(call, "--project-key") == SPACE
+
+
+# ---------------------------------------------------------------- 信息不足时 @ 创建人(未经真实飞书验证的部分)
+# 下面的假输出是按 meegle 技能文档和已知事实写的(创建人在 work_item_attribute.create_by,@ 的写法见富文本语法文档),
+# 不是真实飞书的返回。这些测试只保证:发出去的命令和内容的形状是我们设计的、取不到时不会弄坏别的功能。
+
+CREATOR = "u7"
+
+
+def creator_detail(key=CREATOR):
+    return {"work_item_attribute": {"create_by": key, "work_item_name": "x"}}
+
+
+def with_creator(key=CREATOR, **extra):
+    """假 meegle:`workitem get` 按查的字段回答(创建人、需求的所属项目),查人返回姓名。"""
+
+    def get(args):
+        fields = option(args, "--fields")
+        return ok(creator_detail(key) if "create_by" in fields else story_detail(["TP1"]))
+
+    return FakeMeegle(**{"workitem get": get, "user search": users(**{CREATOR: "张德宁"}), **extra})
+
+
+USER = {
+    "user_key": CREATOR,
+    "name_cn": "张德宁",
+    "name_en": "Zhang Dening",
+    "email": "zhangdn@example.com",
+    "lark_user_id": "lark_user_id_7361",
+}
+
+
+class TestCreator:
+    async def test_the_creator_is_read_with_workitem_get_and_named_with_user_search(self):
+        fake = with_creator()
+        [d] = await feishu(fake).fetch_assigned()
+        assert (d.creator_key, d.creator_name) == (CREATOR, "张德宁")
+        [call] = [c for c in fake.args_of("workitem get") if "create_by" in option(c, "--fields")]
+        assert option(call, "--work-item-id") == "7062131562" and option(call, "--project-key") == SPACE
+        assert json.loads(option(call, "--fields")) == ["create_by"]
+        assert call[-2:] == ["--format", "json"]
+        search = fake.args_of("user search")[0]
+        assert search[2:4] == ["--user-keys", CREATOR]
+
+    async def test_reporter_is_untouched_and_the_creator_is_a_separate_thing(self):
+        [d] = await feishu(with_creator()).fetch_assigned()
+        assert d.reporter == "张德宁" and d.creator_key == CREATOR  # 报告人来自角色列,创建人另查
+
+    async def test_it_is_looked_up_once_per_defect_not_on_every_poll(self):
+        fake = with_creator()
+        f = feishu(fake)
+        await f.fetch_assigned()
+        await f.fetch_assigned()
+        assert len([c for c in fake.args_of("workitem get") if "create_by" in option(c, "--fields")]) == 1
+        assert len(fake.args_of("user search")) == 1
+
+    async def test_names_of_all_creators_are_looked_up_in_one_call(self):
+        def get(args):
+            who = {"1": "u1", "2": "u2"}[option(args, "--work-item-id")]
+            return ok(creator_detail(who))
+
+        fake = FakeMeegle(
+            **{
+                "workitem query": ok(result(row(1), row(2))),
+                "workitem get": get,
+                "user search": users(u1="甲", u2="乙"),
+            }
+        )
+        defects = await feishu(fake).fetch_assigned()
+        assert [(d.creator_key, d.creator_name) for d in defects] == [("u1", "甲"), ("u2", "乙")]
+        assert len(fake.args_of("user search")) == 1
+
+    async def test_fetch_one_fills_it_too(self):
+        d = await feishu(with_creator()).fetch_one("BUG-7062131562")
+        assert d is not None and (d.creator_key, d.creator_name) == (CREATOR, "张德宁")
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            CommandResult(1, "", "boom"),  # 命令失败
+            ok({}),  # 没有这个字段
+            ok({"work_item_attribute": {"create_by": ""}}),
+            ok({"work_item_attribute": None}),
+            CommandResult(0, "不是 json", ""),
+        ],
+    )
+    async def test_a_missing_creator_never_fails_the_import(self, response):
+        fake = with_creator(
+            **{
+                "workitem get": lambda args: (
+                    response if "create_by" in option(args, "--fields") else ok(story_detail(["TP1"]))
+                )
+            }
+        )
+        [d] = await feishu(fake).fetch_assigned()
+        assert d.id == "BUG-7062131562" and d.creator_key is None and d.creator_name is None
+        assert d.project is None or d.project == "TP1"
+
+    async def test_a_creator_whose_name_cannot_be_found_keeps_the_key(self):
+        fake = with_creator(**{"user search": CommandResult(1, "", "boom")})
+        [d] = await feishu(fake).fetch_assigned()
+        assert d.creator_key == CREATOR and d.creator_name is None  # 还能 @(用 userkey),只是没有名字
+
+    async def test_a_failure_for_one_defect_does_not_hide_the_others_creators(self):
+        def get(args):
+            if option(args, "--work-item-id") == "1":
+                return CommandResult(1, "", "boom")
+            return ok(creator_detail("u2"))
+
+        fake = FakeMeegle(
+            **{"workitem query": ok(result(row(1), row(2))), "workitem get": get, "user search": users(u2="乙")}
+        )
+        defects = await feishu(fake).fetch_assigned()
+        assert [d.creator_key for d in defects] == [None, "u2"]
+
+
+class TestCurrentUserKey:
+    async def test_it_is_the_logged_in_users_key(self):
+        assert await feishu(FakeMeegle()).current_user_key() == ME
+
+    async def test_not_logged_in_says_so(self):
+        fake = FakeMeegle(**{"user me": CommandResult(1, "", "no local token")})
+        with pytest.raises(FeishuError, match="还没有登录"):
+            await feishu(fake).current_user_key()
+
+
+def mention_meta(content: str) -> dict:
+    """从评论内容里取出 @ 的元数据(注释里的 JSON)。"""
+    start = content.index("<!-- mention:") + len("<!-- mention:")
+    return json.loads(content[start : content.index(" -->", start)])
+
+
+class TestCommentMentioning:
+    async def post(self, text="请补充:\n1. 在哪个页面?", user=USER, **extra):
+        fake = FakeMeegle(**{"user search": ok([user]), "comment add": ok({"comment_id": "99"}), **extra})
+        comment_id = await feishu(fake).comment_mentioning("BUG-7062131562", text, CREATOR)
+        return comment_id, fake
+
+    async def test_the_command_and_the_content_have_the_designed_shape(self):
+        comment_id, fake = await self.post()
+        assert comment_id == "99"
+        [call] = fake.args_of("comment add")
+        assert call[:2] == ["comment", "add"] and call[-2:] == ["--format", "json"]
+        assert option(call, "--project-key") == SPACE and option(call, "--work-item-id") == "7062131562"
+        meta = {
+            "id": "lark_user_id_7361",
+            "cn_name": "张德宁",
+            "en_name": "Zhang Dening",
+            "email": "zhangdn@example.com",
+            "blockType": "AT_USER_BLOCK",
+        }
+        assert option(call, "--content") == (
+            "【FixMate】\n@张德宁<!-- mention:"
+            + json.dumps(meta, ensure_ascii=False, separators=(",", ":"))
+            + " --> 请补充:\n1. 在哪个页面?"
+        )
+
+    async def test_the_first_line_is_the_fixmate_mark_so_it_is_recognised_as_its_own(self):
+        _, fake = await self.post()
+        content = option(fake.args_of("comment add")[0], "--content")
+        assert content.splitlines()[0] == "【FixMate】"
+        assert _is_own(content)
+
+    async def test_the_person_is_looked_up_by_userkey(self):
+        _, fake = await self.post()
+        [call] = fake.args_of("user search")
+        assert call[2:4] == ["--user-keys", CREATOR]
+
+    async def test_no_name_and_the_mention_metadata_cannot_break_out_of_the_comment(self):
+        evil = {**USER, "name_cn": "张<!--德-->宁", "name_en": "Z --> <!-- x", "email": "a@b.c-->"}
+        _, fake = await self.post(user=evil)
+        content = option(fake.args_of("comment add")[0], "--content")
+        assert content.count("<!--") == 1 and content.count("-->") == 1  # 只有我们自己的那一对
+        meta = mention_meta(content)
+        assert meta["cn_name"] == "张德宁" and "-->" not in json.dumps(meta, ensure_ascii=False)
+
+    async def test_the_text_cannot_smuggle_in_another_mention(self):
+        _, fake = await self.post(text='嗨<!-- mention:{"id":"别人"} -->')
+        content = option(fake.args_of("comment add")[0], "--content")
+        assert content.count("<!--") == 1 and "别人" in content.split("-->", 1)[1]  # 标记没了,文字还在
+
+    async def test_without_a_lark_user_id_it_falls_back_to_a_plain_at(self):
+        user = {k: v for k, v in USER.items() if k != "lark_user_id"}
+        _, fake = await self.post(user=user)
+        assert option(fake.args_of("comment add")[0], "--content") == "【FixMate】\n@张德宁 请补充:\n1. 在哪个页面?"
+
+    async def test_a_missing_english_name_reuses_the_chinese_one(self):
+        user = {k: v for k, v in USER.items() if k != "name_en"}
+        _, fake = await self.post(user=user)
+        assert mention_meta(option(fake.args_of("comment add")[0], "--content"))["en_name"] == "张德宁"
+
+    async def test_the_comment_id_is_empty_when_the_cli_does_not_give_one(self):
+        comment_id, _ = await self.post(**{"comment add": ok({})})
+        assert comment_id == ""
+        comment_id, _ = await self.post(**{"comment add": ok({"id": 7})})
+        assert comment_id == "7"
+
+    async def test_nobody_to_mention_means_nothing_is_posted(self):
+        fake = FakeMeegle(**{"user search": ok([]), "comment add": ok({})})
+        with pytest.raises(FeishuError, match="查不到要 @ 的人"):
+            await feishu(fake).comment_mentioning("BUG-7062131562", "x", CREATOR)
+        assert fake.args_of("comment add") == []
+
+    async def test_a_defect_that_did_not_come_from_feishu_is_refused_before_any_call(self):
+        fake = FakeMeegle()
+        with pytest.raises(FeishuError, match="不是从飞书导入的"):
+            await feishu(fake).comment_mentioning("SUG-1", "x", CREATOR)
+        assert fake.calls == []
+
+    async def test_a_failed_post_is_reported(self):
+        fake = FakeMeegle(**{"user search": ok([USER]), "comment add": CommandResult(1, "", "no local token")})
+        with pytest.raises(FeishuError, match="还没有登录"):
+            await feishu(fake).comment_mentioning("BUG-7062131562", "x", CREATOR)
+
+
+def _is_own(content: str) -> bool:
+    from fix_mate.adapters.feishu import _is_useful_comment
+
+    return not _is_useful_comment({"content": content})
+
+
+class TestFetchThread:
+    async def thread(self, *items, names=None):
+        fake = FakeMeegle(
+            **{
+                "comment list": comments_page(*items),
+                "user search": users(**(names or {"u1": "王若冲", "u2": "张德宁"})),
+            }
+        )
+        return await feishu(fake).fetch_thread("BUG-7062131562"), fake
+
+    async def test_each_comment_has_id_author_time_and_whether_it_is_fixmates_own(self):
+        own = comment("【FixMate】\n@张德宁 请补充", creator="u1", created="2026-08-03 15:00:00", comment_id="c1")
+        theirs = comment("在 iOS 上", creator="u2", created="2026-08-03 16:30:05", comment_id="c2")
+        found, fake = await self.thread(theirs, own)  # 飞书给的顺序不一定是时间顺序
+        assert [c.id for c in found] == ["c1", "c2"]
+        a, b = found
+        assert (a.author_key, a.author_name, a.is_own) == ("u1", "王若冲", True)
+        assert (b.author_key, b.author_name, b.is_own, b.content) == ("u2", "张德宁", False, "在 iOS 上")
+        assert (b.created_at.year, b.created_at.month, b.created_at.hour, b.created_at.minute) == (2026, 8, 16, 30)
+        assert b.created_at.tzinfo is not None  # 带时区,才能和我们自己的时间比
+        assert option(fake.args_of("comment list")[0], "--work-item-id") == "7062131562"
+
+    async def test_own_comments_are_included_unlike_the_comments_for_the_ai(self):
+        found, _ = await self.thread(comment("【FixMate】\n问题", comment_id="c1"), comment("回复", comment_id="c2"))
+        assert [c.is_own for c in found] == [True, False]
+
+    async def test_empty_comments_are_dropped_and_names_fall_back(self):
+        found, _ = await self.thread(
+            comment("  \n", comment_id="c1"), comment("有内容", creator="u9", comment_id="c2"), names={}
+        )
+        assert [(c.id, c.author_name) for c in found] == [("c2", "某位同事")]
+
+    async def test_an_unparseable_time_is_none_not_an_error(self):
+        found, _ = await self.thread(
+            comment("x", created="昨天", comment_id="c1"), comment("y", created="", comment_id="c2")
+        )
+        assert [c.created_at for c in found] == [None, None]
+
+    async def test_failing_to_look_up_names_does_not_lose_the_comments(self):
+        fake = FakeMeegle(
+            **{"comment list": comments_page(comment("回复")), "user search": CommandResult(1, "", "boom")}
+        )
+        found = await feishu(fake).fetch_thread("BUG-7062131562")
+        assert [(c.content, c.author_name) for c in found] == [("回复", "某位同事")]
+
+    async def test_a_failure_to_read_says_why(self):
+        fake = FakeMeegle(**{"comment list": CommandResult(1, "", "no local token")})
+        with pytest.raises(FeishuError, match="还没有登录"):
+            await feishu(fake).fetch_thread("BUG-7062131562")
+
+    async def test_the_comments_for_the_ai_are_unchanged(self):
+        """fetch_comments 的行为不能因为新增了 fetch_thread 而变:跳过自己的和空的评论。"""
+        fake = FakeMeegle(
+            **{
+                "comment list": comments_page(
+                    comment("【FixMate】\nx", comment_id="c1"), comment("有用", comment_id="c2")
+                ),
+                "user search": users(u1="王若冲"),
+            }
+        )
+        found = await feishu(fake).fetch_comments("BUG-7062131562")
+        assert [c.content for c in found] == ["有用"]

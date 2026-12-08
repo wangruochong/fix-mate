@@ -29,11 +29,13 @@ from dataclasses import dataclass  # noqa: E402
 
 import pytest  # noqa: E402
 
+from fix_mate.adapters.fakes import FakeFeishu  # noqa: E402
 from fix_mate.clock import FakeClock  # noqa: E402
 from fix_mate.domain.models import ServerEvent  # noqa: E402
 from fix_mate.domain.settings import AppSettings  # noqa: E402
 from fix_mate.engine.stub import StubExecutor  # noqa: E402
 from fix_mate.seed import seed_defects, seed_lists, seed_pins  # noqa: E402
+from fix_mate.services.asker import Asker  # noqa: E402
 from fix_mate.services.commands import Commands  # noqa: E402
 from fix_mate.services.events import EventBus  # noqa: E402
 from fix_mate.services.notifier import Notifier  # noqa: E402
@@ -56,6 +58,9 @@ class World:
     #: 可以拨动的时钟,和可以直接改的设置(调度每次决策时现读)
     clock: FakeClock
     settings: AppSettings
+    #: 接了假飞书的测试才有:信息不足时 @ 创建人并等待的服务,和它用的假飞书
+    asker: Asker | None = None
+    feishu: FakeFeishu | None = None
 
     async def advance(self, steps: int = 1) -> None:
         """让 AI 前进 steps 步,并等所有后续处理完成。"""
@@ -94,7 +99,7 @@ class World:
         return self.repo.notifications()
 
 
-async def build_world(*, seed: bool):
+async def build_world(*, seed: bool, runner: StubExecutor | None = None, feishu: FakeFeishu | None = None):
     repo = Repository(open_database(":memory:"))
     if seed:
         with repo.transaction():
@@ -107,7 +112,7 @@ async def build_world(*, seed: bool):
     bus = EventBus(coalesce_seconds=0)
     events: list[ServerEvent] = []
     queue = bus.subscribe()
-    executor = StubExecutor(interval=None, speed=1000, seed=1)
+    executor = runner or StubExecutor(interval=None, speed=1000, seed=1)
     clock = FakeClock(NOW, tz=timezone(timedelta(hours=8)))
     settings = AppSettings()
     notifier = Notifier(repo, bus, clock)
@@ -122,8 +127,9 @@ async def build_world(*, seed: bool):
         settings=lambda: settings,
         tick_seconds=None,  # 定时醒来在测试里手动触发(`scheduler.tick()`),不要在后台悄悄跑
     )
-    commands = Commands(repo, scheduler, executor, executor, bus, notifier, clock)
-    w = World(repo, executor, scheduler, commands, bus, events, clock, settings)
+    asker = Asker(repo, scheduler, feishu, notifier, bus, clock) if feishu else None
+    commands = Commands(repo, scheduler, executor, executor, bus, notifier, clock, asker=asker)
+    w = World(repo, executor, scheduler, commands, bus, events, clock, settings, asker, feishu)
     await scheduler.start()
     await w.settle()
     yield w

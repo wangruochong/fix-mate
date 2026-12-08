@@ -17,7 +17,7 @@ from tests.conftest import NOW, arrive, make_defect
 from tests.test_claude_fixer import DEFECT, assistant, fixer_with, result
 from tests.test_setup import make_service
 
-ASSESS = {"fixable": True, "confidence": 80, "reason": "r"}
+ASSESS = {"verdict": "fixable", "confidence": 80, "reason": "r", "questions": [], "repro": None}
 FIX = {"summary": [], "conclusion": "x"}
 
 

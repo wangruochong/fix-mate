@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
-from fix_mate.domain.models import Defect, Fix
+from fix_mate.domain.models import Defect, Fix, Repro
 
 
 @dataclass(frozen=True)
@@ -39,13 +39,22 @@ class Skipped:
 
 
 @dataclass(frozen=True)
+class NeedsInfo:
+    """描述太不清楚,AI 没法判断。要在评论区 @ 创建人问这些问题,等他回复。"""
+
+    questions: list[str]
+    #: 已经能推断出的复现路径(多半是「没能推断出来」)
+    repro: Repro | None = None
+
+
+@dataclass(frozen=True)
 class Failed:
     """处理出错了。缺陷会暂停,原因交给用户。"""
 
     message: str
 
 
-RunResult = Fixed | Skipped | Failed
+RunResult = Fixed | Skipped | NeedsInfo | Failed
 
 
 class RunObserver(Protocol):

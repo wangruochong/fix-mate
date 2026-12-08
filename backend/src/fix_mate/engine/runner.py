@@ -12,7 +12,7 @@
 汇报给调度器的事:
 - 每个节点**开始**时汇报第几步(这样界面显示的是「正在做」,而不是「刚做完」);
 - 恢复时分支被同步到了最新 main;
-- 处理结束(修好了、不可修复、出错)。被暂停的不会汇报结束。
+- 处理结束(修好了、不可修复、信息不足、出错)。被暂停的不会汇报结束。
 """
 
 import asyncio
@@ -24,7 +24,7 @@ from pathlib import Path
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
-from fix_mate.domain.models import Defect, DefectComment, Fix
+from fix_mate.domain.models import Defect, DefectComment, Fix, Repro
 from fix_mate.engine.external import CodeFixer, SessionStore, Workspace
 from fix_mate.engine.fix_graph import (
     STEP_OF_NODE,
@@ -35,7 +35,7 @@ from fix_mate.engine.fix_graph import (
     rich_from_json,
     rich_list_from_json,
 )
-from fix_mate.engine.ports import Failed, Fixed, RunObserver, RunRef, RunResult, Skipped
+from fix_mate.engine.ports import Failed, Fixed, NeedsInfo, RunObserver, RunRef, RunResult, Skipped
 
 log = logging.getLogger(__name__)
 
@@ -166,10 +166,14 @@ class GraphRunner:
             observer.rebased(run)
 
     async def _result_from(self, final: FixState) -> RunResult:
-        if not final["fixable"]:
+        repro = Repro.model_validate(final["repro"]) if final.get("repro") else None
+        if final["verdict"] == "needs_info":
+            return NeedsInfo(questions=list(final.get("questions") or []), repro=repro)
+        if final["verdict"] != "fixable":
             return Skipped(f"AI 判断:{final['judge']}已自动跳过。如需处理请手动调整。")
         fix = Fix(
             confidence=final["confidence"],
+            repro=repro,
             branch=final["branch"],
             commit=final["commit"],
             judge=final["judge"],

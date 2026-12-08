@@ -394,3 +394,11 @@ AI 在后台处理,价值要靠「方案就绪了」触达用户,所以**用户�
 - **终态无法回退**:这次真实遇到了,促成了「重新处理」(见第 6 节)。
 
 **接受流程联调的做法**:不想影响真实主分支和真实 Jenkins,所以用测试分支做「主分支」,并用启动开关 `FIXMATE_FAKE_JENKINS=1` 只把 Jenkins 换成假的(不打真包,版本号 `999001` 起,一眼能看出是假的);飞书、git、Claude Code 仍是真实的。测试缺陷是在飞书新建的真实缺陷,对应的代码错误提交在测试分支上。联调完要把这条缺陷关掉或标成 CLOSED,免得被误认为真实修复。
+
+**阶段 C(判断与等待补充)已完成,以下几处「未经真实飞书验证」,最后集成时必须核对**(都在 `adapters/feishu.py`,代码和单测是按文档和技能说明写的,没有在真实飞书上跑过):
+1. `FeishuProject._creator_key`:`meegle workitem get --work-item-id <id> --project-key <key> --fields '["create_by"]' --format json`——`--fields` 传 `create_by` 是否有效,结果是否在 `work_item_attribute.create_by`(userkey)。取不到时创建人为空,缺陷会转给用户处理。
+2. `_fill_creators`:每个缺陷一次 `workitem get`(进程内缓存,重启后会为所有待处理缺陷各补查一次),姓名走 `user search --user-keys`。
+3. `comment_mentioning`/`_mention_comment`:`comment add --content "【FixMate】\n@名字<!-- mention:{…} --> 正文"`——`user search` 返回里是否有 `lark_user_id`、`name_cn`、`name_en`、`email`;`comment add` 的返回里是否有评论 id;没有 `lark_user_id` 时退化为纯 `@名字`(不一定能真的通知到人,要验证)。
+4. `fetch_thread`:字段 `comment_id`、`creator`、`created_at`、`content`;**评论时间(如 `2026-08-03 15:28:05`)被当作本机时区,要核对飞书实际时区**,否则会漏掉回复或把旧评论当回复。
+5. `current_user_key` 复用 `user me`,「创建人是不是自己」的比较是新用法。
+6. 真实 Claude:新的判断输出(嵌套 `repro` 对象、`maxItems`、三分 verdict)没有联网验证过;`total_cost_usd` 在 `resume` 会话里是否只算本次调用也要用真实 Claude 确认。

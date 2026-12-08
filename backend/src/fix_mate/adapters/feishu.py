@@ -8,6 +8,9 @@ FixMate 既不保存也不接触令牌,用户只需要在终端里登录一次(`
                      经办人包含我,状态属于 OPEN、需要更新资源、REOPENED、已修改未提交,不含已终止。
     mark_resolved    流转到 RESOLVED。这个流转要求「Resolve 状态」已填,接受后填「已解决」。
     comment          在缺陷下评论(接受后写 #版本号)。
+    comment_mentioning / fetch_thread / creator  信息不足时 @ 创建人、读回对方的回复。
+                     **这一块未经真实飞书验证**(@ 的写法、创建人字段、评论时间的时区),
+                     相关函数的文档里都有标注,最后集成时要在真实飞书上核对。
 
 **不猜字段**:字段的真实 key、角色的名字、选项的 id 都先用 meta 命令从飞书读出来再用,代码里只写显示名。
 这里的数据结构来自对真实空间的只读查询(见设计文档第 14 节),不是推测。
@@ -27,6 +30,7 @@ from urllib.parse import quote
 from fix_mate.adapters.shell import CommandNotFound, CommandResult, CommandTimeout, run
 from fix_mate.domain.models import Defect, DefectComment
 from fix_mate.domain.settings import CheckResult
+from fix_mate.engine.external import ThreadComment
 
 log = logging.getLogger(__name__)
 
@@ -125,6 +129,8 @@ class FeishuProject:
         self._host: str | None = None  # 已登录的飞书项目域名,如 project.feishu.cn
         self._meta: dict[str, _Meta] = {}
         self._me: str | None = None
+        #: 缺陷 -> (创建人 userkey, 姓名)。创建人不会变,查到一次就不再查
+        self._creators: dict[str, tuple[str, str | None]] = {}
 
     # ------------------------------------------------------------ 调用 meegle
 
@@ -285,7 +291,40 @@ class FeishuProject:
                 skipped.append(str(e))
         if skipped:
             log.warning("有 %d 条飞书缺陷无法导入:%s", len(skipped), "; ".join(skipped[:5]))
+        await self._fill_creators(project, defects)
         return defects
+
+    async def _fill_creators(self, project: str, defects: list[Defect]) -> None:
+        """补上每个缺陷的创建人(userkey 和姓名)。**未经真实飞书验证**:创建人取自 `workitem get` 返回的
+        `work_item_attribute.create_by`。查询结果里没有这一列,所以每个缺陷要多查一次;创建人不会变,查到的缓存起来。
+
+        创建人只用来「@ 他」,拿不到不是错误:缺陷照常导入(创建人留空),信息不足时会转给用户处理。
+        """
+        for defect in defects:
+            if defect.id not in self._creators:
+                try:
+                    key = await self._creator_key(project, _feishu_id(defect.id))
+                except FeishuError as e:
+                    log.warning("读取 %s 的创建人失败:%s", defect.id, e)
+                    continue
+                if key:
+                    self._creators[defect.id] = (key, None)
+        missing = {c[0] for c in self._creators.values() if c[1] is None}
+        names = await self._user_names(missing) if missing else {}
+        for defect_id, (key, name) in list(self._creators.items()):
+            if name is None and key in names:
+                self._creators[defect_id] = (key, names[key])
+        for defect in defects:
+            if found := self._creators.get(defect.id):
+                defect.creator_key, defect.creator_name = found[0], found[1]
+
+    async def _creator_key(self, project: str, work_item: str) -> str | None:
+        """创建人的 userkey。**未经真实飞书验证**:`workitem get` 的结果里取 `work_item_attribute.create_by`。"""
+        args = ["workitem", "get", "--work-item-id", work_item, "--project-key", project]
+        detail = await self._call([*args, "--fields", '["create_by"]'])
+        attribute = detail.get("work_item_attribute") if isinstance(detail, dict) else None
+        key = attribute.get("create_by") if isinstance(attribute, dict) else None
+        return str(key) if key else None
 
     async def _query_all(self, project: str, mql: str) -> list[dict[str, Any]]:
         """执行查询并分页取全。首查带总数和 session_id,翻页只传 session_id 和页码(官方用法)。"""
@@ -334,17 +373,7 @@ class FeishuProject:
         """
         if not defect_id.startswith(ID_PREFIX) or not defect_id[len(ID_PREFIX) :].isdigit():
             return []
-        work_item = _feishu_id(defect_id)
-        project = await self._resolve_space()
-        raw: list[dict[str, Any]] = []
-        for page in range(1, MAX_COMMENT_PAGES + 1):
-            args = ["comment", "list", "--project-key", project, "--work-item-id", work_item, "--page-num", str(page)]
-            data = await self._call(args)
-            raw += [c for c in (data.get("comments") or []) if isinstance(c, dict)] if isinstance(data, dict) else []
-            pages = ((data.get("pagination") or {}).get("total_pages") or 0) if isinstance(data, dict) else 0
-            if page >= pages:
-                break
-        wanted = [c for c in raw if _is_useful_comment(c)]
+        wanted = [c for c in await self._raw_comments(defect_id) if _is_useful_comment(c)]
         names = await self._user_names({str(c.get("creator")) for c in wanted if c.get("creator")})
         found = [
             DefectComment(
@@ -357,9 +386,44 @@ class FeishuProject:
         ]
         return sorted(found, key=lambda c: c.created_at)  # 时间格式是 YYYY-MM-DD HH:MM:SS,按文字排就是按时间排
 
-    async def _user_names(self, user_keys: set[str]) -> dict[str, str]:
-        """userkey -> 姓名。查不到或失败时少几个名字而已,评论比作者名重要,不能因此丢掉评论。"""
-        names: dict[str, str] = {}
+    async def _raw_comments(self, defect_id: str) -> list[dict[str, Any]]:
+        """评论区的原始评论(最多 MAX_COMMENT_PAGES 页)。"""
+        work_item = _feishu_id(defect_id)
+        project = await self._resolve_space()
+        raw: list[dict[str, Any]] = []
+        for page in range(1, MAX_COMMENT_PAGES + 1):
+            args = ["comment", "list", "--project-key", project, "--work-item-id", work_item, "--page-num", str(page)]
+            data = await self._call(args)
+            raw += [c for c in (data.get("comments") or []) if isinstance(c, dict)] if isinstance(data, dict) else []
+            pages = ((data.get("pagination") or {}).get("total_pages") or 0) if isinstance(data, dict) else 0
+            if page >= pages:
+                break
+        return raw
+
+    async def fetch_thread(self, defect_id: str) -> list[ThreadComment]:
+        """评论区的全部评论(含 FixMate 自己的),带评论 id、作者 userkey 和姓名、时间,按时间从早到晚。
+
+        用来发现对方有没有回复。评论时间飞书只给到秒、没有时区(如 2026-08-03 15:28:05),
+        这里按本机时区理解 —— **未经真实飞书验证**。
+        """
+        raw = [c for c in await self._raw_comments(defect_id) if str(c.get("content") or "").strip()]
+        names = await self._user_names({str(c.get("creator")) for c in raw if c.get("creator")})
+        found = [
+            ThreadComment(
+                id=str(c.get("comment_id") or ""),
+                author_key=str(c.get("creator") or ""),
+                author_name=names.get(str(c.get("creator")), UNKNOWN_AUTHOR),
+                created_at=_comment_time(c.get("created_at")),
+                content=str(c.get("content") or "").strip(),
+                is_own=str(c.get("content") or "").strip().startswith(OWN_COMMENT_MARK),
+            )
+            for c in raw
+        ]
+        return sorted(found, key=lambda c: (c.created_at or datetime.min.replace(tzinfo=UTC), c.id))
+
+    async def _user_infos(self, user_keys: set[str]) -> dict[str, dict[str, Any]]:
+        """userkey -> `user search` 返回的那条用户记录(姓名、邮箱、lark_user_id 等)。查不到或失败时少几条而已。"""
+        infos: dict[str, dict[str, Any]] = {}
         keys = sorted(user_keys)
         for start in range(0, len(keys), 20):  # 飞书一次最多查 20 个
             try:
@@ -367,9 +431,17 @@ class FeishuProject:
             except FeishuError:
                 continue
             for u in data if isinstance(data, list) else _items(data):
-                if isinstance(u, dict) and u.get("user_key") and (u.get("name_cn") or u.get("name_en")):
-                    names[str(u["user_key"])] = str(u.get("name_cn") or u.get("name_en"))
-        return names
+                if isinstance(u, dict) and u.get("user_key"):
+                    infos[str(u["user_key"])] = u
+        return infos
+
+    async def _user_names(self, user_keys: set[str]) -> dict[str, str]:
+        """userkey -> 姓名。查不到或失败时少几个名字而已,评论比作者名重要,不能因此丢掉评论。"""
+        return {
+            key: str(u.get("name_cn") or u.get("name_en"))
+            for key, u in (await self._user_infos(user_keys)).items()
+            if u.get("name_cn") or u.get("name_en")
+        }
 
     # ------------------------------------------------------------ 回写
 
@@ -429,6 +501,26 @@ class FeishuProject:
             ["comment", "add", "--project-key", project, "--work-item-id", work_item, "--content", content]
         )
 
+    async def current_user_key(self) -> str:
+        return await self._current_user()
+
+    async def comment_mentioning(self, defect_id: str, text: str, user_key: str) -> str:
+        """发一条 @ 了 user_key 的评论,返回评论 id(命令行没给就是空字符串)。**未经真实飞书验证**。
+
+        内容是 `【FixMate】\\n@名字<!-- mention:{...} --> 正文`(见 `_mention_comment`),用 `user search` 查出
+        @ 需要的 lark_user_id、中英文名和邮箱。查不到这个人就报错,不发一条 @ 不到人的评论。
+        """
+        work_item = _feishu_id(defect_id)
+        project = await self._resolve_space()
+        user = (await self._user_infos({user_key})).get(user_key)
+        if user is None:
+            raise FeishuError("在飞书里查不到要 @ 的人(创建人),没有发出评论。")
+        content = _mention_comment(user, text)
+        args = ["comment", "add", "--project-key", project, "--work-item-id", work_item, "--content", content]
+        result = await self._call(args)
+        found = (result.get("comment_id") or result.get("id")) if isinstance(result, dict) else None
+        return str(found) if found else ""
+
 
 # ---------------------------------------------------------------- 编号
 
@@ -437,6 +529,41 @@ def _is_useful_comment(comment: dict[str, Any]) -> bool:
     """交给 AI 看的评论:有内容,且不是 FixMate 自己发的。"""
     content = str(comment.get("content") or "").strip()
     return bool(content) and not content.startswith(OWN_COMMENT_MARK)
+
+
+def _comment_time(value: Any) -> datetime | None:
+    """评论时间(如 2026-08-03 15:28:05,没有时区)。按本机时区理解(未经真实飞书验证);解析不了就是 None。"""
+    try:
+        return datetime.fromisoformat(str(value)).astimezone()
+    except (TypeError, ValueError):
+        return None
+
+
+def _markup_safe(text: str) -> str:
+    """去掉会打乱评论格式的 HTML 注释标记。@ 的元数据就写在注释里,数据里混进 `-->` 就能提前结束它、伪造别的内容。"""
+    return str(text).replace("<!--", "").replace("-->", "")
+
+
+def _mention_comment(user: dict[str, Any], text: str) -> str:
+    """带 @ 的评论内容。**未经真实飞书验证**,格式取自 meegle 技能文档里的富文本 markdown 语法:
+    `@名字<!-- mention:{"id":<lark_user_id>,"cn_name":..,"en_name":..,"email":..,"blockType":"AT_USER_BLOCK"} -->`,
+    名字和注释之间不能有空格。没有 lark_user_id 就退化成普通的 `@名字`(文档说纯 @ 名字也可接受)。
+    """
+    cn = _markup_safe(str(user.get("name_cn") or user.get("name_en") or "")).strip()
+    en = _markup_safe(str(user.get("name_en") or cn)).strip()
+    body = _markup_safe(text).strip()
+    lark_id = user.get("lark_user_id")
+    if not lark_id:
+        return f"{OWN_COMMENT_MARK}\n@{cn} {body}"
+    meta = {
+        "id": _markup_safe(str(lark_id)),
+        "cn_name": cn,
+        "en_name": en,
+        "email": _markup_safe(str(user.get("email") or "")),
+        "blockType": "AT_USER_BLOCK",
+    }
+    packed = json.dumps(meta, ensure_ascii=False, separators=(",", ":"))
+    return f"{OWN_COMMENT_MARK}\n@{cn}<!-- mention:{packed} --> {body}"
 
 
 def _feishu_id(defect_id: str) -> str:

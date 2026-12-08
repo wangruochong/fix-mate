@@ -2,12 +2,13 @@
 
     START ─▶ assess ──可修复──▶ prepare_workspace ─▶ write_code ─▶ collect_result ─▶ END
       │         │                       ▲
+      │         ├──信息不足──▶ END       │   (信息不足:交给调度去 @ 创建人等回复)
       │         └──不可修复──▶ END       │
       └───已经判断过可修复(恢复时)───────┘
 
 四个节点,每个只做一件事:
 
-    assess             AI 只读地看代码,判断这个缺陷能不能靠改代码解决             (界面第 1 步)
+    assess             AI 只读地看代码,判断能修、信息不足还是不可修复,并推断复现路径  (界面第 1 步)
     prepare_workspace  创建这个缺陷专用的 git 工作目录和分支                       (界面第 2 步)
     write_code         Claude Code 在工作目录里改代码                              (界面第 3 步)
     collect_result     把所有改动整理成一个提交,删除工作目录,只留分支            (界面第 3 步)
@@ -81,9 +82,12 @@ class PauseRequested(Exception):
 class FixState(TypedDict, total=False):
     defect_id: str
     # assess 的结论
-    fixable: bool
+    verdict: str  # fixable | needs_info | unfixable
     confidence: int
     judge: str
+    #: 信息不足时要问的问题;复现路径(Repro 的 JSON,没有就是 None)
+    questions: list
+    repro: dict | None
     # prepare_workspace 的产出
     workdir: str
     branch: str
@@ -164,7 +168,13 @@ class FixNodes:
         comments, warning = await self._comments(defect.id)
         verdict = await self._billed(self._fixer.assess(defect, self._repo_dir, comments))
         judge = f"{verdict.reason}\n\n(注意:{warning}。)" if warning else verdict.reason
-        return {"fixable": verdict.fixable, "confidence": verdict.confidence, "judge": judge}
+        return {
+            "verdict": verdict.verdict,
+            "confidence": verdict.confidence,
+            "judge": judge,
+            "questions": list(verdict.questions),
+            "repro": verdict.repro.model_dump(mode="json") if verdict.repro else None,
+        }
 
     async def prepare_workspace(self, state: FixState) -> FixState:
         """创建工作目录和分支。重跑:目录或分支已存在就沿用,不会重复创建,已有的改动不丢。"""
@@ -212,13 +222,14 @@ class FixNodes:
 
 
 def route_at_start(state: FixState) -> str:
-    """入口:判断过「可修复」的(恢复时)直接准备工作目录,否则从判断开始。"""
-    return "prepare_workspace" if state.get("fixable") else "assess"
+    """入口:判断过「可修复」的(恢复时)直接准备工作目录,否则从判断开始。
+    信息不足、不可修复的缺陷再次进来(对方回复后重新处理)也要重新判断,所以只认「可修复」。"""
+    return "prepare_workspace" if state.get("verdict") == "fixable" else "assess"
 
 
 def route_after_assess(state: FixState) -> str:
-    """不可修复的缺陷到此为止,不需要建工作目录。"""
-    return "prepare_workspace" if state["fixable"] else END
+    """只有可修复的才往下建工作目录。信息不足和不可修复都到此为止,结果由运行器翻译给调度。"""
+    return "prepare_workspace" if state["verdict"] == "fixable" else END
 
 
 def build_fix_graph(nodes: FixNodes, checkpointer: BaseCheckpointSaver) -> CompiledStateGraph:

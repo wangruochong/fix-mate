@@ -17,6 +17,7 @@ from fix_mate.domain.models import ApiModel, RejectCategory, UserPassCategory
 from fix_mate.domain.settings import AppSettings, CheckResult, SetupState
 from fix_mate.runtime import Runtime
 from fix_mate.services.commands import Commands
+from fix_mate.services.devtools import DevTools
 from fix_mate.services.events import EventBus
 
 
@@ -33,9 +34,14 @@ def get_bus(request: Request) -> EventBus:
     return request.app.state.bus
 
 
+def get_dev(request: Request) -> DevTools:
+    return get_runtime(request).dev_tools()
+
+
 CommandsDep = Annotated[Commands, Depends(get_commands)]
 RuntimeDep = Annotated[Runtime, Depends(get_runtime)]
 BusDep = Annotated[EventBus, Depends(get_bus)]
+DevDep = Annotated[DevTools, Depends(get_dev)]
 
 router = APIRouter(prefix="/api")
 OK = {"ok": True}
@@ -89,6 +95,17 @@ class BulkInput(BaseModel):
 
 class FailStepInput(BaseModel):
     step: int | None = None
+
+
+class DevTargetInput(BaseModel):
+    """调试操作的目标缺陷。不填就取第一个符合条件的(正在处理的、等待补充的)。"""
+
+    id: str | None = None
+
+
+class DevReplyInput(DevTargetInput):
+    #: 回复的信息够不够:够就重新判断出可修复,不够就再问一轮
+    enough: bool
 
 
 # ---------------------------------------------------------------- 查询
@@ -191,6 +208,20 @@ async def process_now(defect_id: str, commands: CommandsDep):
 @router.post("/defects/{defect_id}/resume")
 async def resume_defect(defect_id: str, commands: CommandsDep):
     await commands.resume(defect_id)
+    return OK
+
+
+@router.post("/defects/{defect_id}/continue")
+async def continue_waiting(defect_id: str, commands: CommandsDep):
+    """不等了:等待补充的缺陷用现有信息重新判断。"""
+    await commands.continue_waiting(defect_id)
+    return OK
+
+
+@router.post("/defects/{defect_id}/nudge")
+async def nudge(defect_id: str, commands: CommandsDep):
+    """催一下:在评论区再 @ 创建人一次。"""
+    await commands.nudge(defect_id)
     return OK
 
 
@@ -368,9 +399,38 @@ async def dev_next_day(runtime: RuntimeDep):
     return OK
 
 
+@dev_router.post("/fail")
+async def dev_fail(dev: DevDep, body: DevTargetInput | None = None):
+    """让正在处理的缺陷出错,转给你。"""
+    await dev.fail(body.id if body else None)
+    return OK
+
+
+@dev_router.post("/needs-info")
+async def dev_needs_info(dev: DevDep, body: DevTargetInput | None = None):
+    """让 AI 判断正在处理的缺陷信息不足:@ 创建人等回复(或转给你)。"""
+    await dev.needs_info(body.id if body else None)
+    return OK
+
+
+@dev_router.post("/reply")
+async def dev_reply(body: DevReplyInput, dev: DevDep):
+    """假装创建人在评论区回复了。enough 为假表示信息仍然不够。"""
+    await dev.reply(body.enough, body.id)
+    return OK
+
+
+@dev_router.post("/timeout")
+async def dev_timeout(dev: DevDep, body: DevTargetInput | None = None):
+    """假装等满了 3 天没人回复。"""
+    await dev.timeout(body.id if body else None)
+    return OK
+
+
 @dev_router.post("/reset")
-async def dev_reset(commands: CommandsDep):
+async def dev_reset(commands: CommandsDep, runtime: RuntimeDep):
     await commands.reset()
+    runtime.dev_fakes.forget_comments()  # 假飞书里旧的回复不能带到重新灌入的演示数据里
     return OK
 
 

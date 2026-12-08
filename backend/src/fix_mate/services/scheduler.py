@@ -19,6 +19,7 @@ import random
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from fix_mate.clock import Clock
 from fix_mate.domain.models import (
@@ -36,11 +37,14 @@ from fix_mate.domain.models import (
 )
 from fix_mate.domain.schedule import ScheduleContext, Start, decide
 from fix_mate.domain.settings import AppSettings
-from fix_mate.engine.ports import Failed, Fixed, Runner, RunRef, RunResult, Skipped
+from fix_mate.engine.ports import Failed, Fixed, NeedsInfo, Runner, RunRef, RunResult, Skipped
 from fix_mate.services.events import EventBus
 from fix_mate.services.notifier import Notifier
 from fix_mate.services.recorder import Recorder
 from fix_mate.store.repository import Repository
+
+if TYPE_CHECKING:
+    from fix_mate.services.asker import Asker
 
 log = logging.getLogger(__name__)
 
@@ -109,6 +113,9 @@ class Scheduler:
         #: 隔多久自己醒来看一眼(None 表示不定时,测试里手动调 `tick`)。见 `tick`
         self._tick_seconds = tick_seconds
         self._ticker: asyncio.Task | None = None
+
+        #: 信息不足时 @ 创建人并等待的服务。它也要用调度器(锁、重新决策),所以装配时由外面接上
+        self.asker: Asker | None = None
 
         self.lock = asyncio.Lock()
         self._messages: asyncio.Queue[_Message] = asyncio.Queue()
@@ -231,7 +238,7 @@ class Scheduler:
                 if result is None:  # 已经在暂停流程里按结果处理过了
                     return
                 self._current = None
-                self._apply_result(defect, result)
+                await self._apply_result(defect, result)
                 await self.reconcile()
 
     def _add_cost(self, defect_id: str, usd: float) -> None:
@@ -245,7 +252,7 @@ class Scheduler:
         self.recorder.cost(defect_id, usd)
         self._bus.changed()
 
-    def _apply_result(self, defect: Defect, result: RunResult) -> None:
+    async def _apply_result(self, defect: Defect, result: RunResult) -> None:
         defect.step = None
         match result:
             case Fixed(fix=fix, base_commit=base):
@@ -261,18 +268,25 @@ class Scheduler:
                     )
                 self.recorder.assessed(defect.id, fixable=True)
                 self.recorder.ready(defect.id)
-                self._notifier.notify(f"方案已就绪 · {defect.id}", defect.title, "new", defect.id)
+                self._notifier.notify(f"方案已就绪 · {defect.id}", defect.title, "new", defect.id, system="ready")
             case Skipped(reason=reason):
                 defect.state = "passed"
                 defect.outcome = Passed(auto=True, category="ai_unfixable", reason=reason)
                 self.recorder.assessed(defect.id, fixable=False)
                 self.record_resolved(defect)
                 self._notifier.notify(f"AI 已跳过 {defect.id}", "不是可通过改代码解决的确定问题", "skip", defect.id)
+            case NeedsInfo(questions=questions, repro=repro):
+                # 信息不足:@ 创建人等回复(或转给用户);缺陷的保存、事件和通知都由它负责
+                if self.asker is None:
+                    self.hand_off(defect, "needs_info", "信息不足,需要你自己补充或确认后再继续。")
+                else:
+                    await self.asker.on_needs_info(defect, questions, repro)
+                return
             case Failed(message=message):
                 # 出错的缺陷转给用户,原因留着,要用户处理后点「继续」(失败状态的完整设计还没定)
                 self._mark_paused(defect, "user", note=f"处理出错:{message}", reason="error")
                 self.recorder.error(defect.id)
-                self._notifier.notify(f"处理 {defect.id} 时出错", message, "warn", defect.id)
+                self._notifier.notify(f"处理 {defect.id} 时出错", message, "warn", defect.id, system="needs_you")
                 return
         self._repo.save_defect(defect)
 
@@ -349,9 +363,21 @@ class Scheduler:
             # 暂停请求到达时,这次处理可能恰好已经做完。结果丢不得:按结果处理,不再暂停。
             result = self._results.pop(run, None)
             if result is not None:
-                self._apply_result(fresh, result)
+                await self._apply_result(fresh, result)
                 return
         self._mark_paused(fresh, cause)
+
+    async def fail_now(self, defect: Defect, message: str) -> None:
+        """让正在处理的缺陷立刻出错(开发调试用):停下执行器,按处理失败转给用户。"""
+        await self.pause_now(defect, "preempted")
+        fresh = self._repo.get_defect(defect.id)
+        if fresh is not None and fresh.state == "paused":  # 恰好处理完了的,结果已经按结果处理,不再出错
+            await self._apply_result(fresh, Failed(message))
+            await self.reconcile()
+
+    def hand_off(self, defect: Defect, reason: PauseReason, note: str) -> None:
+        """系统处理不了,转给用户:暂停并写明原因,不会自动重试,要用户处理后点「继续」。"""
+        self._mark_paused(defect, "user", note=note, reason=reason)
 
     def _mark_paused(
         self, defect: Defect, cause: PauseCause, note: str | None = None, reason: PauseReason | None = None

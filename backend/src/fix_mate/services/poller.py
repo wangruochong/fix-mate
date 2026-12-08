@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 
 from fix_mate.domain.settings import SyncStatus
 from fix_mate.engine.external import Feishu
+from fix_mate.services.asker import Asker
 from fix_mate.services.commands import Commands
 from fix_mate.services.errors import DomainError
 from fix_mate.services.notifier import Notifier
@@ -34,7 +35,10 @@ class FeishuPoller:
         notifier: Notifier | None = None,
         on_status_change: Callable[[], None] | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        asker: Asker | None = None,
     ):
+        #: 每次轮询顺带检查等待补充的缺陷有没有人回复(见 services/asker.py)
+        self._asker = asker
         self._feishu = feishu
         self._commands = commands
         self._interval = interval
@@ -49,15 +53,29 @@ class FeishuPoller:
         return SyncStatus(connected=True, last_sync_at=self._last_sync_at, last_error=self._last_error)
 
     async def poll_once(self) -> int:
-        """拉取一次,返回新增了几条缺陷。失败会抛出异常,并记下错误。"""
+        """拉取一次,返回新增了几条缺陷。失败会抛出异常,并记下错误。
+
+        不管有没有新缺陷、拉取成不成功,都顺带检查等待补充的缺陷:对方回复和读缺陷列表是两回事,
+        列表读不出来(或缺陷已经不在列表里)不该耽误发现回复。
+        """
         try:
             added = await self._commands.import_defects(await self._feishu.fetch_assigned())
         except Exception as e:
             self._record_failure(str(e) or type(e).__name__)
+            await self._check_waiting()
             raise
         self._last_sync_at, self._last_error = self._clock(), None
         self._on_status_change()
+        await self._check_waiting()
         return added
+
+    async def _check_waiting(self) -> None:
+        if self._asker is None:
+            return
+        try:
+            await self._asker.check_waiting()
+        except Exception:  # 检查回复出错不能让同步失败或轮询任务死掉,下一轮再试
+            log.exception("检查等待补充的缺陷失败")
 
     async def sync_now(self) -> int:
         """用户点「立即同步」。失败时给出明确的提示。"""

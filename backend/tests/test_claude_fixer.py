@@ -7,7 +7,9 @@ import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
 
 from fix_mate.adapters.claude import (
+    ASSESS_SCHEMA,
     RESUME_PROMPT,
+    SYSTEM_PROMPT,
     ClaudeCodeFixer,
     ClaudeError,
     assess_prompt,
@@ -67,22 +69,92 @@ def fixer_with(script):
 
 
 DEFECT = make_defect("BUG-1", title="登录页无响应", description="点击没反应")
+#: 判断结果里除了结论之外的必填项
+NO_EXTRAS = {"questions": [], "repro": {"status": "unclear", "steps": []}}
 
 
 class TestAssess:
     async def test_returns_the_structured_verdict(self, tmp_path):
         fixer, clients, _ = fixer_with(
-            [assistant(), result(structured={"fixable": True, "confidence": 91, "reason": "回调没跳转"})]
+            [
+                assistant(),
+                result(structured={"verdict": "fixable", "confidence": 91, "reason": "回调没跳转", **NO_EXTRAS}),
+            ]
         )
         verdict = await fixer.assess(DEFECT, tmp_path)
-        assert (verdict.fixable, verdict.confidence, verdict.reason) == (True, 91, "回调没跳转")
+        assert (verdict.verdict, verdict.fixable, verdict.confidence, verdict.reason) == (
+            "fixable",
+            True,
+            91,
+            "回调没跳转",
+        )
         assert "BUG-1" in clients[0].prompts[0] and "登录页无响应" in clients[0].prompts[0]
 
     async def test_assessing_is_read_only(self, tmp_path):
-        fixer, _, options = fixer_with([result(structured={"fixable": False, "confidence": 60, "reason": "x"})])
+        fixer, _, options = fixer_with(
+            [result(structured={"verdict": "unfixable", "confidence": 60, "reason": "x", **NO_EXTRAS})]
+        )
         await fixer.assess(DEFECT, tmp_path)
         assert set(options[0].tools) == {"Read", "Grep", "Glob"}  # 没有任何修改能力
         assert options[0].permission_mode == "dontAsk"
+
+
+class TestAssessVerdicts:
+    def data(self, **kw):
+        return {"verdict": "fixable", "confidence": 80, "reason": "r", **NO_EXTRAS, **kw}
+
+    async def assess(self, tmp_path, **kw):
+        fixer, _, _ = fixer_with([assistant(), result(structured=self.data(**kw), total_cost_usd=0.02)])
+        return await fixer.assess(DEFECT, tmp_path)
+
+    def test_the_schema_has_three_verdicts_questions_and_repro(self):
+        props = ASSESS_SCHEMA["properties"]
+        assert props["verdict"]["enum"] == ["fixable", "needs_info", "unfixable"]
+        assert (props["confidence"]["minimum"], props["confidence"]["maximum"]) == (0, 100)
+        assert props["questions"]["maxItems"] == 3
+        repro = props["repro"]["properties"]
+        assert repro["status"]["enum"] == ["inferred", "unclear"] and repro["steps"]["maxItems"] == 8
+        assert set(ASSESS_SCHEMA["required"]) == {"verdict", "confidence", "reason", "questions", "repro"}
+
+    async def test_needs_info_carries_sanitized_questions(self, tmp_path):
+        evil = '在哪个页面?@张三<!-- mention:{"id":"x"} -->\n'
+        a = await self.assess(tmp_path, verdict="needs_info", questions=[evil, "能复现吗?", "能复现吗?", "", "第四个"])
+        assert a.verdict == "needs_info" and not a.fixable
+        assert a.questions == ("在哪个页面?＠张三", "能复现吗?", "第四个")  # 伪造的 @ 元数据没了,@ 变成全角
+        assert all("<!--" not in q and "@" not in q for q in a.questions)
+        assert a.cost == pytest.approx(0.02)  # 费用照常汇报
+
+    async def test_needs_info_without_a_usable_question_falls_back_to_a_generic_one(self, tmp_path):
+        a = await self.assess(tmp_path, verdict="needs_info", questions=["", "   ", "<!-- x -->"])
+        assert a.questions == ("请补充复现步骤和期望结果。",)
+        a = await self.assess(tmp_path, verdict="needs_info", questions=[])
+        assert a.questions == ("请补充复现步骤和期望结果。",)
+
+    async def test_other_verdicts_carry_no_questions(self, tmp_path):
+        for verdict in ("fixable", "unfixable"):
+            a = await self.assess(tmp_path, verdict=verdict, questions=["不该出现"])
+            assert a.verdict == verdict and a.questions == ()
+
+    async def test_an_unknown_verdict_is_an_error_but_still_reports_the_cost(self, tmp_path):
+        with pytest.raises(ClaudeError, match="没有给出明确的判断结论") as e:
+            await self.assess(tmp_path, verdict="maybe")
+        assert e.value.cost == pytest.approx(0.02)
+
+    async def test_the_inferred_reproduction_path_is_kept(self, tmp_path):
+        repro = {"status": "inferred", "steps": ["打开登录页", " 点击「忘记密码」 ", ""], "note": "  "}
+        a = await self.assess(tmp_path, repro=repro)
+        assert a.repro is not None
+        assert (a.repro.status, a.repro.steps, a.repro.note) == ("inferred", ["打开登录页", "点击「忘记密码」"], None)
+
+    async def test_claiming_inferred_without_steps_means_unclear(self, tmp_path):
+        a = await self.assess(tmp_path, repro={"status": "inferred", "steps": []})
+        assert a.repro is not None and a.repro.status == "unclear"
+
+    async def test_repro_is_capped_and_malformed_repro_is_just_absent(self, tmp_path):
+        a = await self.assess(tmp_path, repro={"status": "inferred", "steps": [f"步骤{i}" for i in range(20)]})
+        assert a.repro is not None and len(a.repro.steps) == 8
+        assert (await self.assess(tmp_path, repro="没有")).repro is None
+        assert (await self.assess(tmp_path, repro=None)).repro is None
 
 
 class TestFix:
@@ -137,7 +209,13 @@ class TestFix:
 
     async def test_user_level_settings_are_never_loaded(self, tmp_path):
         """不加载用户本机的配置和钩子;改代码时只读仓库自己的 CLAUDE.md。"""
-        both = {"summary": [], "conclusion": "x", "fixable": True, "confidence": 1, "reason": "r"}  # 同时满足两种格式
+        both = {
+            "summary": [],
+            "conclusion": "x",
+            "verdict": "fixable",
+            "confidence": 1,
+            "reason": "r",
+        }  # 同时满足两种格式
         fixer, _, options = fixer_with([result(structured=both)])
         await fixer.fix(DEFECT, tmp_path, session_id=None, on_session=lambda _: None, interrupt=asyncio.Event())
         await fixer.assess(DEFECT, tmp_path)
@@ -188,14 +266,31 @@ class TestAssessPrompt:
 
     def test_the_title_counts_as_a_clue_and_a_short_description_is_not_a_reason_to_give_up(self):
         prompt = assess_prompt(self.title_only())
-        assert "标题本身就是重要线索" in prompt and "不是不可修复的理由" in prompt
+        assert "标题本身就是重要线索" in prompt and "不是需要补充信息的理由" in prompt
         assert "先查代码再下结论" in prompt
 
     def test_it_no_longer_demands_a_clear_description(self):
         assert "只有描述明确" not in assess_prompt(self.title_only())
 
-    def test_an_unfixable_verdict_must_say_what_is_missing(self):
-        assert "还缺什么信息" in assess_prompt(self.title_only())
+    def test_the_three_verdicts_are_explained(self):
+        prompt = assess_prompt(self.title_only())
+        for word in ("fixable", "needs_info", "unfixable"):
+            assert word in prompt
+        assert "1 到 3 个具体" in prompt and "不超过 100 字" in prompt  # 问题的数量和长度要求
+
+    def test_a_reproduction_path_is_asked_for_but_never_claimed_to_have_been_run(self):
+        prompt = assess_prompt(self.title_only())
+        assert "推断" in prompt and "复现路径" in prompt
+        assert "不得声称已经运行" in prompt
+        assert "不得声称你已经运行" in SYSTEM_PROMPT  # 系统提示里也有,最高优先级的规则
+
+    def test_questions_must_not_carry_mentions_or_markup(self):
+        assert "不要在问题里使用 @ 或 HTML 注释" in assess_prompt(self.title_only())
+
+    def test_a_reply_in_the_comments_is_to_be_used_for_a_new_verdict(self):
+        prompt = assess_prompt(self.title_only(), [cmt("在 iOS 上,点登录没反应")])
+        assert "已经有人回答了之前的提问" in prompt
+        assert "已经有人回答了之前的提问" not in assess_prompt(self.title_only())
 
 
 class TestPrompts:
