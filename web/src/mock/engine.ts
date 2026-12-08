@@ -59,6 +59,8 @@ export class Engine {
   private blank: boolean
   private autoOn = true
   private autoLimit = 10
+  /** 每天最多花费(美元),0 表示不限制 */
+  private autoBudget = 10
   private autoToday = 0
   /** 今天已花的费用(美元) */
   private costToday = 0
@@ -198,7 +200,7 @@ export class Engine {
   }
 
   getAutoStatus() {
-    return { on: this.autoOn, today: this.autoToday, limit: this.autoLimit, askCreator: this.askCreator, costToday: this.costToday }
+    return { on: this.autoOn, today: this.autoToday, limit: this.autoLimit, budget: this.autoBudget, askCreator: this.askCreator, costToday: this.costToday }
   }
 
   setAutoProcess(on: boolean) {
@@ -208,6 +210,11 @@ export class Engine {
 
   setAutoDailyLimit(n: number) {
     this.autoLimit = Math.max(1, Math.floor(n))
+    this.tick()
+  }
+
+  setAutoDailyBudget(usd: number) {
+    this.autoBudget = Math.max(0, usd)
     this.tick()
   }
 
@@ -606,7 +613,7 @@ export class Engine {
     if (d.state === 'paused') return d.pause?.cause === 'preempted' // 被让位的会自动恢复;用户暂停的要手动继续
     if (d.state !== 'queued') return false
     if (this.forced.has(d.id) || this.pinOf(d)) return true
-    return this.autoOn && this.autoToday < this.autoLimit
+    return this.autoOn && this.autoToday < this.autoLimit && (this.autoBudget === 0 || this.costToday < this.autoBudget)
   }
 
   /**

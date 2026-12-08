@@ -318,6 +318,42 @@ describe('清单(可选的分组)', () => {
   })
 })
 
+describe('每天最多花费', () => {
+  it('今天花的钱到了上限,新缺陷留在队列里,不再自动开始;第二天继续', () => {
+    const e = blank()
+    e.setAutoDailyBudget(0.2) // 每一步 0.125,两步就超了
+    const [a, b] = [e.simulateNewDefect(), e.simulateNewDefect()]
+    steps(e, 3)
+    expect(d(e, a.id).state).toBe('review')
+    expect(d(e, b.id).state).toBe('queued') // 花费到上限了,b 不自动开始
+    e.nextDay()
+    expect(d(e, b.id).state).toBe('analyzing')
+  })
+  it('0 表示不限制', () => {
+    const e = blank()
+    e.setAutoDailyBudget(0)
+    const [a, b] = [e.simulateNewDefect(), e.simulateNewDefect()]
+    steps(e, 3)
+    expect(d(e, a.id).state).toBe('review')
+    expect(d(e, b.id).state).toBe('analyzing')
+  })
+  it('置顶和手动继续的缺陷不受花费上限限制', () => {
+    const e = blank()
+    e.setAutoDailyBudget(0.2)
+    const [a, b] = [e.simulateNewDefect(), e.simulateNewDefect()]
+    steps(e, 3)
+    expect(d(e, b.id).state).toBe('queued')
+    e.pinDefect(b.id)
+    expect(d(e, b.id).state).toBe('analyzing')
+    expect(d(e, a.id).state).toBe('review')
+  })
+  it('今天的上限随状态返回', () => {
+    const e = blank()
+    e.setAutoDailyBudget(5)
+    expect(e.getAutoStatus().budget).toBe(5)
+  })
+})
+
 describe('费用', () => {
   it('每推进一步,缺陷的费用和今天的费用都增加', () => {
     const e = blank()

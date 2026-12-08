@@ -581,6 +581,10 @@ test('设置里的「自动处理」:总开关、每天上限、信息不足时 
   const sw = page.getByRole('switch', { name: '自动处理新缺陷' })
   await expect(sw).toHaveAttribute('aria-checked', 'true')
   await expect(page.getByLabel(/每天最多自动处理/)).toHaveValue('10')
+  await expect(page.getByLabel(/每天最多花费/)).toHaveValue('10') // 个数和花费任何一个用完,新缺陷就留在队列里
+  await page.getByLabel(/每天最多花费/).fill('3')
+  await page.getByLabel(/每天最多花费/).blur()
+  await expect(page.getByLabel(/每天最多花费/)).toHaveValue('3')
   await expect(page.getByRole('switch', { name: '信息不足时 @ 创建人' })).toHaveAttribute('aria-checked', 'true')
   await sw.click()
   await expect(sw).toHaveAttribute('aria-checked', 'false')

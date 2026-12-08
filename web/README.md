@@ -41,7 +41,7 @@ src/
 
 - **缺陷 `Defect`**:`GET /api/defects` 返回的列表里,**没处理完的缺陷已按处理顺序排好**(正在处理的最前,其次置顶的按置顶先后,最后其余按到达顺序),已处理的在后面;前端不重新排序。关键字段:`state`(含 `waiting_reply`)、`pinned`(在置顶列表里)、`pause`(`cause`: `preempted` 让位 / `user` 转给你,`reason`: `error` / `needs_info`)、`wait`(等待补充的轮次、提问和对话)、`cost`(累计费用,美元)、`creatorName`、`fix.repro`(复现路径,AI 推断,未实际运行)。
 - **清单 `DefectList`**:只有 id、名称、创建时间、缺陷列表。**清单没有状态,也没有置顶字段**(置顶清单是对里面的缺陷各置顶一次)。
-- **设置 `AppSettings` / `SetupState`**:新增 `autoProcess`、`autoDailyLimit`、`askCreator`、`systemNotify`;`SetupState` 带 `autoToday`(今天自动处理的个数)和 `costToday`(今天的费用,美元)。
+- **设置 `AppSettings` / `SetupState`**:新增 `autoProcess`、`autoDailyLimit`、`autoDailyBudget`(美元,0 不限制)、`askCreator`、`systemNotify`;`SetupState` 带 `autoToday`(今天自动处理的个数)和 `costToday`(今天的费用,美元)。
 - **事件 `ServerEvent`**:`toast` 事件可带 `system` 类别(`ready` / `needs_you` / `replied` / `new_defect`),有这个字段的才会发系统通知。
 
 ## 接口约定

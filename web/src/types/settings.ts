@@ -37,6 +37,8 @@ export interface AppSettings {
   autoProcess: boolean
   /** 每天最多自动开始处理多少个新缺陷,用完后留在队列里,第二天继续 */
   autoDailyLimit: number
+  /** 每天最多花费多少钱(美元);到了上限和个数用完一样,新缺陷留在队列里第二天继续。0 表示不限制。置顶和手动继续的不受限制 */
+  autoDailyBudget: number
   /** AI 判断信息不足时,在飞书评论区 @ 创建人请他补充并等待回复;关闭后转给用户手动处理 */
   askCreator: boolean
   notifyNewDefect: boolean
