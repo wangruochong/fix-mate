@@ -44,6 +44,7 @@ function ReviewLinks({ defectId }: { defectId: string }) {
     <>
       <OpenButton
         label="去审核"
+        shortcut="openReview"
         icon={ExternalLink}
         title="用你设置的 git 客户端查看这次修复的改动"
         run={() => actions.openReview(defectId)}
@@ -52,6 +53,7 @@ function ReviewLinks({ defectId }: { defectId: string }) {
       />
       <OpenButton
         label="在编辑器中打开"
+        shortcut="openEditor"
         icon={Code2}
         title="用你设置的代码编辑器打开整个项目,看完整的上下文"
         run={() => actions.openEditor(defectId)}
@@ -129,17 +131,18 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
               先复核才能接受
             </span>
           )}
-          <Button variant="outline" onClick={() => openDialog({ kind: 'pass', defectId: id })}>
+          <Button variant="outline" data-shortcut="pass" onClick={() => openDialog({ kind: 'pass', defectId: id })}>
             <SkipForward />
             跳过
           </Button>
-          <Button variant="danger" onClick={() => openDialog({ kind: 'reject', defectId: id })}>
+          <Button variant="danger" data-shortcut="reject" onClick={() => openDialog({ kind: 'reject', defectId: id })}>
             <X />
             拒绝
           </Button>
           <Button
             variant="good"
             size="lg"
+            data-shortcut="accept"
             disabled={blocked}
             aria-disabled={mustRecheck || blocked}
             className={cn(mustRecheck && 'opacity-45')}

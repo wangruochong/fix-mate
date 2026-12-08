@@ -183,7 +183,7 @@ function RecheckCard({ defect }: { defect: Defect }) {
         </div>
       )}
       <div className="mt-3">
-        <Button size="sm" disabled={defect.rechecking} onClick={() => void actions.recheck(defect.id)}>
+        <Button size="sm" data-shortcut="recheck" disabled={defect.rechecking} onClick={() => void actions.recheck(defect.id)}>
           {defect.rechecking ? (
             <>
               <Spinner />

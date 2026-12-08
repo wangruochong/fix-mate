@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Check, X } from 'lucide-react'
 import { cn } from 'cn'
 import { actions } from '@/api/actions'
@@ -43,6 +43,19 @@ function AcceptBody({ defect, onClose }: { defect: Defect; onClose: () => void }
     useUi.getState().clearAcceptProgress(defect.id)
     onClose()
   }
+  // 确认框里按 ⌘↵ 也能确认接受(单独按 A 只是打开这个框,不会直接发布,所以这里要主动按一次)
+  useEffect(() => {
+    if (progress) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault()
+        void confirm()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [progress, prefix])
 
   if (!progress) {
     return (

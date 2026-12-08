@@ -19,6 +19,7 @@ export function OpenButton({
   run,
   doneTitle,
   doneBody,
+  shortcut,
 }: {
   label: string
   icon: LucideIcon
@@ -27,6 +28,8 @@ export function OpenButton({
   run: () => Promise<unknown>
   doneTitle: string
   doneBody: string
+  /** 快捷键对应的名字(data-shortcut),按快捷键相当于点这个按钮 */
+  shortcut?: string
 }) {
   const [opening, setOpening] = useState(false)
   const open = async () => {
@@ -45,6 +48,7 @@ export function OpenButton({
       variant="outline"
       className="border-primary/45 text-primary hover:border-primary hover:bg-primary-soft"
       disabled={opening}
+      data-shortcut={shortcut}
       title={title}
       onClick={() => void open()}
     >

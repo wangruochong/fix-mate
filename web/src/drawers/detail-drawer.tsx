@@ -1,4 +1,5 @@
 import { ExternalLink, MessageSquare, X } from 'lucide-react'
+import { useCallback, useState } from 'react'
 import { useAppData, useSetup } from '@/api/queries'
 import { Card, CardTitle } from '@/components/common/feedback'
 import { PinTag, PriorityDot, StateBadge } from '@/components/common/defect-bits'
@@ -9,6 +10,8 @@ import { ProcessNowButton } from '@/components/process-now-button'
 import { feishuDefectUrl, formatCost, timeAgo } from '@/lib/format'
 import { useUi } from '@/store/ui'
 import { ActionBar } from './detail/action-bar'
+import { ReviewNav } from './detail/review-nav'
+import { useReviewShortcuts } from './detail/use-review-shortcuts'
 import { ListBox } from './detail/list-box'
 import { StateBody } from './detail/state-body'
 
@@ -18,10 +21,13 @@ export function DetailDrawer() {
   const closeDrawer = useUi((s) => s.closeDrawer)
   const { lists, defects, defectMap } = useAppData()
   const open = drawer?.kind === 'detail'
+  const [helpOpen, setHelpOpen] = useState(false)
   const defect = open ? defectMap.get(drawer.defectId) : undefined
   // 链接的域名和空间来自后端(已登录的飞书和设置里的空间),没有对应页面时不显示按钮
   const feishuUrl = useSetup().data?.feishuUrl ?? ''
   const openUrl = defect ? feishuDefectUrl(feishuUrl, defect.id) : null
+  const toggleHelp = useCallback(() => setHelpOpen((v) => !v), [])
+  useReviewShortcuts(defect, defects, toggleHelp)
 
   return (
     <Drawer open={open && !!defect} onClose={closeDrawer}>
@@ -33,6 +39,7 @@ export function DetailDrawer() {
             <PriorityDot priority={defect.priority} />
             <PinTag defect={defect} />
             <span className="flex-1" />
+            <ReviewNav defect={defect} defects={defects} helpOpen={helpOpen} onHelpOpenChange={setHelpOpen} />
             <ProcessNowButton defect={defect} />
             {openUrl && (
               <Button

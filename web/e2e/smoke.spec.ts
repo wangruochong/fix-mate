@@ -488,6 +488,65 @@ test('提示框不挡操作按钮:详情打开时头部和底部的按钮都能�
   }
 })
 
+test('待审核详情:头部显示「第 N / M 个待审核」,上一个 / 下一个;J / K 同样可以切换', async ({ page }) => {
+  await row(page, '登录页点击「忘记密码」无响应').click()
+  const nav = page.getByLabel('待审核导航')
+  await expect(nav.getByText(/第 \d+ \/ \d+ 个待审核/)).toBeVisible()
+  const title = page.locator('h1[title]') // 详情里的缺陷标题(页面标题「缺陷」没有 title)
+  const first = await title.textContent()
+  await nav.getByRole('button', { name: '下一个待审核' }).click()
+  await expect(title).not.toHaveText(first!)
+  await page.keyboard.press('k') // 回到上一个
+  await expect(title).toHaveText(first!)
+  await page.keyboard.press('j')
+  await expect(title).not.toHaveText(first!)
+  await expect(nav.getByText(/第 2 \/ \d+ 个待审核/)).toBeVisible()
+})
+
+test('待审核详情的快捷键:A / R / S 只打开确认框,不会直接生效;输入框里打字不触发', async ({ page }) => {
+  await row(page, '登录页点击「忘记密码」无响应').click()
+  await page.keyboard.press('r') // 拒绝框
+  await expect(page.getByRole('radiogroup', { name: '拒绝原因(必选)' })).toBeVisible()
+  // 在补充说明里打字,里面的 a / s 不会触发别的动作
+  await page.getByPlaceholder('例如:思路对,但改动范围偏大').fill('asr')
+  await expect(page.getByPlaceholder('例如:思路对,但改动范围偏大')).toHaveValue('asr')
+  await page.getByRole('button', { name: '取消' }).click()
+  await page.keyboard.press('s') // 跳过框
+  await expect(page.getByRole('radiogroup', { name: '跳过原因(必选)' })).toBeVisible()
+  await page.getByRole('button', { name: '取消' }).click()
+  await page.keyboard.press('a') // 接受确认框:只打开,不发布
+  await expect(page.getByRole('button', { name: '确认接受' })).toBeVisible()
+  await page.waitForTimeout(400)
+  await expect(page.getByText('已接受并发布')).toHaveCount(0) // 没有直接接受
+  await page.getByRole('button', { name: '取消' }).click()
+  await page.keyboard.press('Escape') // 关掉详情,侧栏打开时背后的列表读不到
+  await expect(row(page, '登录页点击「忘记密码」无响应')).toContainText('待审核') // 缺陷状态没变
+})
+
+test('接受确认框里按 ⌘↵ 才真正接受', async ({ page }) => {
+  await row(page, '登录页点击「忘记密码」无响应').click()
+  await page.keyboard.press('a')
+  await expect(page.getByRole('button', { name: '确认接受' })).toBeVisible()
+  await page.keyboard.press('Meta+Enter')
+  await expect(page.getByRole('heading', { name: '已接受并发布' })).toBeVisible({ timeout: 20_000 })
+})
+
+test('快捷键说明:按 ? 打开,列出各个键', async ({ page }) => {
+  await row(page, '登录页点击「忘记密码」无响应').click()
+  await page.keyboard.press('?')
+  await expect(page.getByText('待审核时的快捷键')).toBeVisible()
+  await expect(page.getByText(/接受并发布\(打开确认框/)).toBeVisible()
+})
+
+test('需要先复核时,按 A 和点灰色的接受按钮一样:指到复核卡片,不弹确认框', async ({ page }) => {
+  await row(page, '登录失败时提示信息不准确').click() // 方案可能过期
+  await page.keyboard.press('a')
+  await expect.poll(() => page.locator('#recheck-card').evaluate((el) => el.getAnimations().length)).toBeGreaterThan(0)
+  await expect(page.getByRole('button', { name: '确认接受' })).toHaveCount(0)
+  await page.keyboard.press('c') // C 立即复核
+  await expect(page.getByText('复核结果')).toBeVisible({ timeout: 10_000 })
+})
+
 test('「方案可能过期」:行上的标签和详情里的卡片用同一个说法(不再叫和「待审核」只差一个字的「待复核」)', async ({ page }) => {
   await expect(row(page, '登录失败时提示信息不准确')).toContainText('方案可能过期')
   await expect(row(page, '登录失败时提示信息不准确')).not.toContainText('待复核')
