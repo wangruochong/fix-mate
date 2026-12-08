@@ -421,6 +421,37 @@ test('信息不足转给你:显示「信息不足」,继续按钮是「已补充
   await expect(target.getByTitle('已补充好,继续:重新排队')).toBeVisible()
 })
 
+test('提示框:在左下角、有关闭按钮;点关闭只关闭,不会打开缺陷详情', async ({ page }) => {
+  await row(page, '夜间模式下图表坐标轴标签看不清').getByRole('button', { name: '置顶', exact: true }).click()
+  const toast = page.getByRole('status').filter({ hasText: '已置顶' })
+  await expect(toast).toBeVisible()
+  const box = (await toast.boundingBox())!
+  const view = page.viewportSize()!
+  expect(box.x).toBeGreaterThanOrEqual(76) // 紧挨左侧导航栏,不盖住它
+  expect(box.y + box.height).toBeGreaterThan(view.height / 2) // 在页面下半部分
+  expect(box.x + box.width).toBeLessThan(view.width / 2) // 在左半边
+  await toast.getByRole('button', { name: '关闭提示' }).click()
+  await expect(toast).toHaveCount(0)
+  await expect(page.locator('[data-slot="sheet-content"], [role="dialog"]')).toHaveCount(0) // 没有顺带打开详情
+})
+
+test('提示框不挡操作按钮:详情打开时头部和底部的按钮都能点到', async ({ page }) => {
+  await row(page, '夜间模式下图表坐标轴标签看不清').click()
+  await page.getByRole('button', { name: '置顶', exact: true }).click() // 触发一条提示
+  await expect(page.getByRole('status').filter({ hasText: '已置顶' })).toBeVisible()
+  // 取详情头部和底部各个按钮的中心点,命中的必须是按钮自己,不是提示框
+  const names = ['立即处理', '取消置顶', '关闭']
+  for (const name of names) {
+    const btn = page.getByRole('button', { name, exact: true }).last()
+    const hit = await btn.evaluate((el) => {
+      const r = el.getBoundingClientRect()
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+      return !!top && (el === top || el.contains(top))
+    })
+    expect(hit, `「${name}」被盖住了`).toBe(true)
+  }
+})
+
 test('「方案可能过期」:行上的标签和详情里的卡片用同一个说法(不再叫和「待审核」只差一个字的「待复核」)', async ({ page }) => {
   await expect(row(page, '登录失败时提示信息不准确')).toContainText('方案可能过期')
   await expect(row(page, '登录失败时提示信息不准确')).not.toContainText('待复核')

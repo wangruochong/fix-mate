@@ -1,4 +1,4 @@
-import { AlertTriangle, Bell, Check, MessageCircleQuestion, PartyPopper, SkipForward, type LucideIcon } from 'lucide-react'
+import { AlertTriangle, Bell, Check, MessageCircleQuestion, PartyPopper, SkipForward, X, type LucideIcon } from 'lucide-react'
 import { toast } from 'sonner'
 import { useUi } from '@/store/ui'
 import type { NotificationKind } from '@/types/events'
@@ -32,7 +32,7 @@ export const notify = {
   error: (title: string, body = '') => showToast({ title, body, kind: 'warn' }),
 }
 
-/** 右上角提示。点击后如果关联了缺陷,会打开它的详情。 */
+/** 左下角提示(位置见 components/ui/sonner.tsx)。有关闭按钮;点提示的其余部分,如果关联了缺陷,会打开它的详情。 */
 export function showToast({ title, body, kind, defectId, quiet }: ToastInput) {
   const { icon: Icon, box } = NOTIFICATION_STYLE[kind]
   toast.custom(
@@ -43,8 +43,20 @@ export function showToast({ title, body, kind, defectId, quiet }: ToastInput) {
           toast.dismiss(id)
           if (defectId) useUi.getState().openDetail(defectId)
         }}
-        className="flex w-[340px] cursor-pointer gap-[11px] rounded-lg border bg-popover p-3 shadow-pop"
+        className="relative flex w-[340px] cursor-pointer gap-[11px] rounded-lg border bg-popover p-3 pr-9 shadow-pop"
       >
+        <button
+          type="button"
+          aria-label="关闭提示"
+          title="关闭"
+          onClick={(e) => {
+            e.stopPropagation() // 只关闭,不打开缺陷详情
+            toast.dismiss(id)
+          }}
+          className="absolute top-2 right-2 grid size-6 place-items-center rounded-md text-faint hover:bg-subtle hover:text-foreground"
+        >
+          <X className="size-3.5" />
+        </button>
         <div className={`grid size-8 shrink-0 place-items-center rounded-md ${box}`}>
           <Icon className="size-[17px]" />
         </div>
