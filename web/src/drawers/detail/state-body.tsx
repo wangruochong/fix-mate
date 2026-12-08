@@ -7,7 +7,7 @@ import { Stepper } from '@/components/common/stepper'
 import { Tag } from '@/components/common/tag'
 import { Button } from '@/components/ui/button'
 import { ACCEPT_STEP_NAMES } from '@/lib/accept'
-import { STEPS } from '@/lib/defect'
+import { continueLabel, STEPS } from '@/lib/defect'
 import { partialResult } from '@/lib/detail'
 import { queuePosition } from '@/lib/work'
 import { clock, timeAgo } from '@/lib/format'
@@ -73,8 +73,10 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
           )}
           {defect.pause?.note && step < 2 && (
             <Card tone="warn">
-              <CardTitle icon={MessageCircleQuestion}>需要你来处理</CardTitle>
-              <p className="opacity-90">{defect.pause.note}。你处理好之后点「已处理好,继续」。</p>
+              <CardTitle icon={MessageCircleQuestion}>{defect.pause.reason === 'needs_info' ? '信息不足,需要你补充' : '处理出错,需要你处理'}</CardTitle>
+              <p className="opacity-90">
+                {defect.pause.note}。你处理好之后点「{continueLabel(defect)}」。
+              </p>
             </Card>
           )}
           <Card tone="warn">

@@ -12,6 +12,19 @@ export const STATE_LABEL: Record<DefectState, string> = {
   rejected: '已拒绝',
 }
 
+/**
+ * 缺陷状态在界面上显示的文字。已暂停按原因拆开,因为三种情况性质完全不同:
+ * 让位中(给置顶/立即处理的缺陷让位,系统自动恢复)、处理出错、信息不足(后两种转给你,要你处理后点继续)。
+ */
+export function stateLabel(d: Pick<Defect, 'state' | 'pause'>) {
+  if (d.state !== 'paused') return STATE_LABEL[d.state]
+  if (d.pause?.cause === 'preempted') return '让位中'
+  return d.pause?.reason === 'needs_info' ? '信息不足' : '处理出错'
+}
+
+/** 转给你的缺陷,「继续」按钮的文字:信息不足是去补充信息,出错是去处理问题。 */
+export const continueLabel = (d: Pick<Defect, 'pause'>) => (d.pause?.reason === 'needs_info' ? '已补充好,继续' : '已处理好,继续')
+
 /** AI 处理的四个步骤,最后一步是等待用户审核。 */
 export const STEPS = ['判断是否可修复', '基于 main 建临时分支', '修改代码并提交', '等待你审核'] as const
 

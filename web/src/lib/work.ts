@@ -82,6 +82,10 @@ export function waitingBanner(defects: Defect[], now = Date.now()) {
 export function rowExtra(d: Defect) {
   if (d.state === 'waiting_reply') return ` · ${waitSummary(d)}`
   if (d.state === 'analyzing') return ` · ${STEPS[Math.min(d.step ?? 0, 2)]}…`
-  if (d.state === 'paused') return d.pause?.cause === 'preempted' ? ' · 让位给置顶缺陷,已暂停' : ` · 暂停于「${STEPS[d.step ?? 0]}」,需要你处理`
+  if (d.state === 'paused') {
+    if (d.pause?.cause === 'preempted') return ' · 让位给置顶缺陷,稍后自动恢复'
+    const step = STEPS[d.step ?? 0]
+    return d.pause?.reason === 'needs_info' ? ` · 停在「${step}」,信息不足,需要你补充` : ` · 停在「${step}」,处理出错,需要你处理`
+  }
   return ''
 }

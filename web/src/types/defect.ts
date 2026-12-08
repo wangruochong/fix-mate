@@ -71,11 +71,20 @@ export interface CachedConclusion {
   text: string
 }
 
-/** 暂停原因:用户手动暂停需要手动继续,被插队打断会自动恢复。 */
+/**
+ * 暂停原因。没有「用户手动暂停」。
+ * - preempted:给置顶或「立即处理」的缺陷让位,系统自己做的,保存进度,自动恢复;
+ * - user:转给你,系统处理不了(原因见 PauseInfo.reason),不会自动重试也不会自动恢复,要你处理后点「继续」。
+ */
 export type PauseCause = 'user' | 'preempted'
+
+/** 转给你的原因:error 处理出错(同步 main 冲突、没产生任何修改等);needs_info 信息不足,但创建人是你自己(或关了「@ 创建人」)。 */
+export type PauseReason = 'error' | 'needs_info'
 
 export interface PauseInfo {
   cause: PauseCause
+  /** 转给你的原因(只在 cause 为 user 时有意义)。没有这个字段的旧数据按处理出错显示 */
+  reason?: PauseReason
   at: string
   /** 已有的中间结果 */
   note?: string

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Defect } from '@/types/defect'
-import { searchDefects } from './defect'
+import { continueLabel, searchDefects, stateLabel } from './defect'
 
 const d = (id: string, title: string): Defect => ({
   id, title, type: 'Bug', priority: 'Major', requirement: 'r', version: 'v', reporter: 'x',
@@ -17,4 +17,28 @@ describe('searchDefects', () => {
     expect(searchDefects(ds, '设深').map((x) => x.id)).toEqual(['SUG-1120'])
   })
   it('没有匹配返回空', () => expect(searchDefects(ds, 'zzzz')).toEqual([]))
+})
+
+describe('stateLabel:已暂停按原因拆开显示', () => {
+  const paused = (pause: Defect['pause']) => ({ state: 'paused' as const, pause })
+  it('给置顶/立即处理的缺陷让位:让位中(系统自动恢复)', () => {
+    expect(stateLabel(paused({ cause: 'preempted', at: '' }))).toBe('让位中')
+  })
+  it('转给你:按原因显示处理出错或信息不足', () => {
+    expect(stateLabel(paused({ cause: 'user', reason: 'error', at: '' }))).toBe('处理出错')
+    expect(stateLabel(paused({ cause: 'user', reason: 'needs_info', at: '' }))).toBe('信息不足')
+  })
+  it('没有原因的旧数据按处理出错显示', () => {
+    expect(stateLabel(paused({ cause: 'user', at: '' }))).toBe('处理出错')
+    expect(stateLabel({ state: 'paused' })).toBe('处理出错')
+  })
+  it('不是已暂停的缺陷用普通的状态名', () => {
+    expect(stateLabel({ state: 'queued' })).toBe('排队中')
+    expect(stateLabel({ state: 'waiting_reply' })).toBe('等待补充')
+  })
+  it('继续按钮:信息不足是「已补充好,继续」,出错是「已处理好,继续」', () => {
+    expect(continueLabel({ pause: { cause: 'user', reason: 'needs_info', at: '' } })).toBe('已补充好,继续')
+    expect(continueLabel({ pause: { cause: 'user', reason: 'error', at: '' } })).toBe('已处理好,继续')
+    expect(continueLabel({})).toBe('已处理好,继续')
+  })
 })

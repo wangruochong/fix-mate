@@ -129,6 +129,19 @@ describe('置顶缺陷', () => {
     e.resumeDefect(a)
     expect(['queued', 'analyzing']).toContain(d(e, a).state)
   })
+  it('暂停的三种来源各记各的原因:出错 → error,信息不足转给你 → needs_info,让位 → 没有原因', () => {
+    const e = blank()
+    const [a, b, c] = [e.simulateNewDefect(), e.simulateNewDefect(), e.simulateNewDefect()].map((x) => x.id)
+    e.simulateError(a)
+    expect(d(e, a).pause).toMatchObject({ cause: 'user', reason: 'error' })
+    e.simulateNeedsInfo(b, { byMe: true })
+    expect(d(e, b).pause).toMatchObject({ cause: 'user', reason: 'needs_info' })
+    e.processNow(c) // c 开始处理
+    const x = e.simulateNewDefect().id
+    e.processNow(x) // 打断 c,让位
+    expect(d(e, c).pause).toMatchObject({ cause: 'preempted' })
+    expect(d(e, c).pause?.reason).toBeUndefined()
+  })
   it('只有处理中或排队中的缺陷会出错;没有「手动暂停」', () => {
     const e = make()
     expect(() => e.simulateError('BUG-2455')).toThrow('只有处理中或排队中')

@@ -1,6 +1,6 @@
 import { Check, Clock, MessageCircleQuestion, Pause, SkipForward, X } from 'lucide-react'
 import { cn } from 'cn'
-import { PRIORITY_COLOR, STATE_LABEL } from '@/lib/defect'
+import { PRIORITY_COLOR, stateLabel } from '@/lib/defect'
 import type { Defect, DefectState, Priority } from '@/types/defect'
 import type { DefectList } from '@/types/list'
 import { Spinner } from './feedback'
@@ -73,7 +73,7 @@ export function StateIcon({ state }: { state: DefectState }) {
 const STATE_TONE = {
   review: 'soft',
   analyzing: 'soft',
-  waiting_reply: 'soft', // 球在别人手里:用主色,和「已暂停」的琥珀色(需要你介入)区分开
+  waiting_reply: 'soft', // 球在别人手里:用主色,和需要你介入的琥珀色、红色区分开
   queued: 'gray',
   paused: 'warn',
   passed: 'gray',
@@ -81,9 +81,11 @@ const STATE_TONE = {
   rejected: 'bad',
 } as const
 
-/** 缺陷状态标签。 */
-export function StateBadge({ defect }: { defect: Pick<Defect, 'state'> }) {
-  return <Tag tone={STATE_TONE[defect.state]}>{STATE_LABEL[defect.state]}</Tag>
+/** 缺陷状态标签。已暂停按原因拆开:让位中(灰,自动恢复)、信息不足(琥珀)、处理出错(红),后两种要你处理。 */
+export function StateBadge({ defect }: { defect: Pick<Defect, 'state' | 'pause'> }) {
+  const label = stateLabel(defect)
+  const tone = defect.state !== 'paused' ? STATE_TONE[defect.state] : label === '让位中' ? 'gray' : label === '信息不足' ? 'warn' : 'bad'
+  return <Tag tone={tone}>{label}</Tag>
 }
 
 /** 缺陷所属清单的标签,最多显示 max 个;不在任何清单里就不显示(清单是可选的)。 */

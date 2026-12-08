@@ -1,4 +1,4 @@
-import { isUndone, type Defect, type Fix, type PauseCause } from '@/types/defect'
+import { isUndone, type Defect, type Fix, type PauseCause, type PauseReason } from '@/types/defect'
 import type { AppNotification, NotificationKind, ServerEvent, SystemNotifyKind } from '@/types/events'
 import type { DefectList } from '@/types/list'
 import { seedDefects, seedLists, seedPins, type ListRecord } from './seed'
@@ -332,11 +332,12 @@ export class Engine {
 
   /* ---------- 缺陷 ---------- */
 
-  private pause(d: Defect, cause: PauseCause, note?: string) {
+  private pause(d: Defect, cause: PauseCause, note?: string, reason?: PauseReason) {
     d.state = 'paused'
     this.pausedAtRev.set(d.id, this.mainRev)
     d.pause = {
       cause,
+      reason,
       at: this.iso(),
       note,
       confidence: (d.step ?? 0) >= 1 ? 86 + Math.floor(this.random() * 10) : undefined,
@@ -350,7 +351,7 @@ export class Engine {
   simulateError(id: string, note = '修改代码时出错:同步最新 main 时遇到冲突,需要你看一下') {
     const d = this.defect(id)
     if (d.state !== 'analyzing' && d.state !== 'queued') throw new Error('只有处理中或排队中的缺陷会出错')
-    this.pause(d, 'user', note)
+    this.pause(d, 'user', note, 'error')
     this.notify(`${id} 处理出错,需要你处理`, note, 'warn', id, false, 'needs_you')
     this.tick()
   }
@@ -472,7 +473,7 @@ export class Engine {
     const d = this.defect(id)
     const name = d.creatorName ?? d.reporter
     if (opts.byMe || !this.askCreator || name === ME) {
-      this.pause(d, 'user', '信息不足,需要你自己补充或确认后再继续')
+      this.pause(d, 'user', '信息不足,需要你自己补充或确认后再继续', 'needs_info')
       this.notify(`${id} 信息不足,请你来补充`, opts.byMe || name === ME ? '创建人就是你自己,没有 @ 别人' : '「信息不足时 @ 创建人」已关闭', 'warn', id, false, 'needs_you')
       this.tick()
       return

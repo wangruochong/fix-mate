@@ -15,6 +15,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import type { Defect } from '@/types/defect'
 import type { DefectList } from '@/types/list'
 import { isUndone } from '@/types/defect'
+import { continueLabel } from '@/lib/defect'
 import { groupDefects, listPinInfo, rowExtra, waitingBanner } from '@/lib/work'
 import { useUi } from '@/store/ui'
 
@@ -100,7 +101,7 @@ function DefectRow({ defect: d, index }: { defect: Defect; index?: number }) {
       </div>
       <div className="flex flex-none items-center gap-2">
         {d.state === 'paused' && d.pause?.cause !== 'preempted' && (
-          <Button variant="outline" size="icon-sm" title="已处理好,继续:重新排队" aria-label="已处理好,继续" onClick={stop(() => void actions.resumeDefect(d.id))}>
+          <Button variant="outline" size="icon-sm" title={`${continueLabel(d)}:重新排队`} aria-label={continueLabel(d)} onClick={stop(() => void actions.resumeDefect(d.id))}>
             <Play />
           </Button>
         )}

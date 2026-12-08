@@ -176,6 +176,7 @@ export const seedDefects = (): Defect[] => [
     step: 2,
     pause: {
       cause: 'user',
+      reason: 'error',
       at: ago(hours(20)),
       confidence: 90,
       note: '已定位到登录模块的 5 个异常分支,完成了其中 3 个用例的编写',

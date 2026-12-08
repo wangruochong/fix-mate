@@ -332,7 +332,7 @@ test('立即处理:暂停正在处理的缺陷,把这个缺陷放到置顶列表
   await expect(rows.nth(0)).toContainText('BUG-2438')
   await expect(rows.nth(0)).toContainText('AI 处理中')
   await expect(rows.nth(1)).toContainText('BUG-2476') // 原来正在处理的让位了,保存进度,稍后自动恢复
-  await expect(rows.nth(1)).toContainText('已暂停')
+  await expect(rows.nth(1)).toContainText('让位中') // 被打断的不叫「已暂停」:它是系统临时让出去的,稍后自动恢复
 })
 
 test('缺陷行右侧的置顶按钮:置顶、取消置顶', async ({ page }) => {
@@ -400,11 +400,25 @@ test('AI 修复出错:转给你(进「需要你处理」),不会自动重试;处
   await expect(target.getByTitle('暂停修复')).toHaveCount(0) // 没有「手动暂停」:要先做别的用置顶或立即处理,不想做了用跳过
   await page.getByRole('button', { name: '让当前缺陷出错' }).click()
   await expect(group(page, '需要你处理').getByText('弱网下订单提交可能重复扣款')).toBeVisible()
-  await expect(target).toContainText('已暂停')
+  await expect(target).toContainText('处理出错') // 按原因显示,不是笼统的「已暂停」
   await expect(target).toContainText('需要你处理')
   await expect(target.getByTitle('处理顺序')).toHaveCount(0) // 轮不到它,所以没有处理顺序
   await target.getByTitle('已处理好,继续:重新排队').click()
   await expect(group(page, '需要你处理').getByText('弱网下订单提交可能重复扣款')).toHaveCount(0) // 继续后重新排队
+})
+
+test('信息不足转给你:显示「信息不足」,继续按钮是「已补充好,继续」', async ({ page }, testInfo) => {
+  mockOnly(testInfo)
+  await nav(page, '设置').click()
+  await page.getByRole('switch', { name: '信息不足时 @ 创建人' }).click() // 关掉后,AI 觉得信息不足就直接转给你
+  await expect(page.getByRole('switch', { name: '信息不足时 @ 创建人' })).toHaveAttribute('aria-checked', 'false')
+  await nav(page, '缺陷').click()
+  await page.getByRole('button', { name: '让当前缺陷信息不足' }).click()
+  const target = row(page, '弱网下订单提交可能重复扣款')
+  await expect(group(page, '需要你处理').getByText('弱网下订单提交可能重复扣款')).toBeVisible()
+  await expect(target).toContainText('信息不足')
+  await expect(target).toContainText('需要你补充')
+  await expect(target.getByTitle('已补充好,继续:重新排队')).toBeVisible()
 })
 
 test('转给你的缺陷,详情底部有「跳过」和「已处理好,继续」', async ({ page }, testInfo) => {
@@ -425,7 +439,7 @@ test('缺陷页分四组:需要你处理、处理中、等对方回复、已处�
   await expect(group(page, '处理中').getByText('弱网下订单提交可能重复扣款')).toBeVisible()
   // 系统处理不了、转给你的已暂停缺陷,和待审核一样球在你手里,放在「需要你处理」;等待补充是球在别人手里,单独一组
   await expect(group(page, '需要你处理').getByText('补充登录模块的单元测试')).toBeVisible()
-  await expect(group(page, '需要你处理').getByText('已暂停')).toBeVisible()
+  await expect(group(page, '需要你处理').getByText('处理出错', { exact: true })).toBeVisible()
   await expect(group(page, '等对方回复').getByText('个人中心头像上传后偶尔不刷新')).toBeVisible()
   await expect(group(page, '等对方回复').getByText('等待补充').first()).toBeVisible()
   await expect(group(page, '处理中').getByText('等待补充')).toHaveCount(0)
