@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { afterEach, beforeEach, vi } from 'vitest'
-import { appName, atLeast, feishuDefectUrl, isAppPath } from './format'
+import { appName, atLeast, feishuDefectUrl, formatCost, isAppPath } from './format'
 
 describe('应用的显示名', () => {
   it('.app 路径显示成不带后缀的名字', () => {
@@ -73,4 +73,13 @@ describe('至少等一段时间(点击后的转圈不能一闪而过)', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(await caught).toBe('找不到应用')
   })
+})
+
+describe('formatCost', () => {
+  it('显示成美元,保留两位', () => {
+    expect(formatCost(0.42)).toBe('$0.42')
+    expect(formatCost(3)).toBe('$3.00')
+    expect(formatCost(0)).toBe('$0.00')
+  })
+  it('不到一分钱显示 <$0.01', () => expect(formatCost(0.003)).toBe('<$0.01'))
 })

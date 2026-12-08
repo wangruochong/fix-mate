@@ -6,6 +6,7 @@ import { actions } from '@/api/actions'
 import { appIconUrl, type AppKind } from '@/api/client'
 import { useSetup } from '@/api/queries'
 import { Spinner } from '@/components/common/feedback'
+import { formatCost } from '@/lib/format'
 import { requestNotificationPermission } from '@/lib/notify'
 import { Switch } from '@/components/common/switch'
 import { PageContainer, PageHeader } from '@/components/page'
@@ -165,7 +166,7 @@ function SettingsForm({ setup }: { setup: SetupState }) {
           desc="新缺陷到达后自动排队处理,只修到待审核,接受仍由你确认。会自动调用 Claude 产生费用。"
           below={
             saved.autoProcess && (
-              <LabeledField label={`每天最多自动处理(今天已处理 ${setup.autoToday} 个)`}>
+              <LabeledField label={`每天最多自动处理(今天已处理 ${setup.autoToday} 个,已花 ${formatCost(setup.costToday)})`}>
                 <AutoSaveInput className={`${fieldClass} w-40`} type="number" min="1" step="1" value={String(saved.autoDailyLimit)} onSave={(v) => saveInline({ autoDailyLimit: num(v) }).then(() => {})} />
               </LabeledField>
             )

@@ -303,6 +303,35 @@ describe('清单(可选的分组)', () => {
   })
 })
 
+describe('费用', () => {
+  it('每推进一步,缺陷的费用和今天的费用都增加', () => {
+    const e = blank()
+    const a = e.simulateNewDefect()
+    expect(d(e, a.id).cost).toBeUndefined()
+    expect(e.getAutoStatus().costToday).toBe(0)
+    e.step()
+    const c1 = d(e, a.id).cost!
+    expect(c1).toBeGreaterThan(0)
+    e.step()
+    expect(d(e, a.id).cost!).toBeGreaterThan(c1)
+    expect(e.getAutoStatus().costToday).toBeCloseTo(d(e, a.id).cost!, 2) // 只处理了这一个缺陷,今天的费用就是它的
+  })
+  it('过了一天,今天的费用清零,缺陷自己的累计费用保留', () => {
+    const e = blank()
+    const a = e.simulateNewDefect()
+    e.step()
+    const cost = d(e, a.id).cost
+    e.nextDay()
+    expect(e.getAutoStatus().costToday).toBe(0)
+    expect(d(e, a.id).cost).toBe(cost)
+  })
+  it('演示数据里已经有一些费用', () => {
+    const e = make()
+    expect(e.getAutoStatus().costToday).toBeGreaterThan(0)
+    expect(d(e, 'BUG-2481').cost).toBe(0.42)
+  })
+})
+
 describe('复现路径(推断)和系统通知的类别', () => {
   const toasts = (e: Engine) => {
     const list: Extract<ServerEvent, { type: 'toast' }>[] = []

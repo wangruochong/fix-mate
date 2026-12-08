@@ -160,7 +160,7 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
   }
 }
 
-/** 待复核:说明原因、给出缓存结论,并提供「立即复核」。 */
+/** 方案可能过期:说明原因、给出缓存结论,并提供「立即复核」。 */
 function RecheckCard({ defect }: { defect: Defect }) {
   return (
     <Card tone="info" id="recheck-card">
@@ -168,7 +168,7 @@ function RecheckCard({ defect }: { defect: Defect }) {
         icon={RefreshCw}
         sub={defect.cached ? `生成于 ${clock(defect.cached.at)} · 基线 ${defect.cached.baseCommit}` : undefined}
       >
-        此方案需要复核
+        方案可能已过期,需要先复核
       </CardTitle>
       <p className="opacity-90">
         该方案生成于你审核其它缺陷期间,基于较早的代码。接受前,AI 会结合<b>最新 main</b> 与下方<b>缓存结论</b>重新评估,避免与已合入的修改冲突。
@@ -204,7 +204,7 @@ function WaitingCard({ wait: w }: { wait: WaitInfo }) {
     <>
       <Card tone="info">
         <CardTitle icon={MessageCircleQuestion} sub={`第 ${w.round} / ${w.maxRounds} 轮`}>
-          等待补充信息
+          等对方补充信息
         </CardTitle>
         <p className="opacity-90">AI 判断信息不够,已在飞书评论区 @ {w.askedName} 请补充。对方回复后,AI 会自动继续;不用你守着。</p>
         <ol className="mt-3 list-decimal space-y-1 pl-5 text-[13px]">

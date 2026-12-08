@@ -20,6 +20,7 @@ export interface ListRecord {
 export const seedDefects = (): Defect[] => [
   {
     id: 'BUG-2481',
+    cost: 0.42,
     title: '登录页点击「忘记密码」无响应',
     type: 'Bug',
     priority: 'Critical',
@@ -84,6 +85,7 @@ export const seedDefects = (): Defect[] => [
   },
   {
     id: 'BUG-2462',
+    cost: 0.31,
     title: '登录失败时提示信息不准确',
     type: 'Bug',
     priority: 'Major',
@@ -127,6 +129,7 @@ export const seedDefects = (): Defect[] => [
   },
   {
     id: 'BUG-2476',
+    cost: 0.18,
     title: '弱网下订单提交可能重复扣款',
     type: 'Bug',
     priority: 'Blocker',
@@ -164,6 +167,7 @@ export const seedDefects = (): Defect[] => [
   },
   {
     id: 'TST-0933',
+    cost: 0.27,
     title: '补充登录模块的单元测试',
     type: '测试需求',
     priority: 'Major',
@@ -184,6 +188,7 @@ export const seedDefects = (): Defect[] => [
   },
   {
     id: 'BUG-2455',
+    cost: 0.55,
     title: '旧版报表导出中文乱码',
     type: '历史遗留问题',
     priority: 'Critical',
@@ -197,6 +202,7 @@ export const seedDefects = (): Defect[] => [
   },
   {
     id: 'BUG-2450',
+    cost: 0.88,
     title: '消息列表快速滚动时掉帧',
     type: 'Bug',
     priority: 'Major',
@@ -210,6 +216,7 @@ export const seedDefects = (): Defect[] => [
   },
   {
     id: 'SUG-1103',
+    cost: 0.06,
     title: '反馈入口文案不够明确',
     type: '建议',
     priority: 'Minor',

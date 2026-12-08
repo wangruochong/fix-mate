@@ -61,6 +61,7 @@ export function setupState(): SetupState {
     engineRunning: true,
     feishuUrl: '',
     autoToday: engine.getAutoStatus().today,
+    costToday: engine.getAutoStatus().costToday,
     reloaded: false,
   }
 }

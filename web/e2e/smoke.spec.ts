@@ -295,7 +295,7 @@ test('开发模式没有连真实的飞书,详情里不显示「在飞书中打�
   await expect(page.locator('a', { hasText: '在飞书中打开' })).toHaveCount(0)
 })
 
-test('待复核的缺陷必须先复核才能接受', async ({ page }) => {
+test('方案可能过期的缺陷必须先复核才能接受', async ({ page }) => {
   await row(page, '登录失败时提示信息不准确').click()
   await expect(page.getByRole('button', { name: '接受并发布' })).toBeDisabled()
   await page.getByRole('button', { name: '立即复核' }).click()
@@ -421,6 +421,40 @@ test('信息不足转给你:显示「信息不足」,继续按钮是「已补充
   await expect(target.getByTitle('已补充好,继续:重新排队')).toBeVisible()
 })
 
+test('「方案可能过期」:行上的标签和详情里的卡片用同一个说法(不再叫和「待审核」只差一个字的「待复核」)', async ({ page }) => {
+  await expect(row(page, '登录失败时提示信息不准确')).toContainText('方案可能过期')
+  await expect(row(page, '登录失败时提示信息不准确')).not.toContainText('待复核')
+  await row(page, '登录失败时提示信息不准确').click()
+  await expect(page.getByText('方案可能已过期,需要先复核')).toBeVisible()
+})
+
+test('待审核详情的信息顺序:缺陷描述 → AI 怎么理解 → 改了什么;所属清单放最后,结论摘要默认折叠', async ({ page }, testInfo) => {
+  mockOnly(testInfo)
+  await row(page, '登录页点击「忘记密码」无响应').click()
+  const top = (text: string | RegExp) => page.getByText(text).first().evaluate((el) => el.getBoundingClientRect().top + (el.closest('.overflow-auto')?.scrollTop ?? 0))
+  const desc = await top('缺陷描述')
+  const judge = await top(/^AI 判断/)
+  const repro = await top(/^复现路径/)
+  const fix = await top(/^修复方案/)
+  const lists = await top('所属清单')
+  expect(desc).toBeLessThan(judge)
+  expect(judge).toBeLessThan(repro)
+  expect(repro).toBeLessThan(fix)
+  expect(fix).toBeLessThan(lists) // 所属清单对审核没有帮助,排在最后
+  await expect(page.getByText('已分析根因并完成修复')).toHaveCount(0) // 结论摘要折叠着
+  await page.getByRole('button', { name: /结论摘要/ }).click()
+  await expect(page.getByText(/根因是/)).toBeVisible()
+  // 待审核时四步全是完成状态的进度条没有信息量,不再显示
+  await expect(page.getByText('等待你审核', { exact: true })).toHaveCount(0)
+})
+
+test('费用:顶部显示今天花了多少钱,详情里显示这个缺陷花了多少钱', async ({ page }, testInfo) => {
+  mockOnly(testInfo)
+  await expect(page.getByRole('button', { name: /自动处理已开启 · 今天 \d+\/10 · \$\d+\.\d\d/ })).toBeVisible()
+  await row(page, '登录页点击「忘记密码」无响应').click()
+  await expect(page.getByText('花费 $0.42')).toBeVisible()
+})
+
 test('转给你的缺陷,详情底部有「跳过」和「已处理好,继续」', async ({ page }, testInfo) => {
   mockOnly(testInfo)
   await row(page, '补充登录模块的单元测试').click()
@@ -441,8 +475,8 @@ test('缺陷页分四组:需要你处理、处理中、等对方回复、已处�
   await expect(group(page, '需要你处理').getByText('补充登录模块的单元测试')).toBeVisible()
   await expect(group(page, '需要你处理').getByText('处理出错', { exact: true })).toBeVisible()
   await expect(group(page, '等对方回复').getByText('个人中心头像上传后偶尔不刷新')).toBeVisible()
-  await expect(group(page, '等对方回复').getByText('等待补充').first()).toBeVisible()
-  await expect(group(page, '处理中').getByText('等待补充')).toHaveCount(0)
+  await expect(group(page, '等对方回复').getByText(/等 @张德宁 补充 · 第 1 轮/)).toBeVisible()
+  await expect(group(page, '处理中').getByText(/等 @/)).toHaveCount(0)
   await expect(group(page, '处理中').getByTitle('处理顺序').first()).toHaveText('1') // 处理中的行带处理顺序的序号
   await expect(group(page, '等对方回复').getByTitle('处理顺序')).toHaveCount(0) // 轮不到的没有序号
   await expect(group(page, '需要你处理').getByTitle('处理顺序')).toHaveCount(0)
@@ -465,14 +499,14 @@ test('等待补充:顶部提示条、详情里的多轮对话、催一下和继�
   mockOnly(testInfo)
   await expect(page.getByRole('note', { name: '等待补充提示' })).toContainText(/2 个缺陷在等 (@张德宁、@李辰|@李辰、@张德宁) 补充信息/)
   await row(page, '消息推送点击后跳转到错误页面').click()
-  await expect(page.getByText('等待补充信息')).toBeVisible()
+  await expect(page.getByText('等对方补充信息')).toBeVisible()
   await expect(page.getByText('第 2 / 3 轮')).toBeVisible()
   await expect(page.getByText('打开的是首页,期望是订单详情。好像是订单类的推送。')).toBeVisible() // 上一轮对方的回复还在
   await page.getByRole('button', { name: '催一下' }).click()
   await expect(page.getByText('还在等你补充').first()).toBeVisible()
   await page.getByRole('button', { name: '继续处理' }).click()
   await page.keyboard.press('Escape') // 关掉详情,侧栏打开时背后的列表读不到
-  await expect(row(page, '消息推送点击后跳转到错误页面')).not.toContainText('等待补充')
+  await expect(row(page, '消息推送点击后跳转到错误页面')).not.toContainText('等对方回复')
 })
 
 test('新缺陷自动处理;AI 觉得信息不足就 @ 创建人,对方补充后继续', async ({ page }, testInfo) => {
@@ -489,7 +523,7 @@ test('新缺陷自动处理;AI 觉得信息不足就 @ 创建人,对方补充后
   await page.getByRole('button', { name: '对方回复但不够' }).click() // 信息仍不够:进入第 2 轮
   await expect(waiting.getByText('第 2 轮').first()).toBeVisible()
   await page.getByRole('button', { name: '对方已补充' }).click()
-  await expect(row(page, '弱网下订单提交可能重复扣款')).not.toContainText('等待补充') // 回到队列里继续处理
+  await expect(row(page, '弱网下订单提交可能重复扣款')).not.toContainText('等对方回复') // 回到队列里继续处理
 })
 
 test('设置里的「自动处理」:总开关、每天上限、信息不足时 @ 创建人', async ({ page }, testInfo) => {

@@ -16,6 +16,7 @@ import type { Defect } from '@/types/defect'
 import type { DefectList } from '@/types/list'
 import { isUndone } from '@/types/defect'
 import { continueLabel } from '@/lib/defect'
+import { formatCost } from '@/lib/format'
 import { groupDefects, listPinInfo, rowExtra, waitingBanner } from '@/lib/work'
 import { useUi } from '@/store/ui'
 
@@ -91,7 +92,7 @@ function DefectRow({ defect: d, index }: { defect: Defect; index?: number }) {
           <span className="font-mono text-xs text-muted-foreground">{d.id}</span>
           <PriorityDot priority={d.priority} />
           <PinTag defect={d} />
-          {d.state === 'review' && d.needsRecheck && <Tag tone="warn">待复核</Tag>}
+          {d.state === 'review' && d.needsRecheck && <Tag tone="warn" title="方案生成于你审核其它缺陷期间,基于较早的代码,接受前要先复核">方案可能过期</Tag>}
         </div>
         <div className="my-0.5 truncate text-[14.5px] font-semibold">{d.title}</div>
         <div className="truncate text-xs text-faint">
@@ -339,11 +340,11 @@ export function DefectsPage() {
         <button
           type="button"
           onClick={() => go('settings')}
-          title="去设置里调整自动处理"
+          title="今天已处理的个数、花在 Claude 上的费用。点击去设置里调整自动处理"
           className={cn('inline-flex h-8 flex-none items-center gap-1.5 rounded-md px-2.5 text-[12.5px] hover:bg-primary-soft', autoOn ? 'bg-subtle text-muted-foreground' : 'bg-warning-soft text-warning')}
         >
           <Zap className="size-3.5" />
-          {autoOn ? `自动处理已开启 · 今天 ${setup?.autoToday ?? 0}/${settings?.autoDailyLimit ?? 10}` : '自动处理已关闭'}
+          {autoOn ? `自动处理已开启 · 今天 ${setup?.autoToday ?? 0}/${settings?.autoDailyLimit ?? 10} · ${formatCost(setup?.costToday ?? 0)}` : `自动处理已关闭 · 今天已花 ${formatCost(setup?.costToday ?? 0)}`}
         </button>
         <ListFilter lists={lists} defects={defects} current={filter} undone={undone} />
       </div>

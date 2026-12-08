@@ -3,11 +3,29 @@ import { useState } from 'react'
 import { cn } from 'cn'
 import { Card, CardTitle, Mono } from '@/components/common/feedback'
 import { Rich } from '@/components/common/rich'
-import { Stepper } from '@/components/common/stepper'
 import { Tag } from '@/components/common/tag'
 import type { Fix, FixFile, Repro } from '@/types/defect'
 
 const chip = 'inline-flex h-7 items-center gap-1.5 rounded-md bg-subtle px-2.5 text-[12.5px] text-muted-foreground'
+
+/** 结论摘要是缓存起来给后续缺陷参考的,对审核这一个缺陷不是必须看的,默认折叠。 */
+function ConclusionNote({ conclusion }: { conclusion: Fix['conclusion'] }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="mt-3 rounded-lg border border-dashed bg-panel-2 px-3 py-2 text-[13px] text-muted-foreground">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex w-full items-center gap-1.5 text-left">
+        <ChevronRight className={cn('size-3.5 text-faint transition-transform', open && 'rotate-90')} />
+        <b className="text-foreground">结论摘要</b>
+        <span className="text-xs text-faint">(已缓存,供后续缺陷参考)</span>
+      </button>
+      {open && (
+        <div className="mt-1.5">
+          <Rich text={conclusion} />
+        </div>
+      )}
+    </div>
+  )
+}
 
 /** 复现路径:AI 读代码推断出来的,没有实际运行,所以一直带着「推断,未实际运行」的标注。 */
 function ReproCard({ repro }: { repro: Repro }) {
@@ -50,8 +68,6 @@ export function FixCards({ fix }: { fix: Fix }) {
 
       {fix.repro && <ReproCard repro={fix.repro} />}
 
-      <Stepper cur={3} />
-
       <Card>
         <CardTitle icon={Layers} sub={`${fix.files.length} 个文件 · +${additions} −${deletions}`}>
           修复方案
@@ -71,10 +87,7 @@ export function FixCards({ fix }: { fix: Fix }) {
           <span className={cn(chip, 'font-mono text-xs')}>{fix.commit}</span>
           <span className={chip}>基于 main</span>
         </div>
-        <div className="mt-3 rounded-lg border border-dashed bg-panel-2 px-3 py-2.5 text-[13px] text-muted-foreground">
-          <b className="text-foreground">结论摘要</b>(已缓存,供后续缺陷参考):
-          <Rich text={fix.conclusion} />
-        </div>
+        <ConclusionNote conclusion={fix.conclusion} />
         {fix.files.map((f, i) => (
           <FileDiff key={f.name} file={f} defaultOpen={i === 0} />
         ))}

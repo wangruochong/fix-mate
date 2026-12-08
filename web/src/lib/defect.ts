@@ -5,7 +5,7 @@ export const STATE_LABEL: Record<DefectState, string> = {
   review: '待审核',
   paused: '已暂停',
   analyzing: 'AI 处理中',
-  waiting_reply: '等待补充',
+  waiting_reply: '等对方回复',
   queued: '排队中',
   passed: '已跳过',
   accepted: '已接受',

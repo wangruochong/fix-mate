@@ -98,6 +98,8 @@ export interface SetupState {
   feishuUrl: string
   /** 今天已自动开始处理的缺陷数(和 settings.autoDailyLimit 一起显示额度) */
   autoToday: number
+  /** 今天花在 Claude 上的费用(美元),所有缺陷合计 */
+  costToday: number
   /** 这次保存让引擎重新装配了(只在保存设置的返回里有意义),界面据此提示一句 */
   reloaded: boolean
 }

@@ -157,6 +157,8 @@ export interface Defect {
   pinned?: boolean
   /** waiting_reply 时的等待信息 */
   wait?: WaitInfo
+  /** 这个缺陷到目前为止花在 Claude 上的费用(美元),判断和修复累计。后端取自 Claude 返回的 total_cost_usd */
+  cost?: number
   /** 缺陷的创建人(飞书里「报告人」常常是空的,创建人才有值) */
   creatorName?: string
   /** 被插队打断后恢复时,已把临时分支同步到最新 main */

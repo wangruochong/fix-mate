@@ -60,6 +60,8 @@ export class Engine {
   private autoOn = true
   private autoLimit = 10
   private autoToday = 0
+  /** 今天已花的费用(美元) */
+  private costToday = 0
   private askCreator = true
   /** 用户手动「继续处理」/ 对方回复后继续的缺陷:不受总开关和每日额度限制 */
   private forced = new Set<string>()
@@ -86,6 +88,7 @@ export class Engine {
     this.forced.clear()
     this.nudgedAt.clear()
     this.autoToday = 0
+    this.costToday = this.blank ? 0 : 0.73 // 演示数据里今天已经花了一点
     this.tick()
   }
 
@@ -195,7 +198,7 @@ export class Engine {
   }
 
   getAutoStatus() {
-    return { on: this.autoOn, today: this.autoToday, limit: this.autoLimit, askCreator: this.askCreator }
+    return { on: this.autoOn, today: this.autoToday, limit: this.autoLimit, askCreator: this.askCreator, costToday: this.costToday }
   }
 
   setAutoProcess(on: boolean) {
@@ -216,6 +219,7 @@ export class Engine {
   /** 模拟过了一天:额度重置,因额度用完留在队列里的缺陷继续处理。 */
   nextDay() {
     this.autoToday = 0
+    this.costToday = 0
     this.tick()
   }
 
@@ -571,6 +575,10 @@ export class Engine {
     for (const d of this.defects.filter((x) => x.state === 'analyzing')) {
       d.step = (d.step ?? 0) + 1
       changed = true
+      // 每推进一步花一点钱(真实后端取自 Claude 返回的 total_cost_usd)
+      const spent = 0.05 + this.random() * 0.15
+      d.cost = Math.round(((d.cost ?? 0) + spent) * 100) / 100
+      this.costToday = Math.round((this.costToday + spent) * 100) / 100
       if (d.type === '建议' && d.step >= 1) {
         d.state = 'passed'
         d.outcome = {

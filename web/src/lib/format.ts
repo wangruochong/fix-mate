@@ -31,6 +31,9 @@ export function timeAgo(iso: string, now = Date.now()) {
 }
 
 /** 时分,如 14:05。 */
+/** 费用(美元)显示成 $0.42;不到一分钱显示 <$0.01。 */
+export const formatCost = (usd: number) => (usd > 0 && usd < 0.005 ? '<$0.01' : `$${usd.toFixed(2)}`)
+
 export const clock = (iso: string) =>
   new Date(iso).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
 

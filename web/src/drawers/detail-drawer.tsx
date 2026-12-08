@@ -7,7 +7,7 @@ import { Drawer } from '@/components/drawer'
 import { Button } from '@/components/ui/button'
 import { PinButton } from '@/components/pin-button'
 import { ProcessNowButton } from '@/components/process-now-button'
-import { feishuDefectUrl, timeAgo } from '@/lib/format'
+import { feishuDefectUrl, formatCost, timeAgo } from '@/lib/format'
 import { useUi } from '@/store/ui'
 import { ActionBar } from './detail/action-bar'
 import { ListBox } from './detail/list-box'
@@ -63,15 +63,15 @@ export function DetailDrawer() {
                   <Tag>{defect.type}</Tag>
                   {defect.creatorName ? <Tag>创建人 {defect.creatorName}</Tag> : defect.reporter && <Tag>报告人 {defect.reporter}</Tag>}
                   <Tag>{timeAgo(defect.createdAt)}</Tag>
+                  {defect.cost !== undefined && <Tag title="到目前为止花在 Claude 上的费用(判断和修复累计)">花费 {formatCost(defect.cost)}</Tag>}
                 </div>
               </div>
 
-              <div className="flex flex-col gap-[9px] rounded-lg border bg-panel-2 px-[15px] py-[13px]">
+              {/* 需求和版本只是背景信息,不用卡片占位置 */}
+              <div className="flex flex-col gap-1.5 px-0.5">
                 <MetaRow label="关联需求" value={defect.requirement} />
                 <MetaRow label="规划版本" value={defect.version} />
               </div>
-
-              <ListBox defect={defect} lists={lists} />
 
               <Card>
                 <CardTitle icon={MessageSquare} sub="来自飞书">
@@ -81,6 +81,9 @@ export function DetailDrawer() {
               </Card>
 
               <StateBody defect={defect} defects={defects} />
+
+              {/* 所属清单对审核没有帮助,放在最后 */}
+              <ListBox defect={defect} lists={lists} />
             </div>
           </div>
 
