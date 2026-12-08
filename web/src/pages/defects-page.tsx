@@ -251,9 +251,13 @@ export function DefectsPage() {
   /** 缺陷在哪个分组里 */
   const groupOf = (defectId: string) => GROUPS.find((_, i) => [g.needsYou, g.working, g.waiting, g.done][i].some((d) => d.id === defectId))?.id
 
-  /** 滚动到目标:标题或行刚好在固定工具条下面(列表太短滚不到那么高时,滚到底为止)。目标所在的分组折叠着就先展开。 */
+  /**
+   * 滚动到目标:标题或行刚好在固定工具条下面(列表太短滚不到那么高时,滚到底为止)。
+   * 目标是某一个缺陷(搜索选中、点「查看」)而它所在的分组折叠着,就先展开再滚动,否则看不到它;
+   * 目标只是一个分组(点导航)时只滚动到标题,不改折叠状态,折叠是用户自己的决定。
+   */
   const scrollTo = (target: { kind: 'row' | 'group'; id: string }) => {
-    const groupId = target.kind === 'group' ? target.id : groupOf(target.id)
+    const groupId = target.kind === 'row' ? groupOf(target.id) : undefined
     if (groupId && !isOpen(groupId)) {
       pending.current = target
       setOpen((o) => ({ ...o, [groupId]: true }))
@@ -273,7 +277,7 @@ export function DefectsPage() {
   useEffect(() => {
     const target = pending.current
     if (!target) return
-    const groupId = target.kind === 'group' ? target.id : groupOf(target.id)
+    const groupId = target.kind === 'row' ? groupOf(target.id) : undefined
     if (groupId && !isOpen(groupId)) return
     pending.current = null
     requestAnimationFrame(() => scrollTo(target))

@@ -132,9 +132,11 @@ test('左侧分组导航:点一个分组,列表滚动到它的标题;空分组�
   // 后面的分组下面没有足够的内容,滚不到顶部:尽量滚,导航仍然会高亮它
   await nav4.getByRole('button', { name: /^等对方回复/ }).click()
   await expect(nav4.getByRole('button', { name: /^等对方回复/ })).toHaveAttribute('aria-current', 'true')
-  // 折叠着的已处理:先展开再滚动
+  // 点导航只滚动到标题,不改折叠状态:折叠着的已处理仍然折叠着(折叠是用户自己的决定)
   await nav4.getByRole('button', { name: /^已处理/ }).click()
-  await expect(page.locator('#group-done [id^="row-"]').first()).toBeVisible()
+  await expect(nav4.getByRole('button', { name: /^已处理/ })).toHaveAttribute('aria-current', 'true')
+  await expect(group(page, '已处理').getByRole('button', { name: '展开已处理' })).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.locator('#group-done [id^="row-"]')).toHaveCount(0)
 })
 
 test('分组导航的位置:宽窗口挂在内容左边,标题、搜索框和列表对齐同一条左边线;窄窗口改成一排小标签', async ({ page }) => {
