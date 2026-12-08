@@ -759,6 +759,46 @@ test('地址里带 ?defect=BUG-xxxx 直接打开那个缺陷的详情,并把参�
   expect(new URL(page.url()).search).toBe('')
 })
 
+test('统计页:左侧导航进入,有指标卡、每周柱状图、漏斗、按类型、拒绝和跳过的原因', async ({ page }, testInfo) => {
+  mockOnly(testInfo)
+  await nav(page, '统计').click()
+  await expect(page.getByRole('heading', { name: '统计' })).toBeVisible()
+  for (const label of ['接受率', '每个被接受缺陷的花费', '方案就绪(中位)', '等你审核(中位)']) await expect(page.getByText(label, { exact: true }).first()).toBeVisible()
+  await expect(page.getByText(/\d+ \/ \d+ 个已审核的方案/)).toBeVisible() // 接受率带分子分母
+  await expect(page.getByRole('img', { name: '每周收到的缺陷柱状图' })).toBeVisible()
+  await expect(page.getByText('处理漏斗')).toBeVisible()
+  await expect(page.getByText('按缺陷类型')).toBeVisible()
+  await expect(page.getByText('拒绝的原因')).toBeVisible()
+  await expect(page.getByText('跳过的原因')).toBeVisible()
+  await expect(page.getByText('等对方回复', { exact: true })).toBeVisible()
+})
+
+test('统计页:默认近 90 天;切换时间范围和规划版本,数字跟着变', async ({ page }, testInfo) => {
+  mockOnly(testInfo)
+  await nav(page, '统计').click()
+  const received = async () => Number(((await page.getByText(/收到 \d+ 个缺陷/).textContent()) ?? '').match(/收到 (\d+) 个缺陷/)![1])
+  await expect(page.getByRole('radio', { name: '近 90 天' })).toHaveAttribute('aria-checked', 'true')
+  const d90 = await received()
+  await page.getByRole('radio', { name: '近 7 天' }).click()
+  await expect(page.getByRole('radio', { name: '近 7 天' })).toHaveAttribute('aria-checked', 'true')
+  await expect.poll(received).toBeLessThan(d90)
+  await page.getByRole('radio', { name: '全部' }).click()
+  await expect.poll(received).toBeGreaterThanOrEqual(d90)
+  const all = await received()
+  await page.getByLabel('规划版本').selectOption('v3.7.2') // 发版那一周缺陷多,按版本看
+  await expect(page.getByText(/只看 v3\.7\.2/)).toBeVisible()
+  await expect.poll(received).toBeLessThan(all)
+})
+
+test('统计页:样本少时,百分比旁边提醒「样本较少,仅供参考」,数字本身不隐藏', async ({ page }, testInfo) => {
+  mockOnly(testInfo)
+  await nav(page, '统计').click()
+  await page.getByRole('radio', { name: '近 7 天' }).click()
+  await page.getByLabel('规划版本').selectOption('v3.7.1') // 范围小,已审核的方案很少
+  await expect(page.getByText('样本较少,仅供参考')).toBeVisible()
+  await expect(page.getByText(/\d+ \/ \d+ 个已审核的方案/)).toBeVisible()
+})
+
 test('300 条缺陷:搜索和编辑清单仍然流畅', async ({ page }) => {
   await page.getByRole('button', { name: '批量生成 300 条' }).click()
   await page.waitForTimeout(500)

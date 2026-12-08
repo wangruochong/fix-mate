@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { OtaState } from '@/types/events'
 
-export type View = 'work' | 'settings' | 'onboard'
+export type View = 'work' | 'stats' | 'settings' | 'onboard'
 
 export type DrawerState =
   | { kind: 'detail'; defectId: string }

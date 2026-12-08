@@ -355,6 +355,60 @@ describe('每天最多花费', () => {
   })
 })
 
+describe('统计', () => {
+  it('演示数据有约 90 天的历史,含发版周的突发,版本列表新的在前', () => {
+    const e = make()
+    const st = e.getStats('90d')
+    expect(st.totals.received).toBeGreaterThan(60)
+    expect(st.versions).toEqual(expect.arrayContaining(['v3.8.0', 'v3.7.2', 'v3.7.1']))
+    const busiest = Math.max(...st.weekly.map((w) => w.received))
+    expect(busiest).toBeGreaterThanOrEqual(25) // 发版那一周几十个
+    expect(st.weekly.some((w) => w.received <= 2)).toBe(true) // 平时很少
+  })
+  it('空引擎没有数据,不报错', () => {
+    const st = blank().getStats('all')
+    expect(st.totals.received).toBe(0)
+    expect(st.acceptRate).toEqual({ accepted: 0, reviewed: 0 })
+  })
+  it('按版本筛选只统计这个版本的缺陷,可选的版本列表不变', () => {
+    const e = make()
+    const all = e.getStats('all')
+    const v = e.getStats('all', 'v3.7.2')
+    expect(v.totals.received).toBeLessThan(all.totals.received)
+    expect(v.totals.received).toBeGreaterThan(0)
+    expect(v.versions).toEqual(all.versions)
+  })
+  it('现在的缺陷也会统计进去:拒绝一个,拒绝数加一,原因类别算进分布', () => {
+    const e = make()
+    const before = e.getStats('30d')
+    e.reject('BUG-2481', { keepChanges: false, category: 'misread' })
+    const after = e.getStats('30d')
+    expect(after.totals.rejected).toBe(before.totals.rejected + 1)
+    expect(after.rejectReasons.find((r) => r.category === 'misread')!.count).toBe((before.rejectReasons.find((r) => r.category === 'misread')?.count ?? 0) + 1)
+  })
+  it('新缺陷走完流程:到达、判断、出方案、被你跳过,各个时间点都记下了', () => {
+    const e = blank()
+    const a = e.simulateNewDefect()
+    steps(e, 3) // 进入待审核
+    e.pass(a.id, { category: 'later' })
+    const st = e.getStats('7d')
+    expect(st.totals).toMatchObject({ received: 1, assessed: 1, fixable: 1, withFix: 1, passedByYou: 1 })
+    expect(st.acceptRate).toEqual({ accepted: 0, reviewed: 1 }) // 你跳过的方案算已审核
+    expect(st.durations.toReadyMedianMin).not.toBeNull()
+    expect(st.durations.reviewWaitMedianMin).not.toBeNull()
+    expect(st.cost.total).toBeGreaterThan(0)
+  })
+  it('等待补充的统计:@ 的次数、补充后继续、超时', () => {
+    const e = blank()
+    const [a, b] = [e.simulateNewDefect(), e.simulateNewDefect()]
+    e.simulateNeedsInfo(a.id)
+    e.simulateReply(a.id, true)
+    e.simulateNeedsInfo(b.id)
+    e.simulateTimeout(b.id)
+    expect(e.getStats('7d').waiting).toMatchObject({ asked: 2, resumed: 1, timedOut: 1 })
+  })
+})
+
 describe('费用', () => {
   it('每推进一步,缺陷的费用和今天的费用都增加', () => {
     const e = blank()
@@ -808,6 +862,12 @@ describe('假接口', () => {
     const res = await fetch('http://localhost/api/lists/L-9999', { method: 'DELETE' })
     expect(res.status).toBe(400)
     expect(((await res.json()) as { message: string }).message).toBe('清单不存在:L-9999')
+  })
+  it('接口:GET /api/stats 按范围和版本返回', async () => {
+    const res = await fetch('http://localhost/api/stats?range=all&version=v3.7.1')
+    const st = (await res.json()) as { version: string; totals: { received: number } }
+    expect(st.version).toBe('v3.7.1')
+    expect(st.totals.received).toBeGreaterThan(0)
   })
   it('批量生成缺陷', async () => {
     await post('/dev/bulk', { count: 300 })

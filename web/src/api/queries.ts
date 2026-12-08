@@ -4,6 +4,7 @@ import type { Defect } from '@/types/defect'
 import type { AppNotification } from '@/types/events'
 import type { DefectList } from '@/types/list'
 import type { SetupState } from '@/types/settings'
+import type { Stats, StatsRange } from '@/types/stats'
 import { ApiError, api } from './client'
 
 export const defectsQuery = queryOptions({
@@ -25,6 +26,14 @@ export const setupQuery = queryOptions({
   queryKey: ['setup'],
   queryFn: () => api<SetupState>('/setup'),
 })
+
+/** 统计页的数据:按时间范围和规划版本由后端汇总好返回。 */
+export const statsQuery = (range: StatsRange, version?: string) =>
+  queryOptions({
+    queryKey: ['stats', range, version ?? ''],
+    queryFn: () => api<Stats>(`/stats?range=${range}${version ? `&version=${encodeURIComponent(version)}` : ''}`),
+  })
+export const useStats = (range: StatsRange, version?: string) => useQuery(statsQuery(range, version))
 
 export const useDefects = () => useQuery(defectsQuery)
 export const useSetup = () => useQuery(setupQuery)

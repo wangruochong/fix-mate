@@ -3,6 +3,7 @@ import { fakeDefects } from './bulk'
 import { engine } from './engine'
 import * as setup from './setup'
 import type { PassCategory, RejectCategory } from '@/types/defect'
+import type { StatsRange } from '@/types/stats'
 import type { AppSettings } from '@/types/settings'
 
 /** 模拟网络延迟,让加载状态也能被看到。 */
@@ -59,6 +60,12 @@ export const handlers = [
   http.get('*/api/lists', async () => {
     await delay(LATENCY)
     return HttpResponse.json(engine.getLists())
+  }),
+  http.get('*/api/stats', async ({ request }) => {
+    await delay(LATENCY)
+    const url = new URL(request.url)
+    const range = (url.searchParams.get('range') ?? '90d') as StatsRange
+    return HttpResponse.json(engine.getStats(range, url.searchParams.get('version') || undefined))
   }),
   http.get('*/api/notifications', async () => {
     await delay(LATENCY)

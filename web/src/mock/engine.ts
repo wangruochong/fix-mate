@@ -3,6 +3,9 @@ import { PASS_CATEGORY_LABEL } from '@/lib/defect'
 import type { AppNotification, NotificationKind, OtaState, ServerEvent, SystemNotifyKind } from '@/types/events'
 import type { DefectList } from '@/types/list'
 import { MAX_MENTIONS, mentionCount } from '@/lib/work'
+import { computeStats } from '@/lib/stats'
+import type { StatOutcome, StatRecord, Stats, StatsRange } from '@/types/stats'
+import { seedStatRecords } from './stats-seed'
 import { seedDefects, seedLists, seedPins, type ListRecord } from './seed'
 
 /** AI 每推进一步的间隔。 */
@@ -28,6 +31,7 @@ interface OtaWaiter {
   onDone: (version: string) => void
 }
 const OTA_BUILD_MS = 1800
+const MIN_MS = 60_000
 
 /** 模拟里「我」的名字:创建人是我时不 @,直接转给我手动处理。 */
 const ME = '王若冲'
@@ -87,6 +91,9 @@ export class Engine {
   /** OTA 通道:最多 1 个在打 + 1 个在等 */
   private ota: { running: OtaJob | null; waiting: OtaJob | null } = { running: null, waiting: null }
   private otaSeq = 0
+  /** 统计用:历史上已经处理完的缺陷(不在缺陷页里出现),和引擎运行中记下的时间点 */
+  private hist: StatRecord[] = []
+  private marks = new Map<string, Partial<Pick<StatRecord, 'assessedAt' | 'fixable' | 'readyAt' | 'resolvedAt'> & { errors: number; resumed: boolean }>>()
   /** 实际打了几次包(测试用:并入等待中的包不会多打) */
   otaBuilds = 0
 
@@ -113,6 +120,8 @@ export class Engine {
     this.ota = { running: null, waiting: null }
     this.otaSeq = 0
     this.otaBuilds = 0
+    this.hist = this.blank ? [] : seedStatRecords(this.now())
+    this.marks.clear()
     this.autoToday = 0
     this.costToday = this.blank ? 0 : 0.73 // 演示数据里今天已经花了一点
     this.tick()
@@ -254,6 +263,49 @@ export class Engine {
     this.tick()
   }
 
+  /** 记下一个缺陷处理中的时间点(统计用)。已经记过的不覆盖。 */
+  private mark(id: string, patch: NonNullable<ReturnType<typeof this.marks.get>>) {
+    const cur = this.marks.get(id) ?? {}
+    for (const [k, v] of Object.entries(patch)) if (!(k in cur)) (cur as Record<string, unknown>)[k] = v
+    this.marks.set(id, cur)
+  }
+
+  /** 缺陷现在的情况换成一条统计记录。没记过时间点的(演示数据)按到达时间往后推一个合理的值。 */
+  private statRecordOf(d: Defect): StatRecord {
+    const m = this.marks.get(d.id) ?? {}
+    const arrivedAt = Date.parse(d.createdAt)
+    const o = d.outcome
+    const outcome: StatOutcome =
+      o?.kind === 'accepted' ? 'accepted'
+      : o?.kind === 'rejected' ? 'rejected'
+      : o?.kind === 'passed' ? (!o.auto ? 'passedByYou' : o.category === 'ai_unfixable' ? 'passedByAi' : 'passedTimeout')
+      : 'inProgress'
+    const assessed = m.assessedAt ?? (d.fix || (d.step ?? 0) >= 1 || o?.kind === 'passed' ? arrivedAt + 5 * MIN_MS : undefined)
+    return {
+      id: d.id,
+      type: d.type,
+      version: d.version,
+      arrivedAt,
+      assessedAt: assessed,
+      fixable: m.fixable ?? (o?.kind === 'passed' && o.category === 'ai_unfixable' ? false : d.fix || (d.step ?? 0) >= 1 ? true : undefined),
+      readyAt: m.readyAt ?? (d.fix ? arrivedAt + 20 * MIN_MS : undefined),
+      resolvedAt: m.resolvedAt ?? (outcome === 'inProgress' ? undefined : arrivedAt + 3 * 60 * MIN_MS),
+      outcome,
+      rejectCategory: o?.kind === 'rejected' ? o.category : undefined,
+      passCategory: o?.kind === 'passed' ? o.category : undefined,
+      cost: d.cost ?? 0,
+      errors: m.errors ?? (d.pause?.reason === 'error' ? 1 : 0),
+      asked: !!d.wait,
+      mentions: d.wait ? mentionCount(d.wait) : 0,
+      resumed: !!m.resumed,
+    }
+  }
+
+  /** 统计页的数据:历史记录加上现在所有缺陷,按范围和版本汇总。 */
+  getStats(range: StatsRange, version?: string): Stats {
+    return computeStats([...this.hist, ...this.defects.map((d) => this.statRecordOf(d))], { range, version, now: this.now() })
+  }
+
   markAllRead() {
     this.notifications.forEach((n) => (n.unread = false))
     this.changed()
@@ -387,6 +439,7 @@ export class Engine {
     const d = this.defect(id)
     if (d.state !== 'analyzing' && d.state !== 'queued') throw new Error('只有处理中或排队中的缺陷会出错')
     this.pause(d, 'user', note, 'error')
+    this.marks.set(id, { ...this.marks.get(id), errors: (this.marks.get(id)?.errors ?? 0) + 1 })
     this.notify(`${id} 处理出错,需要你处理`, note, 'warn', id, false, 'needs_you')
     this.tick()
   }
@@ -405,6 +458,7 @@ export class Engine {
     const d = this.defect(id)
     if (!input.category) throw new Error('请选择拒绝的原因类别')
     d.state = 'rejected'
+    this.mark(d.id, { resolvedAt: this.now() })
     d.outcome = { kind: 'rejected', category: input.category, keepChanges: input.keepChanges, reason: input.reason?.trim() || undefined }
     this.notify(`已拒绝 ${id}`, input.keepChanges ? 'AI 修改已保留到工作区' : 'AI 修改已丢弃', 'skip')
     this.tick()
@@ -416,6 +470,7 @@ export class Engine {
     const label = PASS_CATEGORY_LABEL[input.category]
     const reason = input.reason?.trim() || label
     d.state = 'passed'
+    this.mark(d.id, { resolvedAt: this.now() })
     d.outcome = { kind: 'passed', auto: false, category: input.category, reason }
     this.notify(`已跳过 ${id}`, reason, 'skip')
     this.tick()
@@ -425,6 +480,7 @@ export class Engine {
   reprocess(id: string) {
     const d = this.defect(id)
     if (d.state !== 'passed' && d.state !== 'rejected') throw new Error('只有已跳过或已拒绝的缺陷可以重新处理')
+    this.marks.delete(id) // 重新处理等于重新开始,之前的时间点作废
     d.state = 'queued'
     d.outcome = undefined
     d.fix = undefined
@@ -489,6 +545,7 @@ export class Engine {
       n++
       if (n === 7) {
         d.state = 'accepted'
+        this.mark(d.id, { resolvedAt: this.now() })
         d.needsRecheck = undefined
         d.outcome = { kind: 'accepted', ota, commit: d.fix!.commit }
         this.mainRev++
@@ -600,10 +657,12 @@ export class Engine {
     if (enough) {
       d.state = 'queued'
       d.step = 0
+      this.mark(id, { resumed: true })
       this.forced.add(id)
       this.notify(`${w.askedName} 已回复,继续处理 ${id}`, d.title, 'new', id, false, 'replied')
     } else if (mentionCount(w) >= MAX_MENTIONS) {
       d.state = 'passed'
+      this.mark(d.id, { resolvedAt: this.now() })
       d.outcome = { kind: 'passed', auto: true, category: 'ask_exhausted', reason: `已 @ ${MAX_MENTIONS} 次,信息仍然不足,自动跳过。可以直接联系 ${w.askedName} 后再手动重新处理。` }
       this.notify(`AI 已跳过 ${id}`, `已 @ ${MAX_MENTIONS} 次仍然信息不足`, 'skip', id)
     } else {
@@ -622,6 +681,7 @@ export class Engine {
   simulateTimeout(id: string) {
     const { d } = this.waiting(id)
     d.state = 'passed'
+    this.mark(d.id, { resolvedAt: this.now() })
     d.outcome = { kind: 'passed', auto: true, category: 'timeout', reason: `等了 ${WAIT_DAYS} 天没有回复,自动跳过。可以联系创建人后再手动重新处理。` }
     this.notify(`AI 已跳过 ${id}`, `等了 ${WAIT_DAYS} 天没人回复`, 'skip', id)
     this.tick()
@@ -632,6 +692,7 @@ export class Engine {
     const { d } = this.waiting(id)
     d.state = 'queued'
     d.step = 0
+    this.mark(id, { resumed: true })
     this.forced.add(id)
     this.notify(`不等了,继续处理 ${id}`, '会用现有的信息重新判断', 'new', id, true)
     this.tick()
@@ -663,12 +724,14 @@ export class Engine {
     for (const d of this.defects.filter((x) => x.state === 'analyzing')) {
       d.step = (d.step ?? 0) + 1
       changed = true
+      if (d.step >= 1) this.mark(d.id, { assessedAt: this.now(), fixable: d.type !== '建议' })
       // 每推进一步花一点钱(真实后端取自 Claude 返回的 total_cost_usd)
       const spent = 0.05 + this.random() * 0.15
       d.cost = Math.round(((d.cost ?? 0) + spent) * 100) / 100
       this.costToday = Math.round((this.costToday + spent) * 100) / 100
       if (d.type === '建议' && d.step >= 1) {
         d.state = 'passed'
+        this.mark(d.id, { resolvedAt: this.now() })
         d.outcome = {
           kind: 'passed',
           auto: true,
@@ -678,6 +741,7 @@ export class Engine {
         this.notify(`AI 已跳过 ${d.id}`, '不是可通过改代码解决的确定问题', 'skip', d.id)
       } else if (d.step >= 3) {
         d.state = 'review'
+        this.mark(d.id, { readyAt: this.now() })
         d.rebased = undefined
         d.fix ??= this.generateFix(d)
         // 方案可能过期:和另一个待审核的方案改了同一个文件。那个方案一旦被接受,这个方案基于的代码就变了,接受前要先复核

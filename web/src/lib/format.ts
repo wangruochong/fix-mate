@@ -31,6 +31,18 @@ export function timeAgo(iso: string, now = Date.now()) {
 }
 
 /** 时分,如 14:05。 */
+/** 时长(分钟)说成人话:不到 1 分钟、12 分钟、3 小时 20 分钟、2 天 4 小时。null 显示一个横线。 */
+export function formatDuration(minutes: number | null): string {
+  if (minutes === null) return '—'
+  const m = Math.round(minutes)
+  if (m < 1) return '不到 1 分钟'
+  if (m < 60) return `${m} 分钟`
+  const h = Math.floor(m / 60)
+  if (h < 24) return m % 60 ? `${h} 小时 ${m % 60} 分钟` : `${h} 小时`
+  const d = Math.floor(h / 24)
+  return h % 24 ? `${d} 天 ${h % 24} 小时` : `${d} 天`
+}
+
 /** 费用(美元)显示成 $0.42;不到一分钱显示 <$0.01。 */
 export const formatCost = (usd: number) => (usd > 0 && usd < 0.005 ? '<$0.01' : `$${usd.toFixed(2)}`)
 

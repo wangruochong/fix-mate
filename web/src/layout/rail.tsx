@@ -1,4 +1,4 @@
-import { Bell, Bug, Settings, type LucideIcon } from 'lucide-react'
+import { BarChart3, Bell, Bug, Settings, type LucideIcon } from 'lucide-react'
 import { cn } from 'cn'
 import { actions } from '@/api/actions'
 import { useAppData, useNotifications } from '@/api/queries'
@@ -70,7 +70,7 @@ function Notifications() {
   )
 }
 
-/** 左侧竖栏:缺陷一个主页签(上面的数字是要你处理的个数,搜索在缺陷页里),下方一条横线,线下是通知和设置。清单是缺陷页里的可选筛选,没有单独的页签。 */
+/** 左侧竖栏:缺陷(上面的数字是要你处理的个数,搜索在缺陷页里)和统计两个主页签,下方一条横线,线下是通知和设置。清单是缺陷页里的可选筛选,没有单独的页签。 */
 export function Rail() {
   const view = useUi((s) => s.view)
   const go = useUi((s) => s.go)
@@ -84,6 +84,7 @@ export function Rail() {
         F
       </div>
       {tab('work', '缺陷', Bug, needsYouCount(defects))}
+      {tab('stats', '统计', BarChart3)}
       <div className="my-2 h-px w-[34px] bg-border" />
       <Notifications />
       {tab('settings', '设置', Settings)}
