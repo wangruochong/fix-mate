@@ -1,4 +1,4 @@
-import { Bell, Bot, Code2, FolderOpen, GitCompare, MessageCircleQuestion, MessageSquare, Plus, RefreshCw, Rocket, Trash2, User, Zap } from 'lucide-react'
+import { Bell, BellRing, Bot, Code2, FolderOpen, GitCompare, MessageCircleQuestion, MessageSquare, Plus, RefreshCw, Rocket, Trash2, User, Zap } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { notify } from '@/lib/toast'
@@ -6,6 +6,7 @@ import { actions } from '@/api/actions'
 import { appIconUrl, type AppKind } from '@/api/client'
 import { useSetup } from '@/api/queries'
 import { Spinner } from '@/components/common/feedback'
+import { requestNotificationPermission } from '@/lib/notify'
 import { Switch } from '@/components/common/switch'
 import { PageContainer, PageHeader } from '@/components/page'
 import { Button } from '@/components/ui/button'
@@ -135,6 +136,12 @@ function SettingsForm({ setup }: { setup: SetupState }) {
     }
   }
   const toggle = (patch: Partial<AppSettings>) => void save(patch).catch(() => {})
+  // 打开系统通知时请求浏览器授权;被拒绝或不支持时说清楚怎么办(开关仍然保存,授权后马上生效)
+  const askPermission = async () => {
+    const result = await requestNotificationPermission()
+    if (result === 'denied') notify.error('系统拒绝了通知权限', '请在 macOS「系统设置 → 通知」里允许你用的浏览器发送通知,再回来重试')
+    else if (result === 'unsupported') notify.error('这个浏览器不支持系统通知')
+  }
 
   const dev = setup.mode === 'dev'
   const { checks, sync: syncStatus } = setup
@@ -331,7 +338,21 @@ function SettingsForm({ setup }: { setup: SetupState }) {
 
       <SectionTitle>通知</SectionTitle>
       <Section>
-        <SettingRow icon={Bell} title="收到新缺陷时通知" desc="应用内弹窗和通知列表">
+        <SettingRow
+          icon={BellRing}
+          title="系统通知"
+          desc="你没在看这个窗口时,用系统通知提醒你:方案就绪等你审核、处理不了转给你、对方已回复、收到新缺陷(受下面那个开关控制)。点通知会回到这里并打开那个缺陷。"
+        >
+          <Switch
+            label="系统通知"
+            checked={saved.systemNotify}
+            onCheckedChange={(v) => {
+              toggle({ systemNotify: v })
+              if (v) void askPermission()
+            }}
+          />
+        </SettingRow>
+        <SettingRow icon={Bell} title="收到新缺陷时通知" desc="应用内弹窗和通知列表;系统通知开着时,窗口不在前台也会通知">
           <Switch label="收到新缺陷时通知" checked={saved.notifyNewDefect} onCheckedChange={(v) => toggle({ notifyNewDefect: v })} />
         </SettingRow>
       </Section>

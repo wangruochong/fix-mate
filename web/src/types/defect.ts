@@ -38,9 +38,21 @@ export interface FixConflict {
   range: string
 }
 
+/**
+ * 复现路径。**AI 读代码推断出来的,没有实际运行**(FixMate 里的 Claude 没有命令行,不能构建、测试或运行应用),
+ * 所以界面一律标注「推断,未实际运行」。inferred:推断出了复现步骤;unclear:没能推断出来,note 写原因。
+ */
+export interface Repro {
+  status: 'inferred' | 'unclear'
+  steps: string[]
+  note?: string
+}
+
 /** AI 生成的修复方案。 */
 export interface Fix {
   confidence: number
+  /** 复现路径(推断)。没有这个字段表示旧数据或 AI 没给 */
+  repro?: Repro
   branch: string
   commit: string
   judge: string

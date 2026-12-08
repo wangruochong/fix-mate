@@ -1,3 +1,4 @@
+import { maybeSystemNotify } from '@/lib/notify'
 import { showToast } from '@/lib/toast'
 import { useUi } from '@/store/ui'
 import type { ServerEvent } from '@/types/events'
@@ -16,6 +17,7 @@ export function connectEvents() {
         break
       case 'toast':
         showToast(e)
+        maybeSystemNotify(e) // 窗口不在前台时,再发一条系统通知
         break
       case 'accept-progress':
         useUi.getState().setAcceptProgress(e.defectId, { step: e.step, ota: e.ota, error: e.error })

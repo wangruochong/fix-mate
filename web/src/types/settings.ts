@@ -40,6 +40,8 @@ export interface AppSettings {
   /** AI 判断信息不足时,在飞书评论区 @ 创建人请他补充并等待回复;关闭后转给用户手动处理 */
   askCreator: boolean
   notifyNewDefect: boolean
+  /** 系统通知(macOS 通知中心):方案就绪、转给你、对方已回复、收到新缺陷(后者还要看上面的开关)。窗口在前台时不弹 */
+  systemNotify: boolean
 }
 
 /** 检查的结果:ok 通过;failed 没通过,需要处理;not_connected 还没有接入或还没有配置 */

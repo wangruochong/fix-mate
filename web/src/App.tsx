@@ -12,6 +12,7 @@ import { DebugPanel } from '@/layout/debug-panel'
 import { Rail } from '@/layout/rail'
 import { DefectsPage } from '@/pages/defects-page'
 import { OnboardPage, SettingsPage } from '@/pages/settings-page'
+import { defectFromUrl } from '@/lib/notify'
 import { useUi } from '@/store/ui'
 
 const PAGES = { work: DefectsPage, settings: SettingsPage, onboard: OnboardPage }
@@ -21,6 +22,14 @@ function Workspace() {
   const view = useUi((s) => s.view)
   const { isPending, isError, error } = useAppData()
   const Page = PAGES[view]
+
+  // 地址里带 ?defect=BUG-xxxx 时(外部链接、通知)直接打开那个缺陷的详情,然后把参数去掉,刷新不会反复弹出
+  useEffect(() => {
+    const id = defectFromUrl(window.location.search)
+    if (!id) return
+    useUi.getState().openDetail(id)
+    window.history.replaceState(null, '', window.location.pathname)
+  }, [])
 
   // 切换页面时回到顶部
   useEffect(() => {

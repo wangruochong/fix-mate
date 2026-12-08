@@ -290,6 +290,51 @@ describe('清单(可选的分组)', () => {
   })
 })
 
+describe('复现路径(推断)和系统通知的类别', () => {
+  const toasts = (e: Engine) => {
+    const list: Extract<ServerEvent, { type: 'toast' }>[] = []
+    e.subscribe((ev) => ev.type === 'toast' && list.push(ev))
+    return list
+  }
+  it('种子里的待审核缺陷带推断出来的复现步骤', () => {
+    const e = make()
+    expect(d(e, 'BUG-2481').fix?.repro).toMatchObject({ status: 'inferred' })
+    expect(d(e, 'BUG-2481').fix!.repro!.steps.length).toBeGreaterThan(1)
+  })
+  it('AI 新生成的方案也带复现路径;偶现问题推断不出来,会写明原因', () => {
+    const e = blank()
+    const a = e.simulateNewDefect() // 「启动页偶现白屏」
+    steps(e, 3)
+    expect(d(e, a.id).fix?.repro).toMatchObject({ status: 'unclear' })
+    expect(d(e, a.id).fix!.repro!.note).toContain('偶现')
+    const b = e.simulateNewDefect()
+    steps(e, 3)
+    expect(d(e, b.id).fix?.repro).toMatchObject({ status: 'inferred' })
+  })
+  it('方案就绪、转给你、对方已回复、收到新缺陷,会带上系统通知的类别', () => {
+    const e = blank()
+    const list = toasts(e)
+    const a = e.simulateNewDefect()
+    expect(list.at(-1)).toMatchObject({ system: 'new_defect', defectId: a.id })
+    steps(e, 3)
+    expect(list.find((t) => t.system === 'ready')).toMatchObject({ defectId: a.id })
+    const b = e.simulateNewDefect()
+    e.simulateError(b.id)
+    expect(list.at(-1)).toMatchObject({ system: 'needs_you' })
+    const c = e.simulateNewDefect()
+    e.simulateNeedsInfo(c.id)
+    e.simulateReply(c.id, true)
+    expect(list.at(-1)).toMatchObject({ system: 'replied' })
+  })
+  it('操作反馈(置顶、清单等)没有类别,不会发系统通知', () => {
+    const e = make()
+    const list = toasts(e)
+    e.pinDefect('BUG-2438')
+    e.createList({ name: 'x', defectIds: [] })
+    expect(list.every((t) => t.system === undefined)).toBe(true)
+  })
+})
+
 describe('审核流程', () => {
   beforeEach(() => vi.useFakeTimers())
   afterEach(() => vi.useRealTimers())

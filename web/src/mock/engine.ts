@@ -1,5 +1,5 @@
 import { isUndone, type Defect, type Fix, type PauseCause } from '@/types/defect'
-import type { AppNotification, NotificationKind, ServerEvent } from '@/types/events'
+import type { AppNotification, NotificationKind, ServerEvent, SystemNotifyKind } from '@/types/events'
 import type { DefectList } from '@/types/list'
 import { seedDefects, seedLists, seedPins, type ListRecord } from './seed'
 
@@ -129,7 +129,7 @@ export class Engine {
     return d
   }
 
-  private notify(title: string, body: string, kind: NotificationKind, defectId?: string, quiet = false) {
+  private notify(title: string, body: string, kind: NotificationKind, defectId?: string, quiet = false, system?: SystemNotifyKind) {
     if (!quiet) {
       this.notifications.unshift({
         id: `N-${++this.notifySeq}`,
@@ -141,7 +141,7 @@ export class Engine {
         createdAt: this.iso(),
       })
     }
-    this.emit({ type: 'toast', title, body, kind, defectId, quiet })
+    this.emit({ type: 'toast', title, body, kind, defectId, quiet, system })
   }
 
   private changed() {
@@ -351,7 +351,7 @@ export class Engine {
     const d = this.defect(id)
     if (d.state !== 'analyzing' && d.state !== 'queued') throw new Error('只有处理中或排队中的缺陷会出错')
     this.pause(d, 'user', note)
-    this.notify(`${id} 处理出错,需要你处理`, note, 'warn', id)
+    this.notify(`${id} 处理出错,需要你处理`, note, 'warn', id, false, 'needs_you')
     this.tick()
   }
 
@@ -453,8 +453,8 @@ export class Engine {
       state: 'queued',
     }
     this.defects.unshift(d)
-    if (this.autoOn) this.notify('收到新缺陷 · 已排队自动处理', `${d.id} · ${d.priority} · ${d.title}`, 'new', d.id)
-    else this.notify('收到新缺陷 · 自动处理已关闭', `${d.id} · ${d.priority} · 置顶或点「继续」才会处理`, 'warn', d.id)
+    if (this.autoOn) this.notify('收到新缺陷 · 已排队自动处理', `${d.id} · ${d.priority} · ${d.title}`, 'new', d.id, false, 'new_defect')
+    else this.notify('收到新缺陷 · 自动处理已关闭', `${d.id} · ${d.priority} · 置顶或点「继续」才会处理`, 'warn', d.id, false, 'new_defect')
     this.tick()
     return d
   }
@@ -473,7 +473,7 @@ export class Engine {
     const name = d.creatorName ?? d.reporter
     if (opts.byMe || !this.askCreator || name === ME) {
       this.pause(d, 'user', '信息不足,需要你自己补充或确认后再继续')
-      this.notify(`${id} 信息不足,请你来补充`, opts.byMe || name === ME ? '创建人就是你自己,没有 @ 别人' : '「信息不足时 @ 创建人」已关闭', 'warn', id)
+      this.notify(`${id} 信息不足,请你来补充`, opts.byMe || name === ME ? '创建人就是你自己,没有 @ 别人' : '「信息不足时 @ 创建人」已关闭', 'warn', id, false, 'needs_you')
       this.tick()
       return
     }
@@ -509,7 +509,7 @@ export class Engine {
       d.state = 'queued'
       d.step = 0
       this.forced.add(id)
-      this.notify(`${w.askedName} 已回复,继续处理 ${id}`, d.title, 'new', id)
+      this.notify(`${w.askedName} 已回复,继续处理 ${id}`, d.title, 'new', id, false, 'replied')
     } else if (w.round >= w.maxRounds) {
       d.state = 'passed'
       d.outcome = { kind: 'passed', auto: true, reason: `已问了 ${w.maxRounds} 轮,信息仍然不足,自动跳过。可以直接联系 ${w.askedName} 后再手动重新处理。` }
@@ -584,7 +584,7 @@ export class Engine {
         d.needsRecheck = this.defects.some((x) => x.id !== d.id && x.state === 'review')
         d.fix ??= this.generateFix(d)
         if (d.needsRecheck) d.cached = { at: this.iso(), baseCommit: 'a3f9c21', text: d.fix.conclusion.map((s) => (typeof s === 'string' ? s : 'code' in s ? s.code : s.bold)).join('') }
-        this.notify(`方案已就绪 · ${d.id}`, d.title, 'new', d.id)
+        this.notify(`方案已就绪 · ${d.id}`, d.title, 'new', d.id, false, 'ready')
       }
     }
     if (changed) this.tick()
@@ -638,6 +638,11 @@ export class Engine {
       branch: `fixmate/${d.id}`,
       commit: this.hex(7),
       judge: '问题描述明确,可通过修改代码解决。',
+      // 偶现、偶发的问题读代码推断不出稳定的复现路径,用来演示「推断不出来」的样子
+      repro:
+        /偶现|偶发/.test(d.title)
+          ? { status: 'unclear', steps: [], note: '这是偶现问题,描述里没有给出触发条件,从代码里也找不到唯一的触发路径。' }
+          : { status: 'inferred', steps: [`打开「${d.requirement}」相关页面`, `按描述操作:${d.title}`, '观察:代码走到了有问题的分支(见修复方案里的改动位置)'] },
       summary: [['定位到相关模块并修复'], ['补充必要的测试']],
       conclusion: ['已分析根因并完成修复,详见 diff。'],
       files: [

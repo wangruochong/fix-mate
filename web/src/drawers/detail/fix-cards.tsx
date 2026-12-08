@@ -1,13 +1,36 @@
-import { AlertTriangle, ChevronRight, File, GitBranch, Layers, RefreshCw, Sparkles } from 'lucide-react'
+import { AlertTriangle, ChevronRight, File, GitBranch, Layers, RefreshCw, Route, Sparkles } from 'lucide-react'
 import { useState } from 'react'
 import { cn } from 'cn'
 import { Card, CardTitle, Mono } from '@/components/common/feedback'
 import { Rich } from '@/components/common/rich'
 import { Stepper } from '@/components/common/stepper'
 import { Tag } from '@/components/common/tag'
-import type { Fix, FixFile } from '@/types/defect'
+import type { Fix, FixFile, Repro } from '@/types/defect'
 
 const chip = 'inline-flex h-7 items-center gap-1.5 rounded-md bg-subtle px-2.5 text-[12.5px] text-muted-foreground'
+
+/** 复现路径:AI 读代码推断出来的,没有实际运行,所以一直带着「推断,未实际运行」的标注。 */
+function ReproCard({ repro }: { repro: Repro }) {
+  return (
+    <Card>
+      <CardTitle icon={Route}>
+        复现路径
+        <Tag tone="gray">推断,未实际运行</Tag>
+      </CardTitle>
+      {repro.status === 'inferred' ? (
+        <ol className="flex list-decimal flex-col gap-1 pl-[18px]">
+          {repro.steps.map((step, i) => (
+            <li key={i}>{step}</li>
+          ))}
+        </ol>
+      ) : (
+        <p className="opacity-90">
+          没能从代码推断出复现路径。{repro.note}
+        </p>
+      )}
+    </Card>
+  )
+}
 
 /** 待审核缺陷的 AI 判断、修复方案(含可折叠的代码对比)、复核结果和关联提示。 */
 export function FixCards({ fix }: { fix: Fix }) {
@@ -21,7 +44,11 @@ export function FixCards({ fix }: { fix: Fix }) {
           <Tag tone="good">可通过代码修复 · 置信度 {fix.confidence}%</Tag>
         </CardTitle>
         <p className="opacity-90">{fix.judge}</p>
+        {/* 很多人会默认 AI 改完代码测过了。它没有:FixMate 里的 Claude 只能读写文件,不能构建、测试或运行应用 */}
+        <p className="mt-2 text-xs text-muted-foreground">AI 只读写文件,没有运行构建和测试。请在审核时自己验证。</p>
       </Card>
+
+      {fix.repro && <ReproCard repro={fix.repro} />}
 
       <Stepper cur={3} />
 

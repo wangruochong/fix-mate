@@ -493,6 +493,92 @@ test('设置里的「自动处理」:总开关、每天上限、信息不足时 
   await expect(page.getByText('自动处理已关闭')).toBeVisible()
 })
 
+test('待审核详情里有复现路径(推断),并说明 AI 没有运行构建和测试', async ({ page }, testInfo) => {
+  mockOnly(testInfo)
+  await row(page, '登录页点击「忘记密码」无响应').click()
+  await expect(page.getByText(/^复现路径/)).toBeVisible()
+  await expect(page.getByText('推断,未实际运行')).toBeVisible() // 一直带着的标注,不让人以为真的复现过
+  await expect(page.getByText('冷启动 App,进入登录页')).toBeVisible() // 复现步骤
+  await expect(page.getByText('AI 只读写文件,没有运行构建和测试。请在审核时自己验证。')).toBeVisible()
+})
+
+test('推断不出复现路径时,明说没推断出来和原因', async ({ page }, testInfo) => {
+  mockOnly(testInfo)
+  await page.getByRole('button', { name: '＋ 模拟新缺陷' }).click() // 第一个是「启动页偶现白屏」
+  await row(page, '启动页偶现白屏超过 3 秒').waitFor()
+  await expect(row(page, '启动页偶现白屏超过 3 秒')).toContainText('待审核', { timeout: 30_000 })
+  await row(page, '启动页偶现白屏超过 3 秒').click()
+  await expect(page.getByText('没能从代码推断出复现路径')).toBeVisible()
+  await expect(page.getByText(/这是偶现问题/)).toBeVisible()
+})
+
+/** 把浏览器的 Notification 换成会记录的假的,并让窗口「不在前台」,用来检查系统通知有没有发。 */
+const fakeNotifications = async (page: Page, focused = false) => {
+  await page.addInitScript((hasFocus) => {
+    const w = window as unknown as { __notes: { title: string; body?: string }[] }
+    w.__notes = []
+    class FakeNotification {
+      static permission = 'granted'
+      static requestPermission = async () => 'granted'
+      onclick: (() => void) | null = null
+      constructor(title: string, opts?: { body?: string }) {
+        w.__notes.push({ title, body: opts?.body })
+      }
+      close() {}
+    }
+    ;(window as unknown as { Notification: unknown }).Notification = FakeNotification
+    document.hasFocus = () => hasFocus
+  }, focused)
+  await page.reload()
+  await page.getByRole('heading', { name: '缺陷', exact: true }).waitFor()
+}
+const notes = (page: Page) => page.evaluate(() => (window as unknown as { __notes: { title: string }[] }).__notes.map((n) => n.title))
+
+test('系统通知:窗口不在前台时,收到新缺陷和方案就绪会发;操作反馈不发', async ({ page }, testInfo) => {
+  mockOnly(testInfo)
+  await fakeNotifications(page)
+  await row(page, '夜间模式下图表坐标轴标签看不清').getByRole('button', { name: '置顶', exact: true }).click() // 操作反馈
+  await page.getByRole('button', { name: '＋ 模拟新缺陷' }).click()
+  await expect.poll(() => notes(page)).toContain('收到新缺陷 · 已排队自动处理')
+  await expect.poll(() => notes(page), { timeout: 15_000 }).toContainEqual(expect.stringMatching(/^方案已就绪 · /)) // 演示数据里正在处理的缺陷很快出方案
+  expect((await notes(page)).some((t) => t.includes('已置顶'))).toBe(false)
+})
+
+test('系统通知:窗口在前台时不发,应用里的提示就够了', async ({ page }, testInfo) => {
+  mockOnly(testInfo)
+  await fakeNotifications(page, true)
+  await page.getByRole('button', { name: '＋ 模拟新缺陷' }).click()
+  await expect(page.getByText('收到新缺陷 · 已排队自动处理').first()).toBeVisible()
+  expect(await notes(page)).toEqual([])
+})
+
+test('设置里的「系统通知」开关:关掉后不再发;「收到新缺陷时通知」关掉后新缺陷不发', async ({ page }, testInfo) => {
+  mockOnly(testInfo)
+  await fakeNotifications(page)
+  await nav(page, '设置').click()
+  const sw = page.getByRole('switch', { name: '系统通知' })
+  await expect(sw).toHaveAttribute('aria-checked', 'true')
+  await page.getByRole('switch', { name: '收到新缺陷时通知' }).click()
+  await expect(page.getByRole('switch', { name: '收到新缺陷时通知' })).toHaveAttribute('aria-checked', 'false')
+  await nav(page, '缺陷').click()
+  await page.getByRole('button', { name: '＋ 模拟新缺陷' }).click()
+  await page.waitForTimeout(500)
+  expect(await notes(page)).toEqual([]) // 新缺陷的通知被关掉了
+  await nav(page, '设置').click()
+  await sw.click()
+  await expect(sw).toHaveAttribute('aria-checked', 'false')
+  await nav(page, '缺陷').click()
+  await page.getByRole('button', { name: '让当前缺陷出错' }).click() // 转给你本来要发,系统通知关了就不发
+  await page.waitForTimeout(500)
+  expect(await notes(page)).toEqual([])
+})
+
+test('地址里带 ?defect=BUG-xxxx 直接打开那个缺陷的详情,并把参数去掉', async ({ page }) => {
+  await page.goto('/?defect=BUG-2481')
+  await expect(page.getByRole('heading', { name: '登录页点击「忘记密码」无响应' })).toBeVisible()
+  expect(new URL(page.url()).search).toBe('')
+})
+
 test('300 条缺陷:搜索和编辑清单仍然流畅', async ({ page }) => {
   await page.getByRole('button', { name: '批量生成 300 条' }).click()
   await page.waitForTimeout(500)

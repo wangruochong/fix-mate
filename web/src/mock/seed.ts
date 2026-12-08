@@ -36,6 +36,10 @@ export const seedDefects = (): Defect[] => [
       commit: 'e4b7a90',
       judge:
         '问题定位明确:链接的点击回调只更新了本地状态,没有触发路由跳转,属于可通过修改代码解决的确定性问题。',
+      repro: {
+        status: 'inferred',
+        steps: ['冷启动 App,进入登录页', '点击「忘记密码」链接', '观察:只触发了本地提示状态,没有页面跳转(LoginView 的 onForgot 里没有路由调用)'],
+      },
       summary: [
         ['为「忘记密码」补上路由跳转 ', { code: "navigate('/reset')" }],
         ['在 AuthService 新增 ', { code: 'validateCredential()' }, ',统一校验账号格式'],
@@ -100,6 +104,10 @@ export const seedDefects = (): Defect[] => [
       branch: 'fixmate/BUG-2462',
       commit: '7c1d3be',
       judge: '错误码已存在,仅需在 UI 层做映射,属于确定性问题。',
+      repro: {
+        status: 'inferred',
+        steps: ['在登录页输入错误的密码并提交', 'AuthService.login() 返回错误码 INVALID_CREDENTIAL', '观察:界面只显示通用文案「登录失败」,看不到具体原因'],
+      },
       summary: [['新增错误码到文案的映射表'], ['登录失败时展示对应提示'], ['补充 3 条文案用例']],
       conclusion: ['基于缓存结论:UI 层吞掉了错误码。'],
       files: [
