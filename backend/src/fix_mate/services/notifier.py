@@ -10,7 +10,7 @@ from fix_mate.services.events import EventBus
 from fix_mate.store.repository import Repository
 
 #: 用户可以在设置里单独关闭的通知类别
-Category = Literal["new_defect", "list_done"]
+Category = Literal["new_defect"]
 
 
 class Notifier:

@@ -4,10 +4,13 @@
 需要多步修改同时成功或同时失败时,用 `with repo.transaction():`。
 """
 
+import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 
+from fix_mate.domain.events_log import DefectEvent
 from fix_mate.domain.models import AcceptRecord, AppNotification, Defect, ListRecord
 from fix_mate.domain.settings import AppSettings
 
@@ -52,7 +55,13 @@ class Repository:
             INSERT INTO defects (id, state, created_at, data) VALUES (?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET state = excluded.state, data = excluded.data
             """,
-            (defect.id, defect.state, defect.created_at.isoformat(), defect.model_dump_json(exclude_none=True)),
+            (
+                defect.id,
+                defect.state,
+                defect.created_at.isoformat(),
+                # pinned 是读取时按置顶列表算出来的,存下来只会过期
+                defect.model_dump_json(exclude_none=True, exclude={"pinned"}),
+            ),
         )
 
     # ---------------------------------------------------------------- 清单
@@ -74,6 +83,75 @@ class Repository:
 
     def delete_list(self, list_id: str) -> None:
         self._conn.execute("DELETE FROM lists WHERE id = ?", (list_id,))
+
+    # ---------------------------------------------------------------- 置顶列表
+
+    def pin_ids(self) -> list[str]:
+        """置顶的缺陷,按处理顺序(最靠前的在前)。"""
+        return [r["defect_id"] for r in self._conn.execute("SELECT defect_id FROM pins ORDER BY position")]
+
+    def add_pin(self, defect_id: str) -> None:
+        """追加到置顶列表末尾。已经在列表里就不动(位置不变)。"""
+        self._conn.execute("INSERT OR IGNORE INTO pins (defect_id) VALUES (?)", (defect_id,))
+
+    def add_pin_front(self, defect_id: str) -> None:
+        """放到置顶列表最前面。已经在列表里就移过去。"""
+        with self.transaction():
+            self.remove_pin(defect_id)
+            self._conn.execute(
+                "INSERT INTO pins (position, defect_id) VALUES ((SELECT COALESCE(MIN(position), 1) - 1 FROM pins), ?)",
+                (defect_id,),
+            )
+
+    def remove_pin(self, defect_id: str) -> None:
+        self._conn.execute("DELETE FROM pins WHERE defect_id = ?", (defect_id,))
+
+    def remove_pins(self, defect_ids: Iterable[str]) -> None:
+        with self.transaction():
+            for defect_id in defect_ids:
+                self.remove_pin(defect_id)
+
+    # ---------------------------------------------------------------- 事件日志
+
+    def add_event(self, defect_id: str, at: datetime, kind: str, data: dict | None = None) -> None:
+        self._conn.execute(
+            "INSERT INTO defect_events (defect_id, at, kind, data) VALUES (?, ?, ?, ?)",
+            (defect_id, _event_time(at), kind, json.dumps(data or {}, ensure_ascii=False)),
+        )
+
+    def events_since(self, since: datetime, kinds: Iterable[str] | None = None) -> list[DefectEvent]:
+        """发生在 since 及之后的事件,按时间先后。kinds 不为空时只要这些种类。"""
+        rows = self._conn.execute(
+            "SELECT * FROM defect_events WHERE at >= ? ORDER BY at, id", (_event_time(since),)
+        ).fetchall()
+        wanted = set(kinds) if kinds is not None else None
+        return [_event_from_row(r) for r in rows if wanted is None or r["kind"] in wanted]
+
+    def all_events(self) -> list[DefectEvent]:
+        rows = self._conn.execute("SELECT * FROM defect_events ORDER BY at, id").fetchall()
+        return [_event_from_row(r) for r in rows]
+
+    # ---------------------------------------------------------------- 强制处理的缺陷
+
+    def forced_ids(self) -> set[str]:
+        """用户点了「继续」(或对方回复后要继续处理)的缺陷:不受自动处理开关和每日额度的限制。开始处理时移除。"""
+        row = self._conn.execute("SELECT value FROM meta WHERE key = 'forced_ids'").fetchone()
+        return set(json.loads(row["value"])) if row else set()
+
+    def add_forced(self, defect_id: str) -> None:
+        self._save_forced(self.forced_ids() | {defect_id})
+
+    def remove_forced(self, defect_id: str) -> None:
+        current = self.forced_ids()
+        if defect_id in current:
+            self._save_forced(current - {defect_id})
+
+    def _save_forced(self, ids: set[str]) -> None:
+        self._conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('forced_ids', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (json.dumps(sorted(ids)),),
+        )
 
     # ---------------------------------------------------------------- 通知
 
@@ -156,12 +234,34 @@ class Repository:
         )
         return value
 
+    def take_checkpoint_reset(self) -> bool:
+        """业务库刚做过「清空重来」的迁移、检查点库还没跟着清吗?返回 True 时标记同时清掉,调用方必须马上去删检查点库。"""
+        cur = self._conn.execute("DELETE FROM meta WHERE key = 'reset_checkpoints'")
+        return cur.rowcount > 0
+
     def is_empty(self) -> bool:
         return self._conn.execute("SELECT COUNT(*) FROM defects").fetchone()[0] == 0
 
     def clear_all(self) -> None:
-        for table in ("defects", "lists", "notifications", "meta", "fix_sessions", "accept_progress"):
+        for table in (
+            "defects", "lists", "notifications", "meta", "fix_sessions", "accept_progress", "pins", "defect_events",
+        ):  # fmt: skip
             self._conn.execute(f"DELETE FROM {table}")
+
+
+def _event_time(at: datetime) -> str:
+    """事件时间统一存成 UTC、固定带微秒的 ISO 文本,这样可以直接按字符串比较先后。"""
+    return at.astimezone(UTC).isoformat(timespec="microseconds")
+
+
+def _event_from_row(row: sqlite3.Row) -> DefectEvent:
+    return DefectEvent(
+        id=row["id"],
+        defect_id=row["defect_id"],
+        at=datetime.fromisoformat(row["at"]),
+        kind=row["kind"],
+        data=json.loads(row["data"]),
+    )
 
 
 class RepositorySessions:

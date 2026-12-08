@@ -19,3 +19,11 @@ async def open_checkpointer(path: Path | str) -> AsyncIterator[AsyncSqliteSaver]
         # 必须主动建表:它默认在第一次读写时才建,而我们第一个动作可能是「删除旧检查点」,那时表还不存在
         await saver.setup()
         yield saver
+
+
+def reset_checkpoints(path: Path | str) -> None:
+    """删掉检查点库(连同 SQLite 的 -wal、-shm 附属文件)。业务库清空重来时调用:检查点按缺陷编号存,
+    不清掉的话,重新导入的同编号缺陷会被误当成「已有进度」。"""
+    path = Path(path)
+    for suffix in ("", "-wal", "-shm"):
+        path.with_name(path.name + suffix).unlink(missing_ok=True)

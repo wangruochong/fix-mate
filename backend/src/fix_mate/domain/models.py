@@ -27,6 +27,7 @@ class ApiModel(BaseModel):
 DefectState = Literal[
     "queued",  # 排队中
     "analyzing",  # AI 处理中
+    "waiting_reply",  # 等待补充:已在飞书评论区 @ 创建人,等他回复(不占 AI 执行者)
     "paused",  # 已暂停
     "review",  # 待审核
     "accepted",  # 已接受(终态)
@@ -37,7 +38,7 @@ DefectType = Literal["Bug", "建议", "测试需求", "历史遗留问题"]
 Priority = Literal["Blocker", "Critical", "Major", "Minor"]
 
 #: AI 视角下「未处理完」的状态
-UNDONE_STATES: frozenset[str] = frozenset({"queued", "analyzing", "paused"})
+UNDONE_STATES: frozenset[str] = frozenset({"queued", "analyzing", "waiting_reply", "paused"})
 
 
 class CodeSegment(ApiModel):
@@ -74,10 +75,23 @@ class FixConflict(ApiModel):
     range: str
 
 
+class Repro(ApiModel):
+    """复现路径。**AI 读代码推断出来的,没有实际运行**(FixMate 里的 Claude 没有命令行,不能构建、测试或运行应用)。
+
+    inferred:推断出了复现步骤;unclear:没能推断出来,note 写原因。
+    """
+
+    status: Literal["inferred", "unclear"]
+    steps: list[str]
+    note: str | None = None
+
+
 class Fix(ApiModel):
     """AI 生成的修复方案。"""
 
     confidence: int
+    #: 复现路径(推断)。没有表示旧数据或 AI 没给
+    repro: Repro | None = None
     branch: str
     commit: str
     judge: str
@@ -111,18 +125,68 @@ class CachedConclusion(ApiModel):
 
 
 PauseCause = Literal[
-    "user",  # 用户手动暂停,需要手动继续
-    "preempted",  # 被插队打断,会自动恢复
+    "user",  # 转给用户:系统处理不了(原因见 PauseInfo.reason),不会自动重试,要用户处理后点「继续」
+    "preempted",  # 给置顶或「立即处理」的缺陷让位,保存进度,会自动恢复
 ]
+
+#: 转给用户的原因:error 处理出错;needs_info 信息不足,但创建人是用户自己(或关了「@ 创建人」)
+PauseReason = Literal["error", "needs_info"]
 
 
 class PauseInfo(ApiModel):
     cause: PauseCause
+    #: 转给用户的原因(只在 cause 为 user 时有意义)
+    reason: PauseReason | None = None
     at: datetime
     #: 已有的中间结果
     note: str | None = None
     #: 暂停前 AI 判断出的置信度(已完成判断时才有)
     confidence: int | None = None
+
+
+class WaitMessage(ApiModel):
+    """等待补充时的一条对话:AI 的提问,或对方的回复。"""
+
+    who: Literal["ai", "human"]
+    #: 说话的人:AI 是「FixMate」,对方是姓名
+    name: str
+    at: datetime
+    text: str
+
+
+class WaitInfo(ApiModel):
+    """等待补充的信息。AI 判断信息不足时,在评论区 @ 创建人请他补充,并监听回复;可能要来回多轮。"""
+
+    #: 被 @ 的人(缺陷的创建人)
+    asked_name: str
+    #: 第几轮,从 1 开始
+    round: int
+    #: 最多问几轮,超过就转为已跳过
+    max_rounds: int
+    asked_at: datetime
+    #: 等到什么时候还没回复就转为已跳过
+    deadline_at: datetime
+    last_checked_at: datetime
+    #: 这一轮 AI 问的具体问题
+    questions: list[str]
+    #: 整个对话,按时间从早到晚
+    thread: list[WaitMessage]
+
+
+RejectCategory = Literal["wrong_fix", "misread", "too_broad", "side_effect", "style", "other"]
+#: 跳过的原因类别。前六个是用户跳过时选的;后三个是系统自动跳过时用的:
+#: ai_unfixable AI 判断不是改代码能解决的;ask_exhausted 已 @ 满 3 次信息仍不足;timeout 等了 3 天没人回复
+PassCategory = Literal[
+    "unclear_requirement",
+    "cannot_reproduce",
+    "not_code",
+    "duplicate_or_fixed",
+    "later",
+    "other",
+    "ai_unfixable",
+    "ask_exhausted",
+    "timeout",
+]
 
 
 class Accepted(ApiModel):
@@ -133,6 +197,7 @@ class Accepted(ApiModel):
 
 class Rejected(ApiModel):
     kind: Literal["rejected"] = "rejected"
+    category: RejectCategory
     keep_changes: bool
     reason: str | None = None
 
@@ -140,6 +205,7 @@ class Rejected(ApiModel):
 class Passed(ApiModel):
     kind: Literal["passed"] = "passed"
     auto: bool
+    category: PassCategory
     reason: str
 
 
@@ -173,6 +239,16 @@ class Defect(ApiModel):
     #: analyzing / paused 时所处的步骤,从 0 开始
     step: int | None = None
     pause: PauseInfo | None = None
+    #: 是否在置顶列表里(只有没处理完的缺陷才有)。读取时由 Commands 按置顶列表填,**不存库**
+    pinned: bool | None = None
+    #: waiting_reply 时的等待信息
+    wait: WaitInfo | None = None
+    #: 到目前为止花在 Claude 上的费用(美元),判断和修复累计
+    cost: float | None = None
+    #: 缺陷的创建人(飞书里「报告人」常常是空的,创建人才有值)
+    creator_name: str | None = None
+    #: 创建人在飞书里的 userkey,@ 他时用。不对 AI 展示
+    creator_key: str | None = None
     #: 被插队打断后恢复时,已把临时分支同步到最新 main
     rebased: bool | None = None
     #: 正在复核
@@ -214,41 +290,35 @@ class AcceptRecord(BaseModel):
 
 # ---------------------------------------------------------------- 清单
 
-ListState = Literal[
-    "pending",  # 待处理:没开始过,或被用户暂停,且还有未处理完的缺陷
-    "queued",  # 排队中:用户已点过,前面还有别的清单
-    "running",  # 处理中
-    "done",  # 处理完成:没有未处理完的缺陷
-]
-
 
 class ListRecord(BaseModel):
-    """清单的存储形式。`on` 和 `seq` 是调度的输入,界面看到的状态由它们和缺陷状态推导。"""
+    """清单:可选的分组,用来筛选缺陷和整体置顶。它不决定缺陷要不要处理、什么时候处理:
+    处理顺序只由「置顶列表 + 到达顺序」决定,见设计文档第 3 节。"""
 
     id: str
     name: str
-    urgent: bool = False
     created_at: datetime
-    #: 用户已点开始且没暂停
-    on: bool = False
-    #: 排队顺序,越小越靠前
-    seq: int = 0
     defect_ids: list[str] = []
 
 
 class DefectList(ApiModel):
     id: str
     name: str
-    urgent: bool | None = None
     created_at: datetime
+    #: 缺陷在清单中的顺序
     defect_ids: list[str]
-    #: 由缺陷状态推导,不单独存储
-    state: ListState
 
 
 # ---------------------------------------------------------------- 通知与事件
 
-NotificationKind = Literal["new", "ok", "skip", "done", "warn"]
+NotificationKind = Literal["new", "ok", "skip", "done", "warn", "ask"]
+
+#: 需要用户注意、值得发系统通知(macOS 通知中心)的事件类别。没有这个类别的提示只在应用里显示
+SystemNotifyKind = Literal["ready", "needs_you", "replied", "new_defect"]
+
+#: 打 OTA 包这一步的状态:building 正在打;waiting 前面有一个在打,已创建一个等待的;
+#: merged 已经有一个在等了,这个缺陷并入它
+OtaState = Literal["building", "waiting", "merged"]
 
 
 class AppNotification(ApiModel):
@@ -274,6 +344,7 @@ class ToastEvent(ApiModel):
     kind: NotificationKind
     defect_id: str | None = None
     quiet: bool
+    system: SystemNotifyKind | None = None
 
 
 class AcceptProgressEvent(ApiModel):
@@ -283,6 +354,7 @@ class AcceptProgressEvent(ApiModel):
     defect_id: str
     step: int
     ota: str | None = None
+    ota_state: OtaState | None = None
     #: 流程在 step 这一步失败,值是原因
     error: str | None = None
 

@@ -4,9 +4,8 @@
 """
 
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -16,20 +15,17 @@ from fastapi.staticfiles import StaticFiles
 from fix_mate.adapters.secrets import SecretStore
 from fix_mate.api import routes
 from fix_mate.api.security import LocalOnlyMiddleware
+from fix_mate.clock import Clock
 from fix_mate.config import Settings
 from fix_mate.engine.ports import Accepter, Rechecker, Runner
 from fix_mate.runtime import Overrides, Runtime
-from fix_mate.seed import seed_defects, seed_lists
+from fix_mate.seed import seed_defects, seed_lists, seed_pins
 from fix_mate.services.errors import DomainError
 from fix_mate.services.events import EventBus
 from fix_mate.store.db import open_database
 from fix_mate.store.repository import Repository
 
 log = logging.getLogger(__name__)
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 def create_app(
@@ -39,10 +35,11 @@ def create_app(
     accepter: Accepter | None = None,
     rechecker: Rechecker | None = None,
     secrets: SecretStore | None = None,
-    clock: Callable[[], datetime] = _utc_now,
+    clock: Clock | None = None,
 ) -> FastAPI:
     """runner、accepter、rechecker、secrets 是给测试注入替身用的;传了 runner 就不需要首次设置。"""
     settings = settings or Settings.from_env()
+    clock = clock or Clock()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -54,6 +51,8 @@ def create_app(
                     repo.save_defect(d)
                 for r in seed_lists():
                     repo.save_list(r)
+                for defect_id in seed_pins():
+                    repo.add_pin(defect_id)
 
         bus = EventBus()
         runtime = Runtime(settings, repo, bus, clock, Overrides(runner, accepter, rechecker, secrets))

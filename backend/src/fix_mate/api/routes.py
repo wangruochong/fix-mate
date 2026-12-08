@@ -53,10 +53,6 @@ class DefectIdInput(ApiModel):
     defect_id: str
 
 
-class UrgentInput(ApiModel):
-    position: Literal["front", "back"]
-
-
 class RejectInput(ApiModel):
     keep_changes: bool
     reason: str | None = None
@@ -139,22 +135,14 @@ async def delete_list(list_id: str, commands: CommandsDep):
     return OK
 
 
-@router.post("/lists/{list_id}/start")
-async def start_list(list_id: str, commands: CommandsDep):
-    await commands.start_list(list_id)
-    return OK
+@router.post("/lists/{list_id}/pin")
+async def pin_list(list_id: str, commands: CommandsDep):
+    return await commands.pin_list(list_id)
 
 
-@router.post("/lists/{list_id}/pause")
-async def pause_list(list_id: str, commands: CommandsDep):
-    await commands.pause_list(list_id)
-    return OK
-
-
-@router.post("/lists/{list_id}/prioritize")
-async def prioritize_list(list_id: str, commands: CommandsDep):
-    await commands.prioritize_list(list_id)
-    return OK
+@router.delete("/lists/{list_id}/pin")
+async def unpin_list(list_id: str, commands: CommandsDep):
+    return await commands.unpin_list(list_id)
 
 
 @router.post("/lists/{list_id}/defects")
@@ -172,21 +160,27 @@ async def remove_from_list(list_id: str, defect_id: str, commands: CommandsDep):
 # ---------------------------------------------------------------- 缺陷操作
 
 
-@router.post("/defects/{defect_id}/pause")
-async def pause_defect(defect_id: str, commands: CommandsDep):
-    await commands.pause_defect(defect_id)
+@router.post("/defects/{defect_id}/pin")
+async def pin_defect(defect_id: str, commands: CommandsDep):
+    await commands.pin_defect(defect_id)
+    return OK
+
+
+@router.delete("/defects/{defect_id}/pin")
+async def unpin_defect(defect_id: str, commands: CommandsDep):
+    await commands.unpin_defect(defect_id)
+    return OK
+
+
+@router.post("/defects/{defect_id}/process-now")
+async def process_now(defect_id: str, commands: CommandsDep):
+    await commands.process_now(defect_id)
     return OK
 
 
 @router.post("/defects/{defect_id}/resume")
 async def resume_defect(defect_id: str, commands: CommandsDep):
-    await commands.resume_defect(defect_id)
-    return OK
-
-
-@router.post("/defects/{defect_id}/urgent")
-async def set_urgent(defect_id: str, body: UrgentInput, commands: CommandsDep):
-    await commands.set_urgent(defect_id, body.position)
+    await commands.resume(defect_id)
     return OK
 
 

@@ -25,7 +25,7 @@ async def client(tmp_path):
 
 async def test_defects_are_returned_with_camel_case_and_without_nulls(client):
     data = (await client.get("/api/defects")).json()
-    assert len(data) == 13
+    assert len(data) == 15
     review = next(d for d in data if d["id"] == "BUG-2481")
     assert review["createdAt"] and review["fix"]["files"][0]["additions"] == 6
     assert "pause" not in review and None not in review.values()
@@ -35,13 +35,19 @@ async def test_defects_are_returned_with_camel_case_and_without_nulls(client):
     assert {"code": "navigate('/reset')"} in review["fix"]["summary"][0]
 
 
-async def test_lists_carry_derived_state_and_urgent_comes_first(client):
+async def test_lists_are_plain_groups_without_state(client):
     lists = (await client.get("/api/lists")).json()
-    assert lists[0]["id"] == "L-URGENT"
-    assert {x["id"]: x["state"] for x in lists} == {
-        "L-URGENT": "pending", "L-0001": "running", "L-0002": "pending", "L-0003": "done", "L-0004": "pending",
-    }  # fmt: skip
-    assert lists[0]["urgent"] is True and "urgent" not in lists[1]
+    assert [x["id"] for x in lists] == ["L-0001", "L-0002", "L-0003", "L-0004"]
+    assert all(set(x) == {"id", "name", "createdAt", "defectIds"} for x in lists)
+
+
+async def test_defects_come_in_processing_order_with_their_pin_status(client):
+    data = (await client.get("/api/defects")).json()
+    undone = [d for d in data if d["state"] in ("queued", "analyzing", "waiting_reply", "paused")]
+    assert [d["id"] for d in data[: len(undone)]] == [d["id"] for d in undone]  # 没处理完的排在前面
+    assert [d["id"] for d in undone[:3]] == ["BUG-2476", "BUG-2469", "SUG-1098"]
+    pinned = {d["id"] for d in data if d.get("pinned")}
+    assert pinned == {"BUG-2476", "BUG-2469"} and all("pinned" not in d for d in data if d["id"] not in pinned)
 
 
 async def test_unknown_defect_is_404_with_a_chinese_message(client):
@@ -50,8 +56,8 @@ async def test_unknown_defect_is_404_with_a_chinese_message(client):
 
 
 async def test_domain_errors_become_400_with_the_message(client):
-    r = await client.delete("/api/lists/L-URGENT")
-    assert r.status_code == 400 and r.json()["message"] == "紧急清单不能删除"
+    r = await client.post("/api/defects/BUG-2455/pin")
+    assert r.status_code == 400 and r.json()["message"] == "已处理完的缺陷不需要置顶"
 
 
 async def test_invalid_body_is_422(client):
@@ -59,10 +65,44 @@ async def test_invalid_body_is_422(client):
     assert r.status_code == 422 and r.json() == {"message": "请求参数不正确"}
 
 
-async def test_pause_a_list(client):
-    assert (await client.post("/api/lists/L-0001/pause")).json() == {"ok": True}
-    states = {x["id"]: x["state"] for x in (await client.get("/api/lists")).json()}
-    assert states["L-0001"] == "pending"
+async def test_pin_and_unpin_a_defect(client):
+    assert (await client.post("/api/defects/BUG-2431/pin")).json() == {"ok": True}
+    d = (await client.get("/api/defects/BUG-2431")).json()
+    assert d["pinned"] is True
+    assert (await client.delete("/api/defects/BUG-2431/pin")).json() == {"ok": True}
+    assert "pinned" not in (await client.get("/api/defects/BUG-2431")).json()
+
+
+async def test_pin_and_unpin_a_list_return_how_many_defects_changed(client):
+    r = await client.post("/api/lists/L-0001/pin")  # 里面没处理完的:2476、2469 已置顶,SUG-1120 新置顶
+    assert r.json() == {"count": 1}
+    assert (await client.post("/api/lists/L-0001/pin")).json() == {"count": 0}
+    assert (await client.delete("/api/lists/L-0001/pin")).json() == {"count": 3}
+    assert (await client.post("/api/lists/NOPE/pin")).status_code == 404
+
+
+async def test_process_now_puts_the_defect_first_and_refuses_the_wrong_states(client):
+    assert (await client.post("/api/defects/BUG-2431/process-now")).json() == {"ok": True}
+    data = (await client.get("/api/defects")).json()
+    assert data[0]["id"] == "BUG-2431" and data[0]["state"] == "analyzing"
+    waiting = await client.post("/api/defects/BUG-2486/process-now")
+    assert waiting.status_code == 400 and "等对方补充" in waiting.json()["message"]
+    done = await client.post("/api/defects/BUG-2455/process-now")
+    assert done.status_code == 400 and done.json()["message"] == "这个缺陷不需要处理"
+
+
+async def test_resume_continues_a_defect_that_was_handed_back_to_you(client):
+    assert (await client.post("/api/defects/TST-0933/resume")).json() == {"ok": True}
+    d = (await client.get("/api/defects/TST-0933")).json()
+    assert d["state"] in ("queued", "analyzing") and "pause" not in d
+
+
+async def test_the_removed_list_and_pause_routes_are_gone(client):
+    assert (await client.post("/api/lists/L-0001/start")).status_code in (404, 405)
+    assert (await client.post("/api/lists/L-0001/pause")).status_code in (404, 405)
+    assert (await client.post("/api/lists/L-0001/prioritize")).status_code in (404, 405)
+    assert (await client.post("/api/defects/BUG-2476/pause")).status_code in (404, 405)
+    assert (await client.post("/api/defects/BUG-2476/urgent", json={"position": "front"})).status_code in (404, 405)
 
 
 async def test_create_list_returns_its_id_and_accepts_camel_case_body(client):
@@ -75,12 +115,7 @@ async def test_reject_with_keep_changes(client):
     r = await client.post("/api/defects/BUG-2481/reject", json={"keepChanges": True, "reason": "太大"})
     assert r.status_code == 200
     d = (await client.get("/api/defects/BUG-2481")).json()
-    assert d["outcome"] == {"kind": "rejected", "keepChanges": True, "reason": "太大"}
-
-
-async def test_urgent_position_is_validated(client):
-    r = await client.post("/api/defects/BUG-2438/urgent", json={"position": "middle"})
-    assert r.status_code == 422
+    assert d["outcome"] == {"kind": "rejected", "category": "other", "keepChanges": True, "reason": "太大"}
 
 
 async def test_notifications_and_read(client):
@@ -94,9 +129,9 @@ async def test_notifications_and_read(client):
 async def test_dev_endpoints_bulk_and_reset(client):
     await client.post("/api/dev/bulk", json={"count": 300})
     defects = (await client.get("/api/defects")).json()
-    assert len(defects) == 313 and len({d["id"] for d in defects}) == 313
+    assert len(defects) == 315 and len({d["id"] for d in defects}) == 315
     await client.post("/api/dev/reset")
-    assert len((await client.get("/api/defects")).json()) == 13
+    assert len((await client.get("/api/defects")).json()) == 15
 
 
 async def test_dev_endpoints_are_absent_outside_dev_mode(tmp_path):
@@ -114,15 +149,15 @@ async def test_event_stream_delivers_toast_and_changed_events(client):
     response = await routes.events(None, bus)  # 直接取事件流的生成器(httpx 的内存传输不支持流式响应)
     stream = response.body_iterator
     assert (await anext(stream)).startswith(": connected")
-    await client.post("/api/lists/L-0001/pause")
+    await client.post("/api/defects/BUG-2431/pin")
     events = []
     while {"type": "changed"} not in events:  # 提示立即到,「数据变了」会合并后稍晚到
         chunk = await asyncio.wait_for(anext(stream), 2)
         if chunk.startswith("data: "):
             events.append(json.loads(chunk.removeprefix("data: ")))
     toast = next(e for e in events if e["type"] == "toast")
-    assert toast["title"] == "已暂停「本周迭代」"
-    assert toast["kind"] == "skip" and toast["quiet"] is True
+    assert toast["title"] == "已置顶 BUG-2431"
+    assert toast["kind"] == "ok" and toast["quiet"] is True
     await stream.aclose()
 
 
@@ -148,7 +183,7 @@ async def test_data_survives_a_restart_and_seed_is_not_applied_twice(tmp_path):
     await session(create)
     names, defect_count = await session(read)
     assert "重启测试" in names
-    assert defect_count == 13  # 没有因为重启再灌一遍演示数据
+    assert defect_count == 15  # 没有因为重启再灌一遍演示数据
 
 
 async def test_built_frontend_is_served_by_the_backend(tmp_path):

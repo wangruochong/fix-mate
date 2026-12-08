@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 
 from fix_mate.domain.models import Defect, DefectState, ListRecord
 
@@ -13,8 +13,8 @@ def make_defect(id: str, state: DefectState = "queued", **kw) -> Defect:
     return Defect(**{**base, **kw})
 
 
-def make_list(id: str, defect_ids: list[str], *, on: bool = True, seq: int = 1, urgent: bool = False) -> ListRecord:
-    return ListRecord(id=id, name=id, urgent=urgent, created_at=NOW, on=on, seq=seq, defect_ids=defect_ids)
+def make_list(id: str, defect_ids: list[str]) -> ListRecord:
+    return ListRecord(id=id, name=id, created_at=NOW, defect_ids=defect_ids)
 
 
 def by_id(*defects: Defect) -> dict[str, Defect]:
@@ -29,12 +29,15 @@ from dataclasses import dataclass  # noqa: E402
 
 import pytest  # noqa: E402
 
+from fix_mate.clock import FakeClock  # noqa: E402
 from fix_mate.domain.models import ServerEvent  # noqa: E402
+from fix_mate.domain.settings import AppSettings  # noqa: E402
 from fix_mate.engine.stub import StubExecutor  # noqa: E402
-from fix_mate.seed import seed_defects, seed_lists  # noqa: E402
+from fix_mate.seed import seed_defects, seed_lists, seed_pins  # noqa: E402
 from fix_mate.services.commands import Commands  # noqa: E402
 from fix_mate.services.events import EventBus  # noqa: E402
 from fix_mate.services.notifier import Notifier  # noqa: E402
+from fix_mate.services.recorder import Recorder  # noqa: E402
 from fix_mate.services.scheduler import Scheduler  # noqa: E402
 from fix_mate.store.db import open_database  # noqa: E402
 from fix_mate.store.repository import Repository  # noqa: E402
@@ -50,6 +53,9 @@ class World:
     commands: Commands
     bus: EventBus
     events: list[ServerEvent]
+    #: 可以拨动的时钟,和可以直接改的设置(调度每次决策时现读)
+    clock: FakeClock
+    settings: AppSettings
 
     async def advance(self, steps: int = 1) -> None:
         """让 AI 前进 steps 步,并等所有后续处理完成。"""
@@ -77,30 +83,46 @@ class World:
         assert d is not None
         return d
 
-    def list_state(self, list_id: str) -> str:
-        return next(x.state for x in self.commands.lists() if x.id == list_id)
+    def pins(self) -> list[str]:
+        return self.repo.pin_ids()
+
+    def order(self) -> list[str]:
+        """没处理完的缺陷的处理顺序(和缺陷页上的顺序一致)。"""
+        return [d.id for d in self.commands.defects() if d.is_undone]
 
     def notifications(self):
         return self.repo.notifications()
 
 
-@pytest.fixture
-async def world():
+async def build_world(*, seed: bool):
     repo = Repository(open_database(":memory:"))
-    with repo.transaction():
-        for d in seed_defects():
-            repo.save_defect(d)
-        for r in seed_lists():
-            repo.save_list(r)
+    if seed:
+        with repo.transaction():
+            for d in seed_defects():
+                repo.save_defect(d)
+            for r in seed_lists():
+                repo.save_list(r)
+            for defect_id in seed_pins():
+                repo.add_pin(defect_id)
     bus = EventBus(coalesce_seconds=0)
     events: list[ServerEvent] = []
-    bus.subscribe  # noqa: B018
     queue = bus.subscribe()
     executor = StubExecutor(interval=None, speed=1000, seed=1)
-    notifier = Notifier(repo, bus, lambda: NOW)
-    scheduler = Scheduler(repo, executor, bus, notifier, lambda: NOW, rng=random.Random(1))
-    commands = Commands(repo, scheduler, executor, executor, bus, notifier, lambda: NOW)
-    w = World(repo, executor, scheduler, commands, bus, events)
+    clock = FakeClock(NOW, tz=timezone(timedelta(hours=8)))
+    settings = AppSettings()
+    notifier = Notifier(repo, bus, clock)
+    scheduler = Scheduler(
+        repo,
+        executor,
+        bus,
+        notifier,
+        clock,
+        rng=random.Random(1),
+        recorder=Recorder(repo, clock),
+        settings=lambda: settings,
+    )
+    commands = Commands(repo, scheduler, executor, executor, bus, notifier, clock)
+    w = World(repo, executor, scheduler, commands, bus, events, clock, settings)
     await scheduler.start()
     await w.settle()
     yield w
@@ -108,3 +130,28 @@ async def world():
         events.append(queue.get_nowait())
     await commands.shutdown()
     await scheduler.stop()
+
+
+@pytest.fixture
+async def world():
+    """带演示数据的后端:BUG-2476 正在处理,置顶列表是 [BUG-2476, BUG-2469]。"""
+    async for w in build_world(seed=True):
+        yield w
+
+
+@pytest.fixture
+async def empty_world():
+    """空的后端:没有缺陷、没有置顶。用 `three()` 之类的辅助函数造出想要的场景。"""
+    async for w in build_world(seed=False):
+        yield w
+
+
+async def arrive(w: World, *ids: str, types: dict[str, str] | None = None) -> None:
+    """按顺序「到达」一批排队中的缺陷:到达时间依次晚一分钟,保证按给出的先后处理。types 指定某些缺陷的类型。"""
+    base = len(w.repo.all_defects())
+    defects = [
+        make_defect(i, created_at=NOW + timedelta(minutes=base + n), type=(types or {}).get(i, "Bug"))
+        for n, i in enumerate(ids)
+    ]
+    await w.commands.add_defects(defects)
+    await w.settle()

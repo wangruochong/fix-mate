@@ -105,6 +105,10 @@ def validate_settings(s: AppSettings) -> None:
         raise DomainError("超时时间不能少于 60 秒")
     if s.poll_seconds < 1:
         raise DomainError("同步间隔不能少于 1 秒")
+    if s.auto_daily_limit < 0:
+        raise DomainError("每天最多自动处理的个数不能是负数(0 表示不限制)")
+    if s.auto_daily_budget < 0:
+        raise DomainError("每天最多花费不能是负数(0 表示不限制)")
     if s.jenkins_url and not s.jenkins_url.startswith(("http://", "https://")):
         raise DomainError("Jenkins 地址要以 http:// 或 https:// 开头")
     _validate_app_setting(s.diff_tool, "外部 diff 工具")

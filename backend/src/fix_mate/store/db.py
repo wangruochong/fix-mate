@@ -55,6 +55,42 @@ MIGRATIONS = [
         data TEXT NOT NULL
     );
     """,
+    # 版本 4 -> 5:新的处理模型(单一队列 + 置顶列表 + 事件日志)。**不迁移旧数据,清空重来**:
+    # 清单不再有开始/排队/紧急状态,缺陷也多了新状态和字段,旧数据没有保留的价值。设置也一并清掉,飞书和 Jenkins 要重新填。
+    # LangGraph 的检查点在另一个文件(checkpoints.db),里面按缺陷编号存着旧进度,缺陷重新导入后会被误当成已有进度,
+    # 所以同时在 meta 里留一个标记,引擎打开检查点库之前看到它就删掉那个文件(见 Repository.take_checkpoint_reset)
+    """
+    BEGIN;
+    DELETE FROM defects;
+    DELETE FROM notifications;
+    DELETE FROM meta;
+    DELETE FROM fix_sessions;
+    DELETE FROM accept_progress;
+    DELETE FROM settings;
+    DROP TABLE IF EXISTS lists;
+    CREATE TABLE lists (
+        id       TEXT PRIMARY KEY,
+        position INTEGER NOT NULL,
+        data     TEXT NOT NULL
+    );
+    -- 置顶列表:position 越小越靠前。AUTOINCREMENT 保证追加到末尾时位置只增不减;插到最前面用 MIN(position) - 1
+    CREATE TABLE pins (
+        position  INTEGER PRIMARY KEY AUTOINCREMENT,
+        defect_id TEXT NOT NULL UNIQUE
+    );
+    -- 事件日志:统计和每日额度都从它算。data 是 JSON 文本,at 是 UTC 的 ISO 时间(定宽,可以直接按字符串比较)
+    CREATE TABLE defect_events (
+        id        INTEGER PRIMARY KEY AUTOINCREMENT,
+        defect_id TEXT NOT NULL,
+        at        TEXT NOT NULL,
+        kind      TEXT NOT NULL,
+        data      TEXT NOT NULL
+    );
+    CREATE INDEX defect_events_by_defect ON defect_events (defect_id);
+    CREATE INDEX defect_events_by_time ON defect_events (at);
+    INSERT INTO meta (key, value) VALUES ('reset_checkpoints', '1');
+    COMMIT;
+    """,
 ]
 
 

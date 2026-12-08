@@ -372,29 +372,103 @@ class TestFeishuPolling:
             await client.post("/api/dev/feishu-new-defect")
             await client.post("/api/sync")
             titles = [n["title"] for n in (await client.get("/api/notifications")).json()]
-            assert "收到新缺陷 · 尚未加入清单" not in titles  # 关掉了就不发
+            assert "收到新缺陷 · 已排队自动处理" not in titles  # 关掉了就不发
             assert len((await client.get("/api/defects")).json()) == 1  # 缺陷本身还是导入了
 
 
-class TestBuiltinData:
-    async def test_a_brand_new_database_still_has_the_urgent_list(self, tmp_path, repos):
-        """全新的数据库没有演示数据,但「立即处理」要靠内置的紧急清单插队,它必须存在。"""
+class TestFreshDatabase:
+    async def test_a_brand_new_database_has_no_lists_and_no_pins(self, tmp_path, repos):
         async with running(tmp_path, seed=False) as client:
             await put(client, projectDir=str(repos.clone))
-            lists = (await client.get("/api/lists")).json()
-            assert [x["id"] for x in lists] == ["L-URGENT"] and lists[0]["urgent"] is True
+            assert (await client.get("/api/lists")).json() == []
+            assert client.runtime.engine.commands._repo.pin_ids() == []  # type: ignore[union-attr]
 
-    async def test_urgent_processing_works_on_a_brand_new_database(self, tmp_path, repos):
+    async def test_pinning_and_processing_now_work_on_a_brand_new_database(self, tmp_path, repos):
         async with running(tmp_path, seed=False) as client:
-            await put(client, projectDir=str(repos.clone))
+            await put(client, projectDir=str(repos.clone), autoProcess=False)
             await client.post("/api/dev/feishu-new-defect")
             await client.post("/api/sync")
             defect_id = (await client.get("/api/defects")).json()[0]["id"]
-            response = await client.post(f"/api/defects/{defect_id}/urgent", json={"position": "front"})
-            assert response.status_code == 200
+            assert (await client.get(f"/api/defects/{defect_id}")).json()["state"] == "queued"  # 自动处理关着
+            assert (await client.post(f"/api/defects/{defect_id}/pin")).status_code == 200
+            assert (await client.get(f"/api/defects/{defect_id}")).json()["state"] == "analyzing"
 
-    async def test_it_is_not_duplicated_on_restart(self, tmp_path, repos):
-        async with running(tmp_path, seed=False) as client:
+    async def test_old_stored_settings_with_the_removed_switch_still_load(self, tmp_path):
+        """升级前保存的设置里有已取消的「清单处理完成时通知」,读出来时要直接忽略。"""
+        from fix_mate.store.db import open_database
+        from fix_mate.store.repository import Repository
+
+        conn = open_database(tmp_path / "data" / "fixmate.db")
+        conn.execute(
+            "INSERT INTO settings (key, data) VALUES ('app', ?)",
+            ('{"notify_list_done": false, "notify_new_defect": false, "poll_seconds": 30}',),
+        )
+        saved = Repository(conn).get_app_settings()
+        assert saved is not None and saved.poll_seconds == 30 and saved.notify_new_defect is False
+        assert saved.auto_process is True and saved.auto_daily_limit == 0  # 新字段用默认值
+
+
+class TestHotSettings:
+    async def test_auto_process_settings_apply_without_rebuilding_the_engine(self, tmp_path, repos):
+        async with running(tmp_path) as client:
             await put(client, projectDir=str(repos.clone))
-        async with running(tmp_path, seed=False) as client:
-            assert [x["id"] for x in (await client.get("/api/lists")).json()] == ["L-URGENT"]
+            engine = client.runtime.engine
+            await put(
+                client,
+                projectDir=str(repos.clone),
+                autoProcess=False,
+                autoDailyLimit=3,
+                autoDailyBudget=5,
+                askCreator=False,
+                systemNotify=False,
+            )
+            assert client.runtime.engine is engine
+            settings = (await client.get("/api/setup")).json()["settings"]
+            assert (
+                settings["autoProcess"] is False
+                and settings["autoDailyLimit"] == 3
+                and settings["autoDailyBudget"] == 5
+            )
+
+    async def test_negative_limits_are_rejected(self, tmp_path, repos):
+        async with running(tmp_path) as client:
+            limit = await put(client, projectDir=str(repos.clone), autoDailyLimit=-1)
+            assert limit.status_code == 400 and "个数不能是负数" in limit.json()["message"]
+            budget = await put(client, projectDir=str(repos.clone), autoDailyBudget=-0.5)
+            assert budget.status_code == 400 and "花费不能是负数" in budget.json()["message"]
+
+    async def test_the_setup_state_reports_todays_usage(self, tmp_path, repos):
+        async with running(tmp_path) as client:
+            state = (await put(client, projectDir=str(repos.clone))).json()
+            assert state["autoToday"] == 0 and state["costToday"] == 0
+
+
+class TestCheckpointsAreResetWithTheDatabase:
+    async def test_an_upgraded_database_deletes_the_old_checkpoints_when_the_engine_starts(self, tmp_path, repos):
+        """旧版本的检查点按缺陷编号存着进度;业务库清空重来后同编号的缺陷会被误当成「已有进度」,所以要一起清。"""
+        import sqlite3
+
+        data = tmp_path / "data"
+        data.mkdir()
+        old = sqlite3.connect(data / "fixmate.db")
+        from fix_mate.store.db import MIGRATIONS
+
+        for script in MIGRATIONS[:4]:  # 旧版本的库:只有前 4 个迁移
+            old.executescript(script)
+        old.execute("PRAGMA user_version = 4")
+        old.execute("INSERT INTO meta (key, value) VALUES ('notification', '7')")
+        old.close()
+        stale = sqlite3.connect(data / "checkpoints.db")
+        stale.execute("CREATE TABLE stale_progress (defect_id TEXT)")
+        stale.commit()
+        stale.close()
+
+        async with running(tmp_path) as client:
+            await put(client, projectDir=str(repos.clone))
+            assert client.runtime.engine is not None
+            fresh = sqlite3.connect(data / "checkpoints.db")
+            tables = {r[0] for r in fresh.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            fresh.close()
+            assert "stale_progress" not in tables and "checkpoints" in tables  # 旧的删了,重新建了新的检查点库
+            assert (await client.get("/api/defects")).json() == []  # 业务数据也是清空的
+            assert client.runtime._repo.take_checkpoint_reset() is False  # 标记已经用掉,下次启动不会再删

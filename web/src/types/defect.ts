@@ -179,6 +179,8 @@ export interface Defect {
   cost?: number
   /** 缺陷的创建人(飞书里「报告人」常常是空的,创建人才有值) */
   creatorName?: string
+  /** 创建人在飞书里的 userkey,@ 他时用(界面不显示) */
+  creatorKey?: string
   /** 被插队打断后恢复时,已把临时分支同步到最新 main */
   rebased?: boolean
   /** 正在复核 */

@@ -57,16 +57,28 @@ class AppSettings(ApiModel):
     #: 审核时想看整个项目(不只是 diff)用的代码编辑器,如 VS Code。格式同 diff_tool,留空表示没有设置
     editor_app: str = ""
 
+    #: 新缺陷到达后自动排队处理(只修到待审核,接受仍由用户确认)。会自动调用 Claude 产生费用
+    auto_process: bool = True
+    #: 每天最多自动开始处理多少个新缺陷,用完后留在队列里,第二天继续。0 表示不限制
+    auto_daily_limit: int = 0
+    #: 每天最多花费多少钱(美元),到了上限和个数用完一样。0 表示不限制。置顶和手动继续的不受限制
+    auto_daily_budget: float = 20
+    #: AI 判断信息不足时,在飞书评论区 @ 创建人请他补充并等待回复;关闭后转给用户手动处理
+    ask_creator: bool = True
     notify_new_defect: bool = True
-    notify_list_done: bool = True
+    #: 系统通知(macOS 通知中心):方案就绪、转给你、对方已回复、收到新缺陷。窗口在前台时不弹
+    system_notify: bool = True
 
     @model_validator(mode="before")
     @classmethod
     def _migrate_single_job(cls, data):
-        """旧版本只有一个 jenkins_job:读出来时转成一个名为 default 的项目,别丢了用户填过的值。"""
+        """读旧设置:丢掉已取消的字段;旧版本只有一个 jenkins_job,转成一个名为 default 的项目,别丢了用户填过的值。"""
         if not isinstance(data, dict):
             return data
         data = dict(data)
+        # 旧版本有「清单处理完成时通知」,清单已不再参与调度,这个开关随之取消:读旧设置时直接忽略
+        data.pop("notify_list_done", None)
+        data.pop("notifyListDone", None)
         legacy = data.pop("jenkins_job", None) or data.pop("jenkinsJob", None)
         if legacy and not (data.get("jenkins_projects") or data.get("jenkinsProjects")):
             data["jenkins_projects"] = [{"key": "default", "job": legacy}]
@@ -148,5 +160,9 @@ class SetupState(ApiModel):
     feishu_url: str = ""
     #: 引擎已经在运行
     engine_running: bool
+    #: 今天已自动开始处理的缺陷数(和 settings.auto_daily_limit 一起显示额度)
+    auto_today: int = 0
+    #: 今天花在 Claude 上的费用(美元),所有缺陷合计
+    cost_today: float = 0
     #: 这次保存让引擎重新装配了(进行中的缺陷先安全暂停再自动恢复)。只在保存设置的返回里有意义
     reloaded: bool = False

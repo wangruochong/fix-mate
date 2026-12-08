@@ -7,6 +7,8 @@
         发提示
 
 业务规则(状态怎么流转)在 domain/ 和 scheduler.py;这里只负责校验、修改数据、给用户反馈。
+
+处理顺序只由「置顶列表 + 到达顺序」决定。清单只是分组:改清单不影响调度,所以清单类操作不需要 reconcile。
 """
 
 import asyncio
@@ -26,13 +28,15 @@ from fix_mate.domain.models import (
     Defect,
     DefectList,
     ListRecord,
+    PassCategory,
     Passed,
+    RejectCategory,
     Rejected,
 )
-from fix_mate.domain.schedule import list_state, to_api_lists
+from fix_mate.domain.schedule import queue_order
 from fix_mate.engine.external import Feishu
 from fix_mate.engine.ports import Accepter, AcceptFailed, Rechecker
-from fix_mate.seed import seed_defects, seed_lists
+from fix_mate.seed import seed_defects, seed_lists, seed_pins
 from fix_mate.services.errors import DomainError, NotFound
 from fix_mate.services.events import EventBus
 from fix_mate.services.notifier import Notifier
@@ -79,13 +83,22 @@ class Commands:
     # ---------------------------------------------------------------- 查询
 
     def defects(self) -> list[Defect]:
-        return self._repo.all_defects()
+        """没处理完的缺陷按处理顺序排在前面(正在处理的、置顶的、其余按到达顺序),已处理的在后面。"""
+        defects = self._repo.all_defects()
+        pins = self._repo.pin_ids()
+        queue = queue_order({d.id: d for d in defects}, pins)
+        queued = {d.id for d in queue}
+        ordered = [*queue, *(d for d in defects if d.id not in queued)]
+        return [self._with_pinned(d, pins) for d in ordered]
 
     def defect(self, defect_id: str) -> Defect:
-        return self._get_defect(defect_id)
+        return self._with_pinned(self._get_defect(defect_id), self._repo.pin_ids())
 
     def lists(self) -> list[DefectList]:
-        return to_api_lists(self._repo.all_lists(), self._defects_by_id())
+        return [
+            DefectList(id=r.id, name=r.name, created_at=r.created_at, defect_ids=list(r.defect_ids))
+            for r in self._repo.all_lists()
+        ]
 
     def notifications(self) -> list[AppNotification]:
         return self._repo.notifications()
@@ -97,67 +110,105 @@ class Commands:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
 
-    # ---------------------------------------------------------------- 清单
+    # ---------------------------------------------------------------- 置顶和处理顺序
 
-    def _allow_auto_resume(self, defects: list[Defect]) -> None:
-        """用户明确要求继续时,把「等用户手动继续」的暂停(含处理出错的)改成可自动恢复。
+    async def pin_defect(self, defect_id: str) -> None:
+        """置顶:追加到置顶列表末尾,马上开始处理(正在处理的非置顶缺陷会让位,进度保存,稍后自动恢复)。"""
+        async with self._scheduler.lock:
+            defect = self._get_defect(defect_id)
+            if not defect.is_undone:
+                raise DomainError("已处理完的缺陷不需要置顶")
+            self._repo.add_pin(defect_id)
+            await self._scheduler.reconcile()
+            self._notifier.notify(f"已置顶 {defect_id}", "会排在其它置顶缺陷之后处理", "ok", quiet=True)
 
-        调度只会自动处理可恢复的缺陷;不先转换,用户点「继续」也不会真的继续它们。
+    async def unpin_defect(self, defect_id: str) -> None:
+        async with self._scheduler.lock:
+            self._get_defect(defect_id)
+            self._repo.remove_pin(defect_id)
+            await self._scheduler.reconcile()
+            self._notifier.notify(f"已取消置顶 {defect_id}", "回到按到达顺序处理", "skip", quiet=True)
+
+    async def pin_list(self, list_id: str) -> dict[str, int]:
+        """置顶一个清单:对里面没处理完、还没置顶的缺陷各置顶一次,按清单里的顺序追加到置顶列表末尾。
+
+        清单没有置顶状态:之后加进清单的缺陷不会自动置顶,已经置顶的缺陷位置不变。返回新置顶了几个。
         """
-        for d in defects:
-            if d.state == "paused" and d.pause and d.pause.cause == "user":
-                d.pause.cause = "preempted"
-                self._repo.save_defect(d)
-
-    async def start_list(self, list_id: str) -> None:
-        """开始或继续一个清单:排到处理队列队尾,不打断正在处理的清单。"""
         async with self._scheduler.lock:
             record = self._get_list(list_id)
-            if self._state_of(record) in ("running", "queued"):
-                return
-            resumed = any(d.state != "queued" for d in self._defects_in(record))
-            self._allow_auto_resume(self._defects_in(record))
-            record.on = True
-            record.seq = self._next_seq()
-            self._repo.save_list(record)
+            pinned = set(self._repo.pin_ids())
+            todo = [d for d in self._pinnable_in(record) if d.id not in pinned]
+            with self._repo.transaction():
+                for d in todo:
+                    self._repo.add_pin(d.id)
             await self._scheduler.reconcile()
+            self._notifier.notify(
+                f"已置顶 {len(todo)} 个缺陷" if todo else "没有需要置顶的缺陷",
+                f"「{record.name}」",
+                "ok" if todo else "skip",
+                quiet=True,
+            )
+            return {"count": len(todo)}
 
-            after = self._state_of(record)
-            running = next((x for x in self.lists() if x.state == "running"), None)
-            if after == "running":
+    async def unpin_list(self, list_id: str) -> dict[str, int]:
+        """取消置顶一个清单:对里面的缺陷各取消一次(不管当初是不是通过这个清单置顶的)。返回取消了几个。"""
+        async with self._scheduler.lock:
+            record = self._get_list(list_id)
+            ids = {d.id for d in self._pinnable_in(record)}
+            hit = [i for i in self._repo.pin_ids() if i in ids]
+            self._repo.remove_pins(hit)
+            await self._scheduler.reconcile()
+            self._notifier.notify(
+                f"已取消 {len(hit)} 个缺陷的置顶" if hit else "里面没有置顶的缺陷",
+                f"「{record.name}」",
+                "skip",
+                quiet=True,
+            )
+            return {"count": len(hit)}
+
+    async def process_now(self, defect_id: str) -> None:
+        """立即处理:暂停正在处理的缺陷(保存进度,稍后自动恢复),把这个缺陷放到置顶列表最前面并马上开始。
+
+        和「置顶」的区别:置顶追加到末尾、不打断置顶的缺陷;立即处理插到最前、打断一切。
+        """
+        async with self._scheduler.lock:
+            defect = self._get_defect(defect_id)
+            if defect.state == "waiting_reply":
+                raise DomainError("正在等对方补充信息,不能立即处理。可以点「继续处理」用现有信息判断")
+            if defect.state not in ("queued", "paused", "analyzing"):
+                raise DomainError("这个缺陷不需要处理")
+            self._repo.add_pin_front(defect_id)
+            current = next((d for d in self._repo.all_defects() if d.state == "analyzing" and d.id != defect_id), None)
+            if current:
+                await self._scheduler.pause_now(current, "preempted")
+            if defect.state == "paused" and defect.pause and defect.pause.cause == "user":
+                self._requeue(defect)  # 转给用户的缺陷,用户点了立即处理就是要它现在做
+            await self._scheduler.reconcile()
+            if current:
                 self._notifier.notify(
-                    f"{'继续' if resumed else '开始'}处理「{record.name}」", "AI 会按顺序逐个修复", "new", quiet=True
+                    f"立即处理 {defect_id}", f"{current.id} 已暂停并保存进度,稍后自动恢复", "warn", defect_id
                 )
-            elif after == "queued" and running:
-                self._notifier.notify(
-                    f"「{record.name}」已加入处理队列",
-                    f"前面还有「{running.name}」,轮到后会自动开始",
-                    "new",
-                    quiet=True,
-                )
+            else:
+                self._notifier.notify(f"立即处理 {defect_id}", "已放到置顶列表最前面", "ok", defect_id, quiet=True)
 
-    async def pause_list(self, list_id: str) -> None:
+    async def resume(self, defect_id: str) -> None:
+        """转给你的缺陷(出错、信息不足),你处理后点「继续」:重新排队,不受自动处理开关和每日额度限制。"""
         async with self._scheduler.lock:
-            record = self._get_list(list_id)
-            record.on = False
-            self._repo.save_list(record)
+            defect = self._get_defect(defect_id)
+            if defect.state != "paused" or defect.pause is None or defect.pause.cause != "user":
+                return  # 让位的会自动恢复,不需要手动继续
+            self._requeue(defect)
+            self._scheduler.recorder.resumed(defect_id)
             await self._scheduler.reconcile()
-            self._notifier.notify(f"已暂停「{record.name}」", "进度已保存,继续时从暂停处接着处理", "skip", quiet=True)
 
-    async def prioritize_list(self, list_id: str) -> None:
-        """让清单插到队首,正在处理的清单暂时让位。对待处理的清单点优先处理,等于开始并插队。"""
-        async with self._scheduler.lock:
-            record = self._get_list(list_id)
-            before = next((x for x in self.lists() if x.state == "running"), None)
-            started = [r.seq for r in self._repo.all_lists() if r.on and not r.urgent]
-            self._allow_auto_resume(self._defects_in(record))
-            record.on = True
-            record.seq = (min(started) if started else 1) - 1
-            self._repo.save_list(record)
-            await self._scheduler.reconcile()
-            yielded = before is not None and before.id != record.id
-            body = f"「{before.name}」暂时让位,进度已保存" if yielded and before else "AI 会按顺序逐个修复"
-            self._notifier.notify(f"已优先处理「{record.name}」", body, "new", quiet=True)
+    def _requeue(self, defect: Defect) -> None:
+        """转给用户的缺陷重新排队:去掉暂停信息、保留已有进度(开始时接着做),强制处理(不受额度限制)。"""
+        defect.pause = None
+        defect.state = "queued"
+        self._repo.save_defect(defect)
+        self._repo.add_forced(defect.id)
+
+    # ---------------------------------------------------------------- 清单(只是分组)
 
     async def create_list(self, name: str, defect_ids: list[str]) -> str:
         name = self._valid_name(name)
@@ -168,130 +219,59 @@ class Commands:
                 id=f"L-{number:04d}", name=name, created_at=self._clock(), defect_ids=list(dict.fromkeys(defect_ids))
             )
             self._repo.save_list(record)
-            await self._scheduler.reconcile()
-            self._notifier.notify(
-                f"已创建清单「{name}」",
-                f"{len(record.defect_ids)} 个缺陷 · 点击卡片即可查看并开始处理",
-                "ok",
-                quiet=True,
-            )
+            self._bus.changed()
+            self._notifier.notify(f"已创建清单「{name}」", f"{len(record.defect_ids)} 个缺陷", "ok", quiet=True)
             return record.id
 
     async def update_list(self, list_id: str, name: str, defect_ids: list[str]) -> None:
         name = self._valid_name(name)
         async with self._scheduler.lock:
             record = self._get_list(list_id)
-            if record.urgent:
-                raise DomainError("紧急清单不能编辑")
             record.name = name
             record.defect_ids = list(dict.fromkeys(defect_ids))
             self._repo.save_list(record)
-            await self._scheduler.reconcile()
+            self._bus.changed()
             self._notifier.notify(f"已保存「{name}」", f"{len(record.defect_ids)} 个缺陷", "ok", quiet=True)
 
     async def delete_list(self, list_id: str) -> None:
+        """删除清单。里面缺陷的置顶、处理都不受影响。"""
         async with self._scheduler.lock:
             record = self._get_list(list_id)
-            if record.urgent:
-                raise DomainError("紧急清单不能删除")
-            self._repo.delete_list(list_id)  # 正在处理的缺陷会在 reconcile 里被暂停并保存进度
-            await self._scheduler.reconcile()
-            self._notifier.notify(f"已删除清单「{record.name}」", "清单里的缺陷仍可以在搜索中找到", "skip", quiet=True)
+            self._repo.delete_list(list_id)
+            self._bus.changed()
+            self._notifier.notify(f"已删除清单「{record.name}」", "清单里的缺陷仍然在,会照常处理", "skip", quiet=True)
 
     async def add_to_list(self, list_id: str, defect_id: str) -> None:
         async with self._scheduler.lock:
             record = self._get_list(list_id)
-            defect = self._get_defect(defect_id)
-            was = self._state_of(record)
+            self._get_defect(defect_id)
             if defect_id not in record.defect_ids:
                 record.defect_ids.append(defect_id)
-            # 处理完成的清单加入新的未处理缺陷后,自动排到队尾
-            if was == "done" and defect.is_undone and record.on:
-                record.seq = self._next_seq()
             self._repo.save_list(record)
-            now = self._state_of(record)
-            if was == "done" and defect.is_undone:
-                message = {
-                    "running": "清单已自动重新开始处理,AI 会处理新加入的缺陷",
-                    "queued": "清单重新进入处理队列,轮到后会自动处理",
-                }.get(now, "清单保持暂停,继续后会处理它")
-            elif now == "running":
-                message = "已排到清单末尾,会按顺序处理"
-            else:
-                message = defect_id
-            await self._scheduler.reconcile()
-            self._notifier.notify(f"已添加到「{record.name}」", message, "ok", quiet=True)
+            self._bus.changed()
+            self._notifier.notify(f"已添加到「{record.name}」", defect_id, "ok", quiet=True)
 
     async def remove_from_list(self, list_id: str, defect_id: str) -> None:
         async with self._scheduler.lock:
             record = self._get_list(list_id)
             record.defect_ids = [i for i in record.defect_ids if i != defect_id]
             self._repo.save_list(record)
-            await self._scheduler.reconcile()
+            self._bus.changed()
             self._notifier.notify(f"已从「{record.name}」中删除", defect_id, "skip", quiet=True)
-
-    # ---------------------------------------------------------------- 缺陷处理
-
-    async def pause_defect(self, defect_id: str) -> None:
-        async with self._scheduler.lock:
-            defect = self._get_defect(defect_id)
-            running = next(
-                (r for r in self._repo.all_lists() if defect_id in r.defect_ids and self._state_of(r) == "running"),
-                None,
-            )
-            if running:  # 暂停缺陷等于暂停它所在的正在处理的清单
-                running.on = False
-                self._repo.save_list(running)
-                await self._scheduler.reconcile()
-                self._notifier.notify(
-                    f"已暂停「{running.name}」", "进度已保存,继续时从暂停处接着处理", "skip", quiet=True
-                )
-            elif defect.state == "analyzing":
-                await self._scheduler.pause_now(defect, "user")
-                await self._scheduler.reconcile()
-
-    async def resume_defect(self, defect_id: str) -> None:
-        async with self._scheduler.lock:
-            self._allow_auto_resume([self._get_defect(defect_id)])
-            mine = [r for r in self._repo.all_lists() if defect_id in r.defect_ids]
-            target = (
-                next((r for r in mine if self._state_of(r) == "pending"), None)
-                or next((r for r in mine if self._state_of(r) in ("running", "queued")), None)
-                or (mine[0] if mine else None)
-            )
-        if target:
-            await self.start_list(target.id)
-
-    async def set_urgent(self, defect_id: str, position: Literal["front", "back"]) -> None:
-        """立即处理:加入紧急清单。front 会打断当前的紧急缺陷,back 排在紧急队列后面。"""
-        async with self._scheduler.lock:
-            defect = self._get_defect(defect_id)
-            if not defect.is_undone:
-                raise DomainError("这个缺陷已经处理完了,不需要立即处理")
-            urgent = self._urgent_list()
-            if position == "front":
-                urgent.defect_ids = [defect_id, *[i for i in urgent.defect_ids if i != defect_id]]
-            elif defect_id not in urgent.defect_ids:
-                urgent.defect_ids.append(defect_id)
-            urgent.on = True
-            self._repo.save_list(urgent)
-            self._allow_auto_resume([defect])
-            if position == "front":  # 打断正在处理的其它紧急缺陷
-                for other in self._defects_in(urgent):
-                    if other.state == "analyzing" and other.id != defect_id:
-                        await self._scheduler.pause_now(other, "preempted")
-            await self._scheduler.reconcile()
-            where = "马上开始处理" if position == "front" else "会在紧急队列中依次处理"
-            self._notifier.notify("已加入紧急处理", f"{defect_id} {where}", "warn", quiet=True)
 
     # ---------------------------------------------------------------- 审核
 
-    async def reject(self, defect_id: str, keep_changes: bool, reason: str | None) -> None:
+    async def reject(
+        self, defect_id: str, keep_changes: bool, reason: str | None, category: RejectCategory = "other"
+    ) -> None:
         async with self._scheduler.lock:
             defect = self._get_review_defect(defect_id)
             defect.state = "rejected"
-            defect.outcome = Rejected(keep_changes=keep_changes, reason=(reason or "").strip() or None)
+            defect.outcome = Rejected(
+                category=category, keep_changes=keep_changes, reason=(reason or "").strip() or None
+            )
             self._repo.save_defect(defect)
+            self._scheduler.record_resolved(defect)
             if not keep_changes:  # 丢弃:删掉它的分支和检查点。保留修改的做法见设计文档第 6 节(待实现)
                 await self._scheduler.discard_progress(defect_id)
             await self._scheduler.reconcile()
@@ -299,15 +279,16 @@ class Commands:
                 f"已拒绝 {defect_id}", "AI 修改已保留到工作区" if keep_changes else "AI 修改已丢弃", "skip"
             )
 
-    async def pass_(self, defect_id: str, reason: str) -> None:
+    async def pass_(self, defect_id: str, reason: str, category: PassCategory = "other") -> None:
         reason = reason.strip()
         if not reason:
             raise DomainError("跳过必须写原因")
         async with self._scheduler.lock:
             defect = self._get_review_defect(defect_id)
             defect.state = "passed"
-            defect.outcome = Passed(auto=False, reason=reason)
+            defect.outcome = Passed(auto=False, category=category, reason=reason)
             self._repo.save_defect(defect)
+            self._scheduler.record_resolved(defect)
             await self._scheduler.reconcile()
             self._notifier.notify(f"已跳过 {defect_id}", reason, "skip")
 
@@ -318,7 +299,7 @@ class Commands:
           1. 从飞书重读这一条缺陷的最新内容,只覆盖来自飞书的字段(标题、描述、优先级、类型、需求、版本、项目)。
              处理状态、所在清单属于 FixMate,不动。飞书里它已不在待处理里就拒绝,保持原状。
           2. 丢弃上一次的一切进度(结论、分支、检查点、会话)。
-          3. 状态改回排队中。它仍在原来的清单里,清单在处理就会轮到它;不在任何清单里就回到收件箱。
+          3. 状态改回排队中,按到达顺序等着被处理(清单只是分组,不影响处理)。
         """
         async with self._scheduler.lock:
             defect = self._get_defect(defect_id)
@@ -352,13 +333,7 @@ class Commands:
             )
             self._repo.save_defect(reset)
             await self._scheduler.reconcile()
-            in_list = any(defect_id in r.defect_ids for r in self._repo.all_lists())
-            self._notifier.notify(
-                f"已重新处理 {defect_id}",
-                "已按飞书上的最新内容重新排队" if in_list else "已按飞书上的最新内容重置,请把它加入清单",
-                "ok",
-                defect_id,
-            )
+            self._notifier.notify(f"已重新处理 {defect_id}", "已按飞书上的最新内容重新排队", "ok", defect_id)
 
     async def _latest_from_feishu(self, defect_id: str) -> Defect | None:
         """飞书上的最新内容。没接飞书就返回 None(只重置本地);飞书里找不到它就拒绝。"""
@@ -425,6 +400,7 @@ class Commands:
             fresh.accept_error = None
             fresh.outcome = Accepted(ota=result.ota, commit=result.commit)
             self._repo.save_defect(fresh)
+            self._scheduler.record_resolved(fresh)
             self._accepting.discard(defect.id)
             await self._accepter.forget(defect.id)  # 状态已保存,接受进度可以清掉了
             await self._scheduler.discard_progress(defect.id)  # 修复阶段留下的检查点也不再需要
@@ -496,7 +472,7 @@ class Commands:
     # ---------------------------------------------------------------- 开发调试(仅 dev 模式)
 
     async def simulate_new_defect(self) -> Defect:
-        """模拟从飞书收到一个新缺陷,默认不在任何清单里。"""
+        """模拟从飞书收到一个新缺陷。"""
         async with self._scheduler.lock:
             n = self._repo.next_counter("simulated_defect")
             title, type_, priority, requirement, version = _NEW_DEFECT_POOL[(n - 1) % len(_NEW_DEFECT_POOL)]
@@ -513,10 +489,9 @@ class Commands:
                 state="queued",
             )
             self._repo.save_defect(defect)
-            self._notifier.notify(
-                "收到新缺陷 · 尚未加入清单", f"{defect.id} · {defect.priority} · {defect.title}", "warn", defect.id
-            )
-            self._bus.changed()
+            self._scheduler.recorder.arrived(defect)
+            self._notify_arrived(defect.id, f"{defect.id} · {defect.priority} · {defect.title}")
+            await self._scheduler.reconcile()
             return defect
 
     async def import_defects(self, incoming: list[Defect]) -> int:
@@ -529,28 +504,33 @@ class Commands:
             with self._repo.transaction():
                 for d in new:
                     self._repo.save_defect(d)
+                    self._scheduler.recorder.arrived(d)
             if len(new) == 1:
                 d = new[0]
-                self._notifier.notify(
-                    "收到新缺陷 · 尚未加入清单",
-                    f"{d.id} · {d.priority} · {d.title}",
-                    "warn",
-                    d.id,
-                    category="new_defect",
-                )
+                self._notify_arrived(d.id, f"{d.id} · {d.priority} · {d.title}")
             else:  # 第一次同步可能一下子来很多,合并成一条,不刷屏
-                self._notifier.notify(
-                    "收到新缺陷 · 尚未加入清单", f"共 {len(new)} 条,请到清单页归类", "warn", category="new_defect"
-                )
-            self._bus.changed()
+                self._notify_arrived(None, f"共 {len(new)} 条")
+            await self._scheduler.reconcile()
             return len(new)
+
+    def _notify_arrived(self, defect_id: str | None, body: str) -> None:
+        if self._scheduler.settings().auto_process:
+            self._notifier.notify("收到新缺陷 · 已排队自动处理", body, "new", defect_id, category="new_defect")
+        else:
+            self._notifier.notify(
+                "收到新缺陷 · 自动处理已关闭",
+                f"{body} · 置顶或点「继续」才会处理",
+                "warn",
+                defect_id,
+                category="new_defect",
+            )
 
     async def add_defects(self, defects: list[Defect]) -> None:
         async with self._scheduler.lock:
             with self._repo.transaction():
                 for d in defects:
                     self._repo.save_defect(d)
-            self._bus.changed()
+            await self._scheduler.reconcile()
 
     async def reset(self) -> None:
         """清空并重新灌入演示数据。"""
@@ -564,8 +544,9 @@ class Commands:
                     self._repo.save_defect(d)
                 for r in seed_lists():
                     self._repo.save_list(r)
+                for defect_id in seed_pins():
+                    self._repo.add_pin(defect_id)
             self._scheduler.recover_interrupted()  # 演示数据里有「处理中」的缺陷,要让它真正跑起来
-            self._scheduler.remember_transitions()  # 重置后的状态作为新的基线
             await self._scheduler.reconcile()
 
     # ---------------------------------------------------------------- 内部
@@ -575,15 +556,15 @@ class Commands:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    def _defects_by_id(self) -> dict[str, Defect]:
-        return {d.id: d for d in self._repo.all_defects()}
+    @staticmethod
+    def _with_pinned(defect: Defect, pins: list[str]) -> Defect:
+        defect.pinned = True if defect.is_undone and defect.id in pins else None
+        return defect
 
-    def _defects_in(self, record: ListRecord) -> list[Defect]:
-        by_id = self._defects_by_id()
-        return [by_id[i] for i in record.defect_ids if i in by_id]
-
-    def _state_of(self, record: ListRecord):
-        return list_state(record, self._repo.all_lists(), self._defects_by_id())
+    def _pinnable_in(self, record: ListRecord) -> list[Defect]:
+        """清单里没处理完、能置顶的缺陷(排队中、处理中、等待补充、已暂停),按清单里的顺序。"""
+        by_id = {d.id: d for d in self._repo.all_defects()}
+        return [by_id[i] for i in record.defect_ids if i in by_id and by_id[i].is_undone]
 
     def _get_defect(self, defect_id: str) -> Defect:
         defect = self._repo.get_defect(defect_id)
@@ -602,12 +583,6 @@ class Commands:
         if record is None:
             raise NotFound("清单不存在")
         return record
-
-    def _urgent_list(self) -> ListRecord:
-        return next(r for r in self._repo.all_lists() if r.urgent)
-
-    def _next_seq(self) -> int:
-        return max((r.seq for r in self._repo.all_lists()), default=0) + 1
 
     @staticmethod
     def _valid_name(name: str) -> str:

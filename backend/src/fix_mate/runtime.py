@@ -14,10 +14,8 @@ Claude Code 可能还没登录。所以服务本身(接口、事件流、
 import asyncio
 import contextlib
 import logging
-from collections.abc import Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
-from datetime import datetime
 
 from fix_mate.adapters.claude import ClaudeCodeFixer
 from fix_mate.adapters.fakes import DevFakes, FakeCodeFixer, FakeFeishu, FakeJenkins
@@ -28,12 +26,12 @@ from fix_mate.adapters.review import ReviewOpener
 from fix_mate.adapters.sandbox import SANDBOX_IDENTITY
 from fix_mate.adapters.secrets import JENKINS_TOKEN, KeychainSecrets, MemorySecrets, SecretStore
 from fix_mate.adapters.shell import run
-from fix_mate.builtin import ensure_builtin_lists
+from fix_mate.clock import Clock
 from fix_mate.config import Settings
 from fix_mate.domain.models import Defect
 from fix_mate.domain.settings import AppSettings, SetupState, SyncStatus
 from fix_mate.engine.accepter import GraphAccepter
-from fix_mate.engine.checkpoints import open_checkpointer
+from fix_mate.engine.checkpoints import open_checkpointer, reset_checkpoints
 from fix_mate.engine.external import CodeFixer
 from fix_mate.engine.ports import Accepter, Rechecker, Runner
 from fix_mate.engine.runner import GraphRunner
@@ -50,10 +48,15 @@ from fix_mate.store.repository import Repository, RepositoryAcceptProgress, Repo
 
 log = logging.getLogger(__name__)
 
-#: 这些设置保存后不需要重新装配引擎:通知偏好,以及每次打包时才读取的 Jenkins 设置(见 adapters/jenkins.py)
+#: 这些设置保存后不需要重新装配引擎:通知偏好、自动处理和 @ 创建人的开关(调度和提问时现读),
+#: 以及每次打包时才读取的 Jenkins 设置(见 adapters/jenkins.py)
 _NO_RELOAD_FIELDS = {
     "notify_new_defect",
-    "notify_list_done",
+    "system_notify",
+    "auto_process",
+    "auto_daily_limit",
+    "auto_daily_budget",
+    "ask_creator",
     "jenkins_url",
     "jenkins_user",
     "jenkins_projects",
@@ -61,7 +64,7 @@ _NO_RELOAD_FIELDS = {
     "editor_app",
 }
 #: 这些缺陷状态说明旧仓库里还有进行中的工作(分支、临时提交),此时不能换仓库
-_IN_FLIGHT_STATES = ("analyzing", "paused", "review")
+_IN_FLIGHT_STATES = ("analyzing", "waiting_reply", "paused", "review")
 
 
 class ServiceNotReady(DomainError):
@@ -103,7 +106,7 @@ class Runtime:
         startup: Settings,
         repo: Repository,
         bus: EventBus,
-        clock: Callable[[], datetime],
+        clock: Clock,
         overrides: Overrides | None = None,
     ):
         self._startup = startup
@@ -145,7 +148,6 @@ class Runtime:
 
     async def start(self) -> None:
         """启动服务。工作仓库在后台准备,准备好后自动启动引擎,不阻塞后端启动。"""
-        ensure_builtin_lists(self._repo, self._clock())
         if self._overrides.runner is not None:  # 测试直接指定了执行器,不需要准备工作仓库
             await self.reload()
         else:
@@ -244,7 +246,9 @@ class Runtime:
             # 复核的真实做法还没做,先用占位实现:它不能改动真实的提交号(见 PlaceholderRechecker)
             rechecker = rechecker or PlaceholderRechecker(speed=self._startup.stub_speed)
 
-        scheduler = Scheduler(self._repo, runner or stub, self._bus, notifier, self._clock)
+        scheduler = Scheduler(
+            self._repo, runner or stub, self._bus, notifier, self._clock, settings=self.setup.settings
+        )
         commands = Commands(
             self._repo,
             scheduler,
@@ -276,7 +280,10 @@ class Runtime:
         self, settings: AppSettings, stack: AsyncExitStack
     ) -> tuple[GraphRunner, GraphAccepter, FakeFeishu | FeishuProject]:
         """装配真正的 AI 引擎:修复(git 工作区 + 改代码 + LangGraph 检查点)和接受(git + Jenkins + 飞书)。"""
-        saver = await stack.enter_async_context(open_checkpointer(self._startup.data_dir / "checkpoints.db"))
+        checkpoints = self._startup.data_dir / "checkpoints.db"
+        if self._repo.take_checkpoint_reset():  # 业务库刚清空重来过:检查点里的旧进度对应的缺陷已经不存在了
+            reset_checkpoints(checkpoints)
+        saver = await stack.enter_async_context(open_checkpointer(checkpoints))
         paths = self.workspace.paths()
         if paths is None:
             raise RuntimeError("工作仓库还没有准备好")

@@ -1,10 +1,18 @@
 """用户操作的行为测试。用例对应前端 `web/src/mock/mock.test.ts`,同一份行为在后端要同样成立。"""
 
+from datetime import timedelta
 from typing import ClassVar
 
 import pytest
 
+from fix_mate.domain import events_log as ev
+from fix_mate.engine.ports import Failed
 from fix_mate.services.errors import DomainError, NotFound
+from tests.conftest import NOW, arrive, make_defect
+
+
+def kinds(world, defect_id: str | None = None) -> list[str]:
+    return [e.kind for e in world.repo.all_events() if defect_id is None or e.defect_id == defect_id]
 
 
 class TestAiProgress:
@@ -15,10 +23,21 @@ class TestAiProgress:
         assert world.defect("BUG-2469").state == "analyzing"
         assert world.defect("BUG-2469").step == 0
 
-    async def test_fix_is_flagged_for_recheck_when_list_has_other_reviews(self, world):
+    async def test_a_fix_that_touches_no_file_of_another_review_needs_no_recheck(self, world):
         await world.advance(2)
-        assert world.defect("BUG-2476").needs_recheck is True
-        assert world.defect("BUG-2476").cached is not None
+        d = world.defect("BUG-2476")  # 改的是「支付链路」模块,别的待审核方案没碰它
+        assert d.needs_recheck is False and d.fix.conflicts == [] and d.cached is None
+
+    async def test_a_fix_touching_the_same_file_as_another_review_is_flagged_with_who_and_where(self, empty_world):
+        w = empty_world
+        for i in ("BUG-1", "BUG-2"):  # 同一个需求 → 假执行器改同一个文件
+            await w.commands.add_defects([make_defect(i, requirement="账号体系改版")])
+        await w.advance(3)
+        assert w.defect("BUG-1").state == "review" and w.defect("BUG-1").needs_recheck is False  # 先生成的不受影响
+        await w.advance(3)
+        second = w.defect("BUG-2")
+        assert second.needs_recheck is True and second.cached is not None
+        assert [(c.with_, c.range) for c in second.fix.conflicts] == [("BUG-1", "20–30")]
 
     async def test_step_is_reported_when_a_step_starts(self, world):
         assert world.defect("BUG-2469").state == "queued"
@@ -27,11 +46,11 @@ class TestAiProgress:
         assert world.defect("BUG-2469").step == 1
 
     async def test_suggestions_are_skipped_automatically(self, world):
-        await world.commands.set_urgent("SUG-1120", "front")
+        await world.commands.process_now("SUG-1120")
         await world.advance(1)
         d = world.defect("SUG-1120")
         assert d.state == "passed"
-        assert d.outcome.kind == "passed" and d.outcome.auto is True
+        assert d.outcome.kind == "passed" and d.outcome.auto is True and d.outcome.category == "ai_unfixable"
 
 
 class TestSkipBeforeRunning:
@@ -40,24 +59,21 @@ class TestSkipBeforeRunning:
     REASON = "缺少所属项目信息:没有关联需求。无法确定用哪个 Jenkins job 打包,已自动跳过。"
 
     async def test_it_is_skipped_with_its_reason_and_the_next_one_runs(self, world):
-        from tests.conftest import make_defect
-
-        no_project = make_defect("BUG-9001", skip_reason=self.REASON)
-        fine = make_defect("BUG-9002", project="TP1")
-        await world.commands.add_defects([no_project, fine])
-        list_id = await world.commands.create_list("新来的", ["BUG-9001", "BUG-9002"])
-        await world.commands.prioritize_list(list_id)
+        await world.commands.add_defects(
+            [make_defect("BUG-9001", skip_reason=self.REASON), make_defect("BUG-9002", project="TP1")]
+        )
+        await world.commands.process_now("BUG-9002")
+        await world.commands.process_now("BUG-9001")  # 排在最前,轮到它时被直接跳过
         await world.settle()
 
         skipped = world.defect("BUG-9001")
         assert skipped.state == "passed"
         assert skipped.outcome.kind == "passed" and skipped.outcome.auto is True
         assert skipped.outcome.reason == self.REASON  # 原因原样写在缺陷上
-        assert world.defect("BUG-9002").state == "analyzing"  # 没有堵住队列:下一个已经开始
+        assert world.pins() == ["BUG-9002", "BUG-2476", "BUG-2469"]  # 有了结果就不再占着置顶位置
+        assert kinds(world, "BUG-9001") == ["resolved"]  # 没有交给 AI,所以没有判断和自动开始的记录
 
     async def test_the_ai_never_sees_it(self, world):
-        from tests.conftest import make_defect
-
         received: list[str] = []
         real_start = world.executor.start
         world.executor.start = lambda run, defect, *rest: (received.append(defect.id), real_start(run, defect, *rest))[
@@ -65,164 +81,475 @@ class TestSkipBeforeRunning:
         ]
 
         await world.commands.add_defects([make_defect("BUG-9001", skip_reason=self.REASON)])
-        list_id = await world.commands.create_list("新来的", ["BUG-9001"])
-        await world.commands.prioritize_list(list_id)
+        await world.commands.process_now("BUG-9001")
         await world.settle()
         assert "BUG-9001" not in received  # 执行器从来没有收到过它
 
         await world.commands.add_defects([make_defect("BUG-9002", project="TP1")])  # 对照:正常的缺陷照常交给执行器
-        list_id = await world.commands.create_list("正常的", ["BUG-9002"])
-        await world.commands.prioritize_list(list_id)
+        await world.commands.process_now("BUG-9002")
         await world.settle()
         assert "BUG-9002" in received
 
     async def test_the_user_is_told_why(self, world):
-        from tests.conftest import make_defect
-
         await world.commands.add_defects([make_defect("BUG-9001", skip_reason=self.REASON)])
-        list_id = await world.commands.create_list("新来的", ["BUG-9001"])
-        await world.commands.prioritize_list(list_id)
+        await world.commands.process_now("BUG-9001")
         await world.settle()
         assert any(n.title == "已跳过 BUG-9001" and self.REASON in n.body for n in world.notifications())
 
-    async def test_a_list_of_only_unprocessable_defects_finishes(self, world):
-        from tests.conftest import make_defect
-
-        await world.commands.add_defects([make_defect(f"BUG-90{i}", skip_reason=self.REASON) for i in range(3)])
-        list_id = await world.commands.create_list("都不能处理", ["BUG-900", "BUG-901", "BUG-902"])
-        await world.commands.prioritize_list(list_id)
-        await world.settle()
-        assert all(world.defect(f"BUG-90{i}").state == "passed" for i in range(3))
-        assert world.list_state(list_id) == "done"
+    async def test_a_skipped_defect_does_not_use_up_the_daily_count(self, empty_world):
+        w = empty_world
+        w.settings.auto_daily_limit = 1
+        await w.commands.add_defects([make_defect("BUG-1", skip_reason=self.REASON), make_defect("BUG-2")])
+        await w.settle()
+        assert w.defect("BUG-1").state == "passed" and w.defect("BUG-2").state == "analyzing"
 
 
-class TestUrgent:
-    async def test_front_interrupts_the_running_defect(self, world):
-        await world.commands.set_urgent("BUG-2438", "front")
-        await world.settle()
-        assert world.defect("BUG-2438").state == "analyzing"
-        paused = world.defect("BUG-2476")
-        assert paused.state == "paused" and paused.pause.cause == "preempted"
-        assert world.list_state("L-URGENT") == "running"
-        assert world.list_state("L-0001") == "queued"
-
-    async def test_interrupted_defect_resumes_from_its_step_after_urgent_is_done(self, world):
-        await world.commands.set_urgent("BUG-2438", "front")
-        await world.advance(3)
-        assert world.defect("BUG-2438").state == "review"
-        resumed = world.defect("BUG-2476")
-        assert resumed.state == "analyzing" and resumed.step == 1
-        assert resumed.rebased is None
-        assert world.list_state("L-0001") == "running"
-
-    async def test_resumed_defect_syncs_main_when_main_changed_meanwhile(self, world):
-        await world.commands.set_urgent("BUG-2438", "front")
-        await world.advance(3)
-        await world.commands.set_urgent("BUG-2420", "front")
-        await world.commands.accept("BUG-2438")
-        await world.wait_until(lambda: world.defect("BUG-2438").state == "accepted")
-        assert world.executor.main_rev == 1
-        await world.advance(3)
-        assert world.defect("BUG-2476").state == "analyzing"
-        assert world.defect("BUG-2476").rebased is True
-
-    async def test_back_does_not_interrupt_the_current_urgent_defect(self, world):
-        await world.commands.set_urgent("BUG-2438", "front")
-        await world.commands.set_urgent("BUG-2420", "back")
-        await world.settle()
-        assert world.defect("BUG-2438").state == "analyzing"
-        assert world.defect("BUG-2420").state == "queued"
-
-    async def test_finished_defects_cannot_be_made_urgent(self, world):
-        with pytest.raises(DomainError):
-            await world.commands.set_urgent("BUG-2455", "front")
+async def three(w):
+    """三个依次到达的缺陷:a 正在处理,b 排队,c 是建议类(一步就被自动跳过)。"""
+    await arrive(w, "a", "b", "c", types={"c": "建议"})
+    return "a", "b", "c"
 
 
-class TestListQueue:
-    async def test_pausing_a_list_saves_progress_and_resuming_continues(self, world):
-        await world.commands.pause_list("L-0001")
-        paused = world.defect("BUG-2476")
-        assert paused.state == "paused" and paused.pause.cause == "user"
-        assert world.list_state("L-0001") == "pending"
-        await world.commands.start_list("L-0001")
-        await world.settle()
-        assert world.list_state("L-0001") == "running"
-        assert world.defect("BUG-2476").state == "analyzing"
+class TestPinDefect:
+    async def test_without_pins_defects_are_processed_in_arrival_order(self, empty_world):
+        w = empty_world
+        a, b, c = await three(w)
+        assert w.order() == [a, b, c]
+        assert w.defect(a).state == "analyzing"
 
-    async def test_starting_a_list_queues_it_without_interrupting_the_running_one(self, world):
-        await world.commands.start_list("L-0002")
-        assert world.list_state("L-0002") == "queued"
-        assert world.list_state("L-0001") == "running"
-        assert world.defect("BUG-2476").state == "analyzing"
+    async def test_pinning_a_queued_defect_makes_the_running_unpinned_one_give_way(self, empty_world):
+        w = empty_world
+        a, b, c = await three(w)
+        await w.commands.pin_defect(c)
+        assert w.defect(c).state == "analyzing"
+        paused = w.defect(a)
+        assert paused.state == "paused" and paused.pause.cause == "preempted" and paused.pause.reason is None
+        assert w.order() == [c, a, b]
+        assert any(n.title == f"置顶的 {c} 马上处理" and a in n.body for n in w.notifications())
 
-    async def test_prioritize_moves_a_list_to_the_front(self, world):
-        await world.commands.start_list("L-0002")
-        await world.commands.prioritize_list("L-0002")
-        await world.settle()
-        assert world.list_state("L-0002") == "running"
-        assert world.list_state("L-0001") == "queued"
-        paused = world.defect("BUG-2476")
-        assert paused.state == "paused" and paused.pause.cause == "preempted"
-        assert world.defect("TST-0933").state == "analyzing"
+    async def test_the_one_that_gave_way_resumes_from_its_step_when_the_pinned_one_is_done(self, empty_world):
+        w = empty_world
+        a, b, _ = await three(w)
+        await w.advance(1)  # a 走到第 1 步
+        await w.commands.pin_defect(b)
+        await w.advance(3)
+        assert w.defect(b).state == "review"
+        assert (w.defect(a).state, w.defect(a).step) == ("analyzing", 1)
 
-    async def test_prioritize_on_a_pending_list_starts_and_jumps_the_queue(self, world):
-        await world.commands.prioritize_list("L-0004")
-        await world.settle()
-        assert world.list_state("L-0004") == "running"
-        assert world.list_state("L-0001") == "queued"
+    async def test_pins_are_appended_so_the_first_pinned_goes_first(self, empty_world):
+        w = empty_world
+        _, b, c = await three(w)
+        await w.commands.pin_defect(c)
+        await w.commands.pin_defect(b)
+        assert w.order()[:2] == [c, b]
+        await w.advance(1)  # c 是建议类,一步就被跳过
+        assert w.defect(b).state == "analyzing"  # 轮到置顶的 b,而不是更早到达的 a
 
-    async def test_done_list_restarts_when_a_new_undone_defect_is_added(self, world):
-        await world.commands.add_to_list("L-0003", "BUG-2431")
-        assert world.list_state("L-0003") == "queued"
+    async def test_a_later_pin_does_not_interrupt_a_pinned_running_defect(self, empty_world):
+        w = empty_world
+        _, b, c = await three(w)
+        await w.commands.pin_defect(c)
+        await w.commands.pin_defect(b)
+        assert w.defect(c).state == "analyzing" and w.defect(b).state == "queued"
 
+    async def test_unpinning_goes_back_to_arrival_order(self, empty_world):
+        w = empty_world
+        a, b, c = await three(w)
+        await w.commands.pin_defect(a)
+        await w.commands.pin_defect(c)
+        assert w.order() == [a, c, b]
+        await w.commands.unpin_defect(c)
+        assert w.order() == [a, b, c] and w.commands.defect(c).pinned is None
+
+    async def test_unpinning_the_running_defect_lets_a_pinned_one_take_over(self, world):
+        await world.commands.unpin_defect("BUG-2476")  # 2469 还置顶着
+        assert world.defect("BUG-2469").state == "analyzing"
+        assert world.defect("BUG-2476").pause.cause == "preempted"
+
+    async def test_pinning_twice_does_not_add_it_twice(self, empty_world):
+        w = empty_world
+        _, b, c = await three(w)
+        for d in (b, c, b):
+            await w.commands.pin_defect(d)
+        assert w.pins() == [b, c]
+
+    async def test_finished_defects_cannot_be_pinned(self, world):
+        with pytest.raises(DomainError, match="已处理完的缺陷不需要置顶"):
+            await world.commands.pin_defect("BUG-2455")
+
+    async def test_a_defect_waiting_for_a_reply_can_be_pinned_but_does_not_start(self, world):
+        await world.commands.pin_defect("BUG-2486")
+        assert world.defect("BUG-2486").state == "waiting_reply"
+        assert world.commands.defect("BUG-2486").pinned is True
+
+    async def test_pinned_defects_ignore_the_daily_limit(self, empty_world):
+        w = empty_world
+        _, _, c = await three(w)
+        w.settings.auto_daily_limit = 1  # a 已经用掉了额度
+        await w.commands.pin_defect(c)
+        assert w.defect(c).state == "analyzing"
+
+    async def test_unknown_defect_is_reported(self, world):
+        with pytest.raises(NotFound):
+            await world.commands.pin_defect("NOPE")
+        with pytest.raises(NotFound):
+            await world.commands.unpin_defect("NOPE")
+
+    async def test_defects_are_listed_in_processing_order_with_pinned_filled_in(self, world):
+        ds = world.commands.defects()
+        undone = [d for d in ds if d.is_undone]
+        assert [d.id for d in ds[: len(undone)]] == [d.id for d in undone]  # 没处理完的在前面
+        assert [d.id for d in undone[:3]] == ["BUG-2476", "BUG-2469", "SUG-1098"]
+        assert {d.id for d in ds if d.pinned} == {"BUG-2476", "BUG-2469"}
+        assert world.commands.defect("BUG-2455").pinned is None
+
+    async def test_pinned_is_computed_and_never_stored(self, world):
+        world.commands.defects()
+        assert world.repo.get_defect("BUG-2476").pinned is None
+        raw = world.repo._conn.execute("SELECT data FROM defects WHERE id = 'BUG-2476'").fetchone()["data"]
+        assert "pinned" not in raw
+
+    async def test_a_finished_defect_gives_up_its_pin(self, world):
+        await world.advance(2)  # 2476 修好,进入待审核
+        await world.commands.reject("BUG-2476", False, None)
+        assert "BUG-2476" not in world.pins()
+
+
+class TestProcessNow:
+    async def test_pauses_the_running_one_and_puts_this_one_first_in_the_pin_list(self, empty_world):
+        w = empty_world
+        a, b, _ = await three(w)
+        await w.advance(1)
+        await w.commands.process_now(b)
+        assert w.defect(b).state == "analyzing" and w.commands.defect(b).pinned is True
+        paused = w.defect(a)
+        assert (paused.state, paused.step, paused.pause.cause) == ("paused", 1, "preempted")
+        assert w.order()[0] == b
+
+    async def test_it_interrupts_even_a_pinned_running_defect_and_that_one_resumes_afterwards(self, empty_world):
+        w = empty_world
+        a, b, c = await three(w)
+        await w.commands.pin_defect(a)
+        await w.commands.pin_defect(b)
+        await w.commands.process_now(c)
+        assert w.defect(c).state == "analyzing"
+        assert w.defect(a).pause.cause == "preempted"
+        assert w.order() == [c, a, b] and w.pins() == [c, a, b]
+        await w.advance(1)  # c 是建议类,一步就被自动跳过
+        assert w.defect(a).state == "analyzing"  # 轮到置顶列表里的下一个
+
+    async def test_an_already_pinned_defect_moves_to_the_front_without_duplicating(self, empty_world):
+        w = empty_world
+        _, b, c = await three(w)
+        await w.commands.pin_defect(b)
+        await w.commands.pin_defect(c)
+        await w.commands.process_now(c)
+        assert w.pins() == [c, b]
+
+    async def test_a_defect_handed_back_to_you_can_be_processed_now(self, empty_world):
+        w = empty_world
+        a, *_ = await three(w)
+        w.scheduler.finished(w.scheduler._current, Failed("出错了"))
+        await w.settle()
+        assert w.defect(a).pause.cause == "user"
+        await w.commands.process_now(a)
+        assert w.defect(a).state == "analyzing"
+
+    async def test_a_defect_waiting_for_a_reply_and_finished_ones_are_refused(self, world):
+        with pytest.raises(DomainError, match="等对方补充"):
+            await world.commands.process_now("BUG-2486")
+        with pytest.raises(DomainError, match="这个缺陷不需要处理"):
+            await world.commands.process_now("BUG-2455")
+        with pytest.raises(DomainError, match="这个缺陷不需要处理"):
+            await world.commands.process_now("BUG-2481")  # 待审核
+
+
+class TestPinList:
+    async def four(self, w):
+        await arrive(w, "a", "b", "c", "d")
+        list_id = await w.commands.create_list("一组", ["c", "d"])
+        return list_id
+
+    async def test_pins_the_undone_defects_in_the_lists_own_order(self, empty_world):
+        w = empty_world
+        list_id = await self.four(w)
+        assert await w.commands.pin_list(list_id) == {"count": 2}
+        assert w.pins() == ["c", "d"]
+        assert w.order() == ["c", "d", "a", "b"]  # c 马上开始,a 让位
+        assert w.defect("c").state == "analyzing"
+
+    async def test_the_list_itself_has_no_pin_state_so_later_additions_are_not_pinned(self, empty_world):
+        w = empty_world
+        list_id = await self.four(w)
+        await w.commands.pin_list(list_id)
+        await w.commands.add_to_list(list_id, "b")
+        assert w.commands.defect("b").pinned is None
+        assert "pinned" not in w.commands.lists()[0].to_json()
+
+    async def test_already_pinned_defects_keep_their_place(self, empty_world):
+        w = empty_world
+        list_id = await self.four(w)
+        await w.commands.pin_defect("d")
+        assert await w.commands.pin_list(list_id) == {"count": 1}
+        assert w.pins() == ["d", "c"]
+        assert await w.commands.pin_list(list_id) == {"count": 0}
+
+    async def test_done_defects_and_those_waiting_for_review_are_not_pinned(self, world):
+        await world.commands.pin_list("L-0001")
+        assert "BUG-2455" not in world.pins() and "BUG-2481" not in world.pins()  # 已接受、待审核
+        assert world.commands.defect("SUG-1120").pinned is True
+
+    async def test_unpinning_a_list_unpins_its_defects_whoever_pinned_them(self, empty_world):
+        w = empty_world
+        list_id = await self.four(w)
+        await w.commands.pin_defect("c")
+        await w.commands.pin_defect("a")  # 清单外的,不受影响
+        assert await w.commands.unpin_list(list_id) == {"count": 1}
+        assert w.pins() == ["a"]
+
+    async def test_pinning_again_after_unpinning_appends_to_the_end(self, empty_world):
+        w = empty_world
+        list_id = await self.four(w)
+        await w.commands.pin_list(list_id)
+        await w.commands.pin_defect("a")
+        await w.commands.unpin_list(list_id)
+        await w.commands.pin_list(list_id)
+        assert w.pins() == ["a", "c", "d"]
+
+    async def test_deleting_the_list_keeps_the_pins(self, empty_world):
+        w = empty_world
+        list_id = await self.four(w)
+        await w.commands.pin_list(list_id)
+        await w.commands.delete_list(list_id)
+        assert w.pins() == ["c", "d"]
+
+    async def test_unknown_list(self, world):
+        with pytest.raises(NotFound):
+            await world.commands.pin_list("L-9999")
+        with pytest.raises(NotFound):
+            await world.commands.unpin_list("L-9999")
+
+
+class TestListsAreOnlyGroups:
     async def test_create_update_and_delete_a_list(self, world):
         list_id = await world.commands.create_list(" 新清单 ", ["BUG-2431"])
-        created = next(x for x in world.commands.lists() if x.id == list_id)
-        assert created.name == "新清单" and created.state == "pending"
+        assert next(x for x in world.commands.lists() if x.id == list_id).name == "新清单"
         await world.commands.update_list(list_id, "改名", ["BUG-2431", "BUG-2420"])
         assert next(x for x in world.commands.lists() if x.id == list_id).defect_ids == ["BUG-2431", "BUG-2420"]
         await world.commands.delete_list(list_id)
         assert all(x.id != list_id for x in world.commands.lists())
 
-    async def test_urgent_list_cannot_be_edited_or_deleted(self, world):
-        with pytest.raises(DomainError, match="紧急清单不能删除"):
-            await world.commands.delete_list("L-URGENT")
-        with pytest.raises(DomainError, match="紧急清单不能编辑"):
-            await world.commands.update_list("L-URGENT", "x", [])
+    async def test_list_ids_keep_counting_up(self, world):
+        assert await world.commands.create_list("a", []) == "L-0005"
+        assert await world.commands.create_list("b", []) == "L-0006"
 
     async def test_list_name_is_required(self, world):
         with pytest.raises(DomainError, match="请先给清单起个名字"):
             await world.commands.create_list("   ", [])
 
-    async def test_deleting_the_running_list_pauses_its_defect(self, world):
-        await world.commands.delete_list("L-0001")
-        assert world.defect("BUG-2476").state == "paused"
+    async def test_add_and_remove_defects(self, world):
+        await world.commands.add_to_list("L-0004", "BUG-2420")
+        assert "BUG-2420" in next(x for x in world.commands.lists() if x.id == "L-0004").defect_ids
+        await world.commands.remove_from_list("L-0004", "BUG-2420")
+        assert "BUG-2420" not in next(x for x in world.commands.lists() if x.id == "L-0004").defect_ids
 
-    async def test_removing_the_running_defect_from_its_list_pauses_it_for_the_user(self, world):
-        await world.commands.remove_from_list("L-0001", "BUG-2476")
-        paused = world.defect("BUG-2476")
-        assert paused.state == "paused" and paused.pause.cause == "user"
-        # 清单里的下一个缺陷接着处理
-        assert world.defect("BUG-2469").state == "analyzing"
+    async def test_lists_do_not_affect_what_is_processed(self, empty_world):
+        w = empty_world
+        await arrive(w, "a")
+        assert w.defect("a").state == "analyzing" and w.commands.lists() == []  # 没有清单的缺陷照常处理
+
+    async def test_changing_lists_never_interrupts_the_running_defect(self, world):
+        await world.commands.delete_list("L-0001")  # 2476 所在的清单
+        await world.commands.remove_from_list("L-0002", "BUG-2481")
+        assert world.defect("BUG-2476").state == "analyzing"
+        assert "BUG-2476" in world.pins()
 
     async def test_unknown_ids_are_reported(self, world):
         with pytest.raises(NotFound):
-            await world.commands.start_list("L-9999")
+            await world.commands.add_to_list("L-9999", "BUG-2476")
         with pytest.raises(NotFound):
             await world.commands.add_to_list("L-0001", "NOPE")
 
 
-class TestPauseAndResumeDefect:
-    async def test_pausing_a_defect_pauses_its_running_list(self, world):
-        await world.commands.pause_defect("BUG-2476")
-        assert world.defect("BUG-2476").state == "paused"
-        assert world.list_state("L-0001") == "pending"
+class TestResume:
+    """转给你的缺陷(出错、信息不足):你处理后点继续。"""
 
-    async def test_resuming_starts_the_list_again(self, world):
-        await world.commands.pause_defect("BUG-2476")
-        await world.commands.resume_defect("BUG-2476")
-        await world.settle()
+    async def test_it_requeues_the_defect_keeping_its_progress_and_not_limited_by_the_quota(self, world):
+        world.settings.auto_process = False
+        assert world.defect("TST-0933").pause.reason == "error"
+        await world.commands.resume("TST-0933")
+        d = world.defect("TST-0933")
+        assert (d.state, d.step, d.pause) == ("queued", 2, None)
+        assert world.repo.forced_ids() == {"TST-0933"}
+        await world.advance(2)  # 2476 修好
+        await world.advance(3)  # 2469 修好;自动处理关着,但继续的缺陷不受限制
+        d = world.defect("TST-0933")
+        assert (d.state, d.step) == ("analyzing", 2)  # 从原来的步骤接着做
+        assert world.repo.forced_ids() == set()  # 开始处理后不再需要强制
+
+    async def test_it_only_applies_to_defects_handed_to_you(self, world):
+        await world.commands.resume("BUG-2469")  # 排队中
+        await world.commands.resume("BUG-2455")  # 已接受
+        assert world.repo.forced_ids() == set() and world.defect("BUG-2469").state == "queued"
+
+    async def test_a_preempted_defect_needs_no_resume(self, empty_world):
+        w = empty_world
+        a, b, _ = await three(w)
+        await w.commands.pin_defect(b)
+        assert w.defect(a).pause.cause == "preempted"
+        await w.commands.resume(a)  # 让位的会自动恢复,点继续什么都不做
+        assert w.defect(a).state == "paused" and w.repo.forced_ids() == set()
+
+    async def test_a_failure_hands_the_defect_to_you_with_the_reason_and_it_is_not_retried_automatically(
+        self, empty_world
+    ):
+        w = empty_world
+        a, b, _ = await three(w)
+        w.scheduler.finished(w.scheduler._current, Failed("同步 main 时冲突"))
+        await w.settle()
+        d = w.defect(a)
+        assert (d.state, d.pause.cause, d.pause.reason) == ("paused", "user", "error")
+        assert "同步 main 时冲突" in d.pause.note
+        assert w.defect(b).state == "analyzing"  # 暂停后 AI 去做下一个
+        await w.advance(3)
+        assert w.defect(a).state == "paused"  # 不会自动重试
+        await w.commands.resume(a)
+        assert w.defect(a).state in ("queued", "analyzing")
+
+    async def test_it_is_recorded_in_the_event_log(self, world):
+        await world.commands.resume("TST-0933")
+        assert kinds(world, "TST-0933") == ["resumed"]
+
+
+class TestAutoProcessing:
+    async def test_a_new_defect_does_not_interrupt_the_running_one(self, world):
+        await world.commands.simulate_new_defect()
         assert world.defect("BUG-2476").state == "analyzing"
+
+    async def test_with_auto_process_off_new_defects_wait_but_pinned_ones_run(self, empty_world):
+        w = empty_world
+        w.settings.auto_process = False
+        d = await w.commands.simulate_new_defect()
+        assert w.defect(d.id).state == "queued"
+        assert any("自动处理已关闭" in n.title for n in w.notifications())
+        await w.commands.pin_defect(d.id)
+        assert w.defect(d.id).state == "analyzing"
+
+    async def test_new_defects_are_picked_up_right_away_when_the_ai_is_idle(self, empty_world):
+        d = await empty_world.commands.simulate_new_defect()
+        assert empty_world.defect(d.id).state == "analyzing"
+        assert any(n.title == "收到新缺陷 · 已排队自动处理" for n in empty_world.notifications())
+
+    async def test_daily_count_limit_leaves_the_rest_queued_until_the_next_local_day(self, empty_world):
+        """额度按本地自然日算:夹具的本地时区是 UTC+8,开始时是本地 16:00。"""
+        w = empty_world
+        w.settings.auto_daily_limit = 1
+        await arrive(w, "a", "b")
+        assert w.defect("a").state == "analyzing"
+        await w.advance(3)
+        assert w.defect("a").state == "review" and w.defect("b").state == "queued"  # 今天的额度用完了
+        assert w.scheduler.recorder.auto_today() == 1
+
+        w.clock.advance(hours=7, minutes=59)  # 本地 23:59,还是同一天
+        async with w.scheduler.lock:
+            await w.scheduler.reconcile()
+        assert w.defect("b").state == "queued"
+
+        w.clock.advance(minutes=1)  # 本地 00:00,新的一天
+        async with w.scheduler.lock:
+            await w.scheduler.reconcile()
+        assert w.defect("b").state == "analyzing"
+        assert w.scheduler.recorder.auto_today() == 1  # 今天只有 b 这一个
+
+    async def test_only_automatic_starts_count_not_pinned_or_resumed_ones(self, empty_world):
+        w = empty_world
+        a, b, _ = await three(w)  # a 自动开始
+        await w.commands.pin_defect(b)  # b 置顶开始,a 让位
+        await w.advance(3)  # b 修好,a 恢复
+        assert w.defect(a).state == "analyzing"
+        assert [e.defect_id for e in w.repo.all_events() if e.kind == ev.AUTO_STARTED] == [a]  # 恢复和置顶都不算
+
+    async def test_daily_budget_stops_automatic_starts_but_not_pinned_ones(self, empty_world):
+        w = empty_world
+        w.settings.auto_daily_budget = 1.0
+        w.scheduler.recorder.cost("x", 1.0)  # 今天已经花了 1 美元
+        await arrive(w, "a", "b")
+        assert w.defect("a").state == "queued"
+        await w.commands.pin_defect("b")
+        assert w.defect("b").state == "analyzing"
+
+    async def test_zero_budget_means_unlimited(self, empty_world):
+        w = empty_world
+        w.settings.auto_daily_budget = 0
+        w.scheduler.recorder.cost("x", 999)
+        await arrive(w, "a")
+        assert w.defect("a").state == "analyzing"
+
+    async def test_yesterdays_cost_does_not_count_today(self, empty_world):
+        w = empty_world
+        w.settings.auto_daily_budget = 1.0
+        w.scheduler.recorder.cost("x", 5)
+        w.clock.advance(hours=24)
+        await arrive(w, "a")
+        assert w.defect("a").state == "analyzing"
+        assert w.scheduler.recorder.cost_today() == 0
+
+
+class TestEventLog:
+    async def test_a_defect_going_through_the_whole_flow_leaves_its_trail(self, empty_world):
+        w = empty_world
+        d = await w.commands.simulate_new_defect()
+        await w.advance(3)
+        await w.commands.pass_(d.id, "不需要")
+        assert kinds(w, d.id) == ["arrived", "auto_started", "assessed", "ready", "resolved"]
+        resolved = next(e for e in w.repo.all_events() if e.kind == "resolved")
+        assert resolved.data == {"outcome": "passed", "category": "other"}
+        assessed = next(e for e in w.repo.all_events() if e.kind == "assessed")
+        assert assessed.data == {"fixable": True}
+
+    async def test_events_carry_the_time_from_the_clock(self, empty_world):
+        w = empty_world
+        await w.commands.simulate_new_defect()
+        w.clock.advance(hours=1)
+        await w.commands.simulate_new_defect()
+        assert [e.at for e in w.repo.all_events() if e.kind == "arrived"] == [NOW, NOW + timedelta(hours=1)]
+
+    async def test_an_ai_skip_records_unfixable_and_resolved_with_the_category(self, world):
+        await world.commands.process_now("SUG-1120")
+        await world.advance(1)
+        events = [(e.kind, e.data) for e in world.repo.all_events() if e.defect_id == "SUG-1120"]
+        assert events == [  # 置顶开始的不算自动开始,所以没有 auto_started
+            ("assessed", {"fixable": False}),
+            ("resolved", {"outcome": "passed", "category": "ai_unfixable"}),
+        ]
+
+    async def test_a_failure_records_an_error(self, empty_world):
+        w = empty_world
+        a, *_ = await three(w)
+        w.scheduler.finished(w.scheduler._current, Failed("x"))
+        await w.settle()
+        assert kinds(w, a) == ["auto_started", "error"]
+
+    async def test_reject_accept_and_pass_record_the_outcome(self, world):
+        await world.commands.reject("BUG-2481", False, "不对")
+        await world.commands.accept("BUG-2462")
+        await world.wait_until(lambda: world.defect("BUG-2462").state == "accepted")
+        resolved = {e.defect_id: e.data for e in world.repo.all_events() if e.kind == "resolved"}
+        assert resolved == {
+            "BUG-2481": {"outcome": "rejected", "category": "other"},
+            "BUG-2462": {"outcome": "accepted"},
+        }
+
+    async def test_imported_defects_arrive_in_the_log_once(self, world):
+        await world.commands.import_defects([make_defect("BUG-9001")])
+        await world.commands.import_defects([make_defect("BUG-9001")])
+        assert kinds(world, "BUG-9001") == ["arrived"]
+
+    async def test_clear_all_empties_the_log_pins_and_forced_ids(self, world):
+        await world.commands.resume("TST-0933")
+        await world.commands.reset()
+        assert world.repo.all_events() == [] and world.repo.forced_ids() == set()
+        assert world.pins() == ["BUG-2476", "BUG-2469"]  # 重置后是演示数据里的置顶
 
 
 class TestReview:
@@ -338,7 +665,7 @@ class TestReprocess:
         d = world.defect("BUG-2481")
         assert d.title == "【Journey】pepper_path 活动入口不显示红点" and d.description == "补充:点开活动后红点没了"
         assert d.outcome is None and d.fix is None
-        assert d.state in ("queued", "analyzing")  # 它仍在清单里,清单在处理时会立刻轮到它
+        assert d.state in ("queued", "analyzing")  # 按到达顺序重新排队
 
     async def test_a_rejected_defect_can_be_reprocessed_too(self, world):
         self.with_feishu(world)
@@ -410,7 +737,7 @@ class TestNotifications:
 
     async def test_quiet_feedback_is_not_stored(self, world):
         before = len(world.notifications())
-        await world.commands.pause_list("L-0001")
+        await world.commands.pin_defect("BUG-2431")
         assert len(world.notifications()) == before
 
     async def test_mark_all_read(self, world):
@@ -418,12 +745,15 @@ class TestNotifications:
         await world.commands.mark_notifications_read()
         assert all(not n.unread for n in world.notifications())
 
-    async def test_finishing_the_urgent_queue_notifies_and_the_list_resumes_quietly(self, world):
-        await world.commands.set_urgent("BUG-2438", "front")
-        await world.advance(3)
+    async def test_giving_way_to_a_pinned_defect_notifies_who_was_paused(self, world):
+        await world.commands.process_now("BUG-2438")
+        n = next(n for n in world.notifications() if n.title == "立即处理 BUG-2438")
+        assert n.kind == "warn" and "BUG-2476 已暂停并保存进度" in n.body and n.defect_id == "BUG-2438"
+
+    async def test_the_old_list_done_and_urgent_notifications_are_gone(self, world):
+        await world.advance(2)
         titles = [n.title for n in world.notifications()]
-        assert "紧急处理中" in titles
-        assert "紧急缺陷已处理完" in titles
+        assert not any("处理完成" in t or "紧急" in t for t in titles)
 
 
 class TestReset:
@@ -431,8 +761,9 @@ class TestReset:
         await world.commands.simulate_new_defect()
         await world.commands.reset()
         await world.settle()
-        assert len(world.commands.defects()) == 13
-        assert world.list_state("L-0001") == "running"
+        assert len(world.commands.defects()) == 15
+        assert world.pins() == ["BUG-2476", "BUG-2469"]
+        assert world.defect("BUG-2476").state == "analyzing"
 
     async def test_defect_that_was_processing_in_the_seed_really_runs_after_reset(self, world):
         """演示数据里有一个「处理中」的缺陷,重置后它必须真的在跑,而不是卡在原地。"""
@@ -450,8 +781,13 @@ class TestRecovery:
         await world.scheduler.stop()
         d = world.defect("BUG-2476")
         assert d.state == "analyzing"  # 模拟崩溃:库里还是处理中
-        fresh = Scheduler(world.repo, world.executor.__class__(interval=None, speed=1000), world.bus,
-                          world.scheduler._notifier, lambda: d.created_at)  # fmt: skip
+        fresh = Scheduler(
+            world.repo,
+            world.executor.__class__(interval=None, speed=1000),
+            world.bus,
+            world.scheduler._notifier,
+            world.clock,
+        )
         await fresh.start()
         recovered = world.defect("BUG-2476")
         assert recovered.state == "analyzing" and recovered.step == 1  # 被恢复,从原来的步骤继续
@@ -471,29 +807,12 @@ class TestPauseRacingWithCompletion:
             world.executor.advance()
             for _ in range(10):
                 await asyncio.sleep(0)  # 让执行器的任务走完并汇报结果
-            await world.scheduler.pause_now(world.defect("BUG-2476"), "user")
+            await world.scheduler.pause_now(world.defect("BUG-2476"), "preempted")
             await world.scheduler.reconcile()
         await world.settle()
         assert world.defect("BUG-2476").state == "review"
         assert world.defect("BUG-2476").fix is not None
-        assert world.defect("BUG-2469").state == "analyzing"  # 接着处理清单里的下一个
-
-
-class TestUserPausedDefects:
-    async def test_starting_the_list_again_continues_the_defects_the_user_paused(self, world):
-        """TST-0933 是用户手动暂停的,点清单的「继续处理」要真的接着做它。"""
-        await world.commands.start_list("L-0002")
-        assert world.list_state("L-0002") == "queued"
-        await world.commands.prioritize_list("L-0002")
-        await world.settle()
-        assert world.defect("TST-0933").state == "analyzing"
-
-    async def test_resuming_a_single_defect_continues_it(self, world):
-        await world.commands.resume_defect("TST-0933")
-        await world.commands.prioritize_list("L-0002")
-        await world.settle()
-        assert world.defect("TST-0933").state == "analyzing"
-        assert world.defect("TST-0933").pause is None
+        assert world.defect("BUG-2469").state == "analyzing"  # 接着处理下一个
 
 
 class TestAcceptFailure:

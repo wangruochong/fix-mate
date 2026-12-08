@@ -75,7 +75,7 @@ class TestPoller:
         assert await poller.poll_once() == 1
         assert world.defect("BUG-9001").state == "queued"
         assert not any("BUG-9001" in x.defect_ids for x in world.commands.lists())  # 默认不在任何清单
-        assert world.notifications()[0].title == "收到新缺陷 · 尚未加入清单"
+        assert world.notifications()[0].title == "收到新缺陷 · 已排队自动处理"
         assert await poller.poll_once() == 0  # 再拉一次不会重复
 
     async def test_existing_defects_keep_their_local_state(self, world):

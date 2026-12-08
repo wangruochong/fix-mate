@@ -1,88 +1,81 @@
 """调度规则:纯函数,不碰数据库、不碰 AI、不碰 git。
 
-规则来自设计文档第 3、4、5 节:
+规则来自设计文档第 3 节:
 
 - 同一时间只有一个 AI 执行者。
-- 活跃清单 = 紧急清单优先,否则是排在最前的、已开始的清单。
-- 清单状态完全由缺陷状态和清单的开始标记推导,不单独存储。
+- 处理顺序只有一条队列:正在处理的第一,其次是置顶列表(按置顶的先后),其余按到达顺序。清单不参与调度。
+- 能不能开始:用户明确要处理的(置顶、点「继续」)不受限制;其余要自动处理开着,且今天的个数、花费额度都没用完。
+- 置顶的缺陷可以打断正在处理的非置顶缺陷(让位,进度保存,稍后自动恢复)。
 
 这里只回答「现在该做什么」,真正去暂停、去启动由 `services/scheduler.py` 执行。
 """
 
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 
-from fix_mate.domain.models import (
-    Defect,
-    DefectList,
-    ListRecord,
-    ListState,
-    PauseCause,
-)
+from fix_mate.domain.models import Defect, PauseCause
 
 DefectsById = dict[str, Defect]
 
 
-def _defects_of(record: ListRecord, defects: DefectsById) -> list[Defect]:
-    """清单里的缺陷,按清单顺序;找不到的(已被删除)忽略。"""
-    return [defects[i] for i in record.defect_ids if i in defects]
+@dataclass(frozen=True)
+class ScheduleContext:
+    """能不能开始处理要看的设置和今天的用量。"""
+
+    auto_process: bool = True
+    #: 每天最多自动开始几个,0 表示不限制
+    auto_daily_limit: int = 0
+    #: 每天最多花费(美元),0 表示不限制
+    auto_daily_budget: float = 20
+    auto_today: int = 0
+    cost_today: float = 0
+    #: 用户点了「继续」、对方回复后要处理的缺陷:不受总开关和额度限制
+    forced: frozenset[str] = field(default_factory=frozenset)
 
 
-def has_undone(record: ListRecord, defects: DefectsById) -> bool:
-    """还有没处理完的缺陷(包括在等用户手动继续的)。"""
-    return any(d.is_undone for d in _defects_of(record, defects))
+def queue_order(defects: DefectsById, pins: Sequence[str]) -> list[Defect]:
+    """没处理完的缺陷的处理顺序:正在处理的第一,其次是置顶列表(只要还没处理完的),其余按到达顺序(早到的在前)。
 
-
-def is_runnable(defect: Defect) -> bool:
-    """AI 可以自己去做的缺陷:排队中、正在处理、或者会自动恢复的暂停。
-
-    用户手动暂停的(包括处理出错的)不算:它们要等用户明确点「继续」,调度不能自作主张重试,
-    否则出错的缺陷会无限重试,也会挡住排在后面的清单。
+    已处理完的缺陷不在其中。同一时间到达的保持传入时的先后(稳定排序)。
     """
-    if defect.state in ("queued", "analyzing"):
+    undone = [d for d in defects.values() if d.is_undone]
+    out: list[Defect] = []
+    seen: set[str] = set()
+
+    def add(d: Defect | None) -> None:
+        if d is not None and d.is_undone and d.id not in seen:
+            seen.add(d.id)
+            out.append(d)
+
+    for d in undone:
+        if d.state == "analyzing":
+            add(d)
+    for defect_id in pins:
+        add(defects.get(defect_id))
+    for d in sorted(undone, key=lambda x: x.created_at):
+        add(d)
+    return out
+
+
+def can_start(defect: Defect, ctx: ScheduleContext, pinned: bool) -> bool:
+    """这个缺陷现在能不能开始(或恢复)处理。
+
+    - 暂停的:只有被让位的会自动恢复;转给用户的(出错、信息不足)要等用户点「继续」,调度不能自作主张重试,
+      否则出错的缺陷会无限重试。
+    - 排队中的:置顶或被强制的随时可以;其余要自动处理开着,且个数、花费都没到上限。
+    - 其余状态(等待补充、待审核……)都不是 AI 现在能做的。
+    """
+    if defect.state == "paused":
+        return defect.pause is not None and defect.pause.cause == "preempted"
+    if defect.state != "queued":
+        return False
+    if pinned or defect.id in ctx.forced:
         return True
-    return defect.state == "paused" and (defect.pause is None or defect.pause.cause != "user")
-
-
-def has_work(record: ListRecord, defects: DefectsById) -> bool:
-    """清单里有没有 AI 现在能做的活。"""
-    return any(is_runnable(d) for d in _defects_of(record, defects))
-
-
-def active_list(lists: list[ListRecord], defects: DefectsById) -> ListRecord | None:
-    """当前被 AI 处理的清单:紧急清单优先,否则取 seq 最小的。只看有活可做的清单。"""
-    candidates = [r for r in lists if r.on and has_work(r, defects)]
-    urgent = [r for r in candidates if r.urgent]
-    if urgent:
-        return urgent[0]
-    return min(candidates, key=lambda r: r.seq, default=None)
-
-
-def list_state(record: ListRecord, lists: list[ListRecord], defects: DefectsById) -> ListState:
-    if not has_undone(record, defects):
-        # 空清单还没东西可处理,算待处理;有缺陷且都处理完了才算完成
-        return "pending" if not record.defect_ids else "done"
-    if not record.on or not has_work(record, defects):
-        # 没开始/被暂停;或者剩下的都在等用户手动继续:都是「待处理」,等用户点继续
-        return "pending"
-    active = active_list(lists, defects)
-    # 按 id 比较:调用方每次可能从数据库重新读出清单对象,不能用对象身份
-    return "running" if active is not None and active.id == record.id else "queued"
-
-
-def to_api_lists(lists: list[ListRecord], defects: DefectsById) -> list[DefectList]:
-    """转成对外的清单:紧急清单置顶,其余保持原顺序,并带上推导出的状态。"""
-    ordered = sorted(lists, key=lambda r: not r.urgent)  # sorted 是稳定排序
-    return [
-        DefectList(
-            id=r.id,
-            name=r.name,
-            urgent=True if r.urgent else None,
-            created_at=r.created_at,
-            defect_ids=list(r.defect_ids),
-            state=list_state(r, lists, defects),
-        )
-        for r in ordered
-    ]
+    return (
+        ctx.auto_process
+        and (ctx.auto_daily_limit == 0 or ctx.auto_today < ctx.auto_daily_limit)
+        and (ctx.auto_daily_budget == 0 or ctx.cost_today < ctx.auto_daily_budget)
+    )
 
 
 # ------------------------------------------------------------------ 调度决策
@@ -90,15 +83,16 @@ def to_api_lists(lists: list[ListRecord], defects: DefectsById) -> list[DefectLi
 
 @dataclass(frozen=True)
 class Pause:
-    """要暂停一个正在处理的缺陷。cause 决定恢复方式:被插队的自动恢复,用户暂停的要手动继续。"""
+    """要暂停一个正在处理的缺陷。by 是让位给谁(用于通知)。"""
 
     defect_id: str
     cause: PauseCause
+    by: str | None = None
 
 
 @dataclass(frozen=True)
 class Start:
-    """要开始处理一个缺陷。resume 为 True 表示从暂停处继续,否则从头开始。"""
+    """要开始处理一个缺陷。resume 为 True 表示从已有进度继续,否则从头开始。"""
 
     defect_id: str
     resume: bool
@@ -116,30 +110,19 @@ class Decision:
     start: Start | None = None
 
 
-def decide(lists: list[ListRecord], defects: DefectsById) -> Decision:
-    """根据当前所有清单和缺陷,决定现在该暂停谁、或该开始处理谁。
+def decide(defects: DefectsById, pins: Sequence[str], ctx: ScheduleContext) -> Decision:
+    """根据当前所有缺陷、置顶列表和今天的用量,决定现在该暂停谁、或该开始处理谁。
 
     每次状态可能变化之后都要重新调用:用户操作、缺陷处理完成、暂停完成、收到新缺陷。
     """
-    active = active_list(lists, defects)
-    active_ids = set(active.defect_ids) if active else set()
-
-    # 1. 不在活跃清单里的处理中缺陷要让位。
-    #    它还在某个已开始的清单里 → 是被插队;否则是用户操作(如移出了清单)造成的。
-    pauses = tuple(
-        Pause(d.id, "preempted" if any(r.on and d.id in r.defect_ids for r in lists) else "user")
-        for d in defects.values()
-        if d.state == "analyzing" and d.id not in active_ids
-    )
-    if pauses:
-        return Decision(pauses=pauses)
-
-    # 2. 活跃清单里已经有缺陷在处理,保持不变
-    if active is None or any(d.state == "analyzing" for d in _defects_of(active, defects)):
+    pinned = set(pins)
+    current = next((d for d in defects.values() if d.state == "analyzing"), None)
+    nxt = next((d for d in queue_order(defects, pins) if d is not current and can_start(d, ctx, d.id in pinned)), None)
+    if nxt is None:
         return Decision()
-
-    # 3. 取活跃清单里第一个能自动做的缺陷;已暂停的接着做,排队的从头做
-    for d in _defects_of(active, defects):
-        if d.state in ("queued", "paused") and is_runnable(d):
-            return Decision(start=Start(d.id, resume=d.state == "paused"))
+    if current is None:
+        # 暂停的、或者暂停过又被用户点了「继续」的(进度还在),接着做;否则从头开始
+        return Decision(start=Start(nxt.id, resume=nxt.state == "paused" or nxt.step is not None))
+    if nxt.id in pinned and current.id not in pinned:
+        return Decision(pauses=(Pause(current.id, "preempted", by=nxt.id),))
     return Decision()

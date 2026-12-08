@@ -1,7 +1,7 @@
 """调度器:让执行器始终在处理「该处理的那个缺陷」。
 
 分工:
-- `domain/schedule.py` 的 `decide()` 回答「现在该暂停谁、该开始谁」(纯规则)。
+- `domain/schedule.py` 的 `decide()` 回答「现在该暂停谁、该开始谁」(纯规则,输入是缺陷、置顶列表和今天的用量)。
 - 本文件负责**执行**这个结论:暂停执行器里的任务、启动新的、把结果写进数据库。
 - `services/commands.py` 是用户的操作入口,改完数据后调用 `reconcile()`。
 
@@ -16,25 +16,30 @@ import asyncio
 import contextlib
 import logging
 import random
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
 
+from fix_mate.clock import Clock
 from fix_mate.domain.models import (
     CachedConclusion,
     CodeSegment,
     Defect,
-    ListRecord,
-    ListState,
+    Fix,
+    FixConflict,
+    FixFile,
     Passed,
     PauseCause,
     PauseInfo,
+    PauseReason,
     RichText,
 )
-from fix_mate.domain.schedule import Start, active_list, decide, list_state
+from fix_mate.domain.schedule import ScheduleContext, Start, decide
+from fix_mate.domain.settings import AppSettings
 from fix_mate.engine.ports import Failed, Fixed, Runner, RunRef, RunResult, Skipped
 from fix_mate.services.events import EventBus
 from fix_mate.services.notifier import Notifier
+from fix_mate.services.recorder import Recorder
 from fix_mate.store.repository import Repository
 
 log = logging.getLogger(__name__)
@@ -61,9 +66,6 @@ class _Finished:
 
 _Message = _StepStarted | _Rebased | _Finished
 
-#: 还没有记录过「上一次的活跃清单」(刚启动),此时的变化不发通知
-_UNSET = object()
-
 
 def plain_text(text: RichText) -> str:
     """富文本转成纯文字,用在缓存的结论摘要里。"""
@@ -77,8 +79,11 @@ class Scheduler:
         runner: Runner,
         bus: EventBus,
         notifier: Notifier,
-        clock: Callable[[], datetime],
+        clock: Clock,
         rng: random.Random | None = None,
+        *,
+        recorder: Recorder | None = None,
+        settings: Callable[[], AppSettings] | None = None,
     ):
         self._repo = repo
         self._runner = runner
@@ -86,6 +91,10 @@ class Scheduler:
         self._notifier = notifier
         self._clock = clock
         self._rng = rng or random.Random()
+        #: 事件日志。命令层也用它(同一份),今天的额度从它算
+        self.recorder = recorder or Recorder(repo, clock)
+        #: 自动处理相关的设置(每次决策时现读,界面改了立即生效)。没有就用默认值
+        self.settings = settings or AppSettings
 
         self.lock = asyncio.Lock()
         self._messages: asyncio.Queue[_Message] = asyncio.Queue()
@@ -94,8 +103,6 @@ class Scheduler:
         #: 执行器已经汇报、但还没被消费协程处理的结果。暂停时要先看这里,见 pause_now
         self._results: dict[RunRef, RunResult] = {}
         self._run_seq = 0
-        self._last_active_id: object = _UNSET
-        self._last_states: dict[str, ListState] = {}
 
     # ---------------------------------------------------------------- 生命周期
 
@@ -104,7 +111,6 @@ class Scheduler:
         self._consumer = asyncio.create_task(self._consume())
         async with self.lock:
             self.recover_interrupted()
-            self.remember_transitions()
             await self.reconcile()
 
     async def stop(self) -> None:
@@ -131,8 +137,6 @@ class Scheduler:
             await self._runner.pause(self._current)
             self._current = None
         self._results.clear()
-        self._last_active_id = _UNSET
-        self._last_states.clear()
 
     # ---------------------------------------------------------------- 执行器的回调(只入队,不碰数据)
 
@@ -193,31 +197,50 @@ class Scheduler:
                 defect.state = "review"
                 defect.rebased = None
                 defect.fix = fix
-                # 修好时如果同清单里还有别的待审核方案,它们可能互相影响,要复核
-                defect.needs_recheck = self._shares_list_with_review(defect)
+                # 方案可能过期:和另一个待审核的方案改了同一个文件,那个方案一旦被接受,这个方案基于的代码就变了
+                fix.conflicts = self._find_conflicts(defect, fix)
+                defect.needs_recheck = bool(fix.conflicts)
                 if defect.needs_recheck:
                     defect.cached = CachedConclusion(
                         at=self._clock(), base_commit=base, text=plain_text(fix.conclusion)
                     )
+                self.recorder.assessed(defect.id, fixable=True)
+                self.recorder.ready(defect.id)
                 self._notifier.notify(f"方案已就绪 · {defect.id}", defect.title, "new", defect.id)
             case Skipped(reason=reason):
                 defect.state = "passed"
-                defect.outcome = Passed(auto=True, reason=reason)
+                defect.outcome = Passed(auto=True, category="ai_unfixable", reason=reason)
+                self.recorder.assessed(defect.id, fixable=False)
+                self.record_resolved(defect)
                 self._notifier.notify(f"AI 已跳过 {defect.id}", "不是可通过改代码解决的确定问题", "skip", defect.id)
             case Failed(message=message):
-                # 出错的缺陷暂停,原因留给用户,需要用户手动继续(失败状态的完整设计还没定)
-                self._mark_paused(defect, "user", note=f"处理出错:{message}")
+                # 出错的缺陷转给用户,原因留着,要用户处理后点「继续」(失败状态的完整设计还没定)
+                self._mark_paused(defect, "user", note=f"处理出错:{message}", reason="error")
+                self.recorder.error(defect.id)
                 self._notifier.notify(f"处理 {defect.id} 时出错", message, "warn", defect.id)
                 return
         self._repo.save_defect(defect)
 
-    def _shares_list_with_review(self, defect: Defect) -> bool:
-        others = {d.id: d for d in self._repo.all_defects() if d.state == "review" and d.id != defect.id}
-        return any(
-            any(i in others for i in record.defect_ids)
-            for record in self._repo.all_lists()
-            if defect.id in record.defect_ids
-        )
+    def _find_conflicts(self, defect: Defect, fix: Fix) -> list[FixConflict]:
+        """这个方案和其它待审核方案改了同一个文件的情况。
+
+        现在只比对文件名(同一个文件就算);真正按基线提交之后 main 上的改动来判断是后面的事,所以集中在这一处。
+        """
+        mine = {f.name: f for f in fix.files}
+        return [
+            FixConflict(with_=other.id, file=f.name, range=_changed_span(mine[f.name]))
+            for other in self._repo.all_defects()
+            if other.id != defect.id and other.state == "review" and other.fix
+            for f in other.fix.files
+            if f.name in mine
+        ]
+
+    def record_resolved(self, defect: Defect) -> None:
+        """缺陷有了最终结果(defect.outcome 已填好):记进事件日志;它不再需要置顶或强制处理,重新处理后回到按到达顺序。"""
+        assert defect.outcome is not None
+        self.recorder.resolved(defect.id, defect.outcome)
+        self._repo.remove_pin(defect.id)
+        self._repo.remove_forced(defect.id)
 
     # ---------------------------------------------------------------- 核心:让现实符合决策
 
@@ -227,20 +250,39 @@ class Scheduler:
         每次状态可能变化之后都要调用:用户操作、缺陷处理完成、收到新缺陷。
         """
         while True:
-            lists = self._repo.all_lists()
             defects = {d.id: d for d in self._repo.all_defects()}
-            decision = decide(lists, defects)
+            pins = self._repo.pin_ids()
+            decision = decide(defects, pins, self._context())
             if decision.pauses:
                 for pause in decision.pauses:
                     await self.pause_now(defects[pause.defect_id], pause.cause)
+                    if pause.by:
+                        self._notifier.notify(
+                            f"置顶的 {pause.by} 马上处理",
+                            f"{pause.defect_id} 已暂停并保存进度,稍后自动恢复",
+                            "warn",
+                            pause.by,
+                        )
                 continue  # 旧的停下之后,再决定一次
             if decision.start:
-                started = self._start(decision.start, defects[decision.start.defect_id])
+                started = self._start(
+                    decision.start, defects[decision.start.defect_id], pinned=decision.start.defect_id in pins
+                )
                 if not started:
                     continue  # 这个缺陷直接跳过了,没有占用执行者:接着选下一个
             break
-        self._announce_transitions()
         self._bus.changed()
+
+    def _context(self) -> ScheduleContext:
+        s = self.settings()
+        return ScheduleContext(
+            auto_process=s.auto_process,
+            auto_daily_limit=s.auto_daily_limit,
+            auto_daily_budget=s.auto_daily_budget,
+            auto_today=self.recorder.auto_today(),
+            cost_today=self.recorder.cost_today(),
+            forced=frozenset(self._repo.forced_ids()),
+        )
 
     async def pause_now(self, defect: Defect, cause: PauseCause) -> None:
         """立刻让一个正在处理的缺陷暂停:先让执行器停下,再记录暂停。"""
@@ -256,21 +298,28 @@ class Scheduler:
                 return
         self._mark_paused(fresh, cause)
 
-    def _mark_paused(self, defect: Defect, cause: PauseCause, note: str | None = None) -> None:
+    def _mark_paused(
+        self, defect: Defect, cause: PauseCause, note: str | None = None, reason: PauseReason | None = None
+    ) -> None:
         defect.state = "paused"
         defect.pause = PauseInfo(
             cause=cause,
+            reason=reason,
             at=self._clock(),
             note=note,
             confidence=86 + self._rng.randrange(10) if (defect.step or 0) >= 1 else None,
         )
         self._repo.save_defect(defect)
 
-    def _start(self, start: Start, defect: Defect) -> bool:
+    def _start(self, start: Start, defect: Defect, *, pinned: bool) -> bool:
         """开始处理一个缺陷。返回 False 表示它处理不了、已直接跳过,没有占用执行者。"""
         if defect.skip_reason:  # 导入时就知道处理不了(比如缺少所属项目):不浪费 AI,直接跳过并说明原因
             self._skip_before_running(defect)
             return False
+        # 只有自动开始的新缺陷占每日个数额度:置顶的、用户点了继续的、从暂停处恢复的都不算
+        if defect.state == "queued" and not pinned and defect.id not in self._repo.forced_ids():
+            self.recorder.auto_started(defect.id)
+        self._repo.remove_forced(defect.id)
         snapshot = defect.model_copy(deep=True)  # 给执行器的是启动前的样子,里面有暂停信息
         if not start.resume:
             defect.step = 0
@@ -287,45 +336,23 @@ class Scheduler:
         reason = defect.skip_reason or ""
         defect.state = "passed"
         defect.pause = None
-        defect.outcome = Passed(auto=True, reason=reason)
+        defect.outcome = Passed(auto=True, category="ai_unfixable", reason=reason)
         self._repo.save_defect(defect)
+        self.record_resolved(defect)
         self._notifier.notify(f"已跳过 {defect.id}", reason, "skip", defect.id)
 
-    # ---------------------------------------------------------------- 状态变化时的通知
 
-    def remember_transitions(self) -> None:
-        """记住当前状态作为基线,之后的变化才发通知。"""
-        lists = self._repo.all_lists()
-        defects = {d.id: d for d in self._repo.all_defects()}
-        active = active_list(lists, defects)
-        self._last_active_id = active.id if active else None
-        self._last_states = {r.id: list_state(r, lists, defects) for r in lists}
+_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
-    def _announce_transitions(self) -> None:
-        lists = self._repo.all_lists()
-        defects = {d.id: d for d in self._repo.all_defects()}
-        active = active_list(lists, defects)
-        active_id = active.id if active else None
-        if self._last_active_id is not _UNSET and active_id != self._last_active_id:
-            last = next((r for r in lists if r.id == self._last_active_id), None)
-            if active and active.urgent:
-                self._notifier.notify("紧急处理中", "AI 已切换去处理紧急缺陷,其它清单暂时让位,进度已保存", "warn")
-            elif last and last.urgent and active:
-                self._notifier.notify(
-                    f"已自动恢复「{active.name}」", "紧急缺陷处理完成,从上次暂停处继续", "ok", quiet=True
-                )
-        self._last_active_id = active_id
 
-        for record in lists:
-            state = list_state(record, lists, defects)
-            previous = self._last_states.get(record.id)
-            if previous is not None and previous != state and state == "done" and previous != "pending":
-                self._notify_list_done(record, defects)
-            self._last_states[record.id] = state
-
-    def _notify_list_done(self, record: ListRecord, defects: dict[str, Defect]) -> None:
-        waiting = sum(1 for i in record.defect_ids if i in defects and defects[i].state == "review")
-        title = "紧急缺陷已处理完" if record.urgent else f"「{record.name}」处理完成"
-        self._notifier.notify(
-            title, f"还有 {waiting} 个缺陷等你审核" if waiting else "都已处理完毕", "done", category="list_done"
-        )
+def _changed_span(file: FixFile) -> str:
+    """这个文件里被改动的行范围(新文件里的行号),如 42–67。diff 里读不出来就是空。"""
+    spans = []
+    for line in file.lines:
+        if line.kind == "hunk" and (m := _HUNK.match(line.text)):
+            start = int(m.group(1))
+            spans.append((start, start + max(int(m.group(2) or 1) - 1, 0)))
+    if not spans:
+        return ""
+    low, high = min(s[0] for s in spans), max(s[1] for s in spans)
+    return f"{low}–{high}"

@@ -62,12 +62,12 @@ def fake_defects(n: int, start_id: int = 5000, rng: random.Random | None = None)
         if state == "accepted":
             d.outcome = Accepted(ota=f"3.7.2.{rng.randrange(2000, 2400)}", commit=f"{rng.randrange(16**7):07x}")
         elif state == "rejected":
-            d.outcome = Rejected(keep_changes=rng.random() < 0.5)
+            d.outcome = Rejected(category="other", keep_changes=rng.random() < 0.5)
         elif state == "passed":
-            d.outcome = Passed(auto=False, reason="需求描述不明确,需先和产品确认。")
+            d.outcome = Passed(auto=False, category="unclear_requirement", reason="需求描述不明确,需先和产品确认。")
         elif state == "paused":
             d.step = 2
-            d.pause = PauseInfo(cause="user", at=now)
+            d.pause = PauseInfo(cause="user", reason="error", at=now)
         result.append(d)
     return result
 

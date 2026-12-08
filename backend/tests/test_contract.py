@@ -44,6 +44,19 @@ def ts_union(file: str, name: str) -> set[str]:
     return set(re.findall(r"'([^']+)'", re.sub(r"//.*", "", body.group(1))))
 
 
+def ts_variants(file: str, name: str, tag: str) -> dict[str, dict[str, bool]]:
+    """联合类型里写成对象字面量的各个变体:{tag 的取值: {字段名: 是否可选}}。如 Outcome、ServerEvent。"""
+    body = re.search(rf"export type {name} =(.*?)(?=\n\n|\nexport|\n/\*\*|\Z)", _ts(file), re.S)
+    assert body, f"在 {file} 里没找到类型 {name}"
+    result = {}
+    for variant in re.findall(r"\{(.*?)\}", re.sub(r"//.*", "", body.group(1)), re.S):
+        fields = {f.group(1): bool(f.group(2)) for f in re.finditer(r"(?:^|[;{])\s*(\w+)(\?)?:", variant)}
+        value = re.search(rf"{tag}:\s*'([^']+)'", variant)
+        assert value, f"{name} 的变体里没有 {tag}:{variant}"
+        result[value.group(1)] = fields
+    return result
+
+
 INTERFACES = [
     ("defect.ts", "Defect", m.Defect),
     ("defect.ts", "Fix", m.Fix),
@@ -52,6 +65,9 @@ INTERFACES = [
     ("defect.ts", "FixConflict", m.FixConflict),
     ("defect.ts", "CachedConclusion", m.CachedConclusion),
     ("defect.ts", "PauseInfo", m.PauseInfo),
+    ("defect.ts", "Repro", m.Repro),
+    ("defect.ts", "WaitInfo", m.WaitInfo),
+    ("defect.ts", "WaitMessage", m.WaitMessage),
     ("defect.ts", "AcceptError", m.AcceptError),
     ("list.ts", "DefectList", m.DefectList),
     ("events.ts", "AppNotification", m.AppNotification),
@@ -72,15 +88,39 @@ UNIONS = [
     ("defect.ts", "DefectType", m.DefectType),
     ("defect.ts", "Priority", m.Priority),
     ("defect.ts", "PauseCause", m.PauseCause),
+    ("defect.ts", "PauseReason", m.PauseReason),
+    ("defect.ts", "RejectCategory", m.RejectCategory),
+    ("defect.ts", "PassCategory", m.PassCategory),
     ("defect.ts", "DiffLineKind", typing.get_type_hints(m.DiffLine)["kind"]),
-    ("list.ts", "ListState", m.ListState),
     ("events.ts", "NotificationKind", m.NotificationKind),
+    ("events.ts", "SystemNotifyKind", m.SystemNotifyKind),
+    ("events.ts", "OtaState", m.OtaState),
 ]
 
 
 @pytest.mark.parametrize(("file", "name", "literal"), UNIONS, ids=[u[1] for u in UNIONS])
 def test_literal_values_match(file, name, literal):
     assert set(typing.get_args(literal)) == ts_union(file, name)
+
+
+VARIANTS = [
+    ("defect.ts", "Outcome", "kind", {"accepted": m.Accepted, "rejected": m.Rejected, "passed": m.Passed}),
+    ("events.ts", "ServerEvent", "type", {"changed": m.ChangedEvent, "toast": m.ToastEvent, "accept-progress": m.AcceptProgressEvent}),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("file", "name", "tag", "models"), VARIANTS, ids=[v[1] for v in VARIANTS])
+def test_variant_fields_match(file, name, tag, models):
+    ts = ts_variants(file, name, tag)
+    assert set(ts) == set(models)
+    for value, model in models.items():
+        assert py_model(model) == ts[value], value
+
+
+def test_old_settings_with_the_removed_list_done_switch_still_load():
+    old = {"notify_list_done": False, "notifyListDone": False, "notify_new_defect": False}
+    settings = AppSettings.model_validate(old)
+    assert settings.notify_new_defect is False and "notify_list_done" not in settings.model_dump()
 
 
 def test_defect_json_omits_missing_fields_instead_of_null():
