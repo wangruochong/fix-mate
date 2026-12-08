@@ -335,6 +335,18 @@ test('立即处理:暂停正在处理的缺陷,把这个缺陷放到置顶列表
   await expect(rows.nth(1)).toContainText('让位中') // 被打断的不叫「已暂停」:它是系统临时让出去的,稍后自动恢复
 })
 
+test('详情里只有「立即处理」,没有「置顶」;悬停提示说清楚和置顶的区别', async ({ page }) => {
+  await row(page, '夜间模式下图表坐标轴标签看不清').click()
+  const header = page.locator('.flex-none.border-b').first()
+  const now = header.getByRole('button', { name: '立即处理' })
+  await expect(now).toBeVisible()
+  await expect(header.getByRole('button', { name: /置顶/ })).toHaveCount(0) // 置顶只在缺陷行上
+  const tip = await now.getAttribute('title')
+  expect(tip).toContain('暂停正在处理的缺陷')
+  expect(tip).toContain('图钉') // 指给用户另一条路:只想早点做,去列表里点图钉置顶
+  await expect(page.getByText(/想让它早点做/)).toBeVisible() // 排队中卡片里同时讲清楚两个选项
+})
+
 test('缺陷行右侧的置顶按钮:置顶、取消置顶', async ({ page }) => {
   const target = row(page, '夜间模式下图表坐标轴标签看不清')
   await target.getByRole('button', { name: '置顶', exact: true }).click()
@@ -436,11 +448,12 @@ test('提示框:在左下角、有关闭按钮;点关闭只关闭,不会打开�
 })
 
 test('提示框不挡操作按钮:详情打开时头部和底部的按钮都能点到', async ({ page }) => {
-  await row(page, '夜间模式下图表坐标轴标签看不清').click()
-  await page.getByRole('button', { name: '置顶', exact: true }).click() // 触发一条提示
+  await row(page, '夜间模式下图表坐标轴标签看不清').getByRole('button', { name: '置顶', exact: true }).click() // 触发一条提示
+  await expect(page.getByRole('status').filter({ hasText: '已置顶' })).toBeVisible()
+  await row(page, '夜间模式下图表坐标轴标签看不清').click() // 提示还在的时候打开详情
   await expect(page.getByRole('status').filter({ hasText: '已置顶' })).toBeVisible()
   // 取详情头部和底部各个按钮的中心点,命中的必须是按钮自己,不是提示框
-  const names = ['立即处理', '取消置顶', '关闭']
+  const names = ['立即处理', '关闭']
   for (const name of names) {
     const btn = page.getByRole('button', { name, exact: true }).last()
     const hit = await btn.evaluate((el) => {
@@ -526,9 +539,10 @@ test('选了某个清单后,同样分成三组,处理顺序不变', async ({ pag
   await expect(rows.nth(0)).toContainText('BUG-2476') // 全局顺序里排最前的,在这个清单里仍然最前
 })
 
-test('等待补充:顶部提示条、详情里的多轮对话、催一下和继续处理', async ({ page }, testInfo) => {
+test('等对方回复:详情里的多轮对话、催一下和继续处理;顶部不再有提示条(分组已经说清楚了)', async ({ page }, testInfo) => {
   mockOnly(testInfo)
-  await expect(page.getByRole('note', { name: '等待补充提示' })).toContainText(/2 个缺陷在等 (@张德宁、@李辰|@李辰、@张德宁) 补充信息/)
+  await expect(page.getByRole('note', { name: '等待补充提示' })).toHaveCount(0)
+  await expect(group(page, '等对方回复').locator('[id^="row-"]')).toHaveCount(2)
   await row(page, '消息推送点击后跳转到错误页面').click()
   await expect(page.getByText('等对方补充信息')).toBeVisible()
   await expect(page.getByText('第 2 / 3 轮')).toBeVisible()

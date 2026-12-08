@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Defect } from '@/types/defect'
 import type { DefectList } from '@/types/list'
-import { groupDefects, listPinInfo, needsYouCount, queuePosition, rowExtra, waitingBanner, waitSummary } from './work'
+import { groupDefects, listPinInfo, needsYouCount, queuePosition, rowExtra, waitSummary } from './work'
 
 const d = (id: string, state: Defect['state'], extra: Partial<Defect> = {}): Defect => ({
   id, title: id, type: 'Bug', priority: 'Major', requirement: 'r', version: 'v', reporter: 'x',
@@ -109,17 +109,6 @@ describe('需要你处理的数量(导航上的角标)', () => {
   })
   it('没有时是 0,角标就不显示', () => {
     expect(needsYouCount([d('1', 'analyzing')])).toBe(0)
-  })
-})
-
-describe('waitingBanner 顶部提示条', () => {
-  const NOW = new Date('2026-12-04T12:00:00Z').getTime()
-  const w = (name: string, askedAt: string) =>
-    ({ state: 'waiting_reply', wait: { askedName: name, askedAt } }) as unknown as Defect
-  it('没有在等的缺陷时不显示', () => expect(waitingBanner([], NOW)).toBeNull())
-  it('统计个数、在等哪些人、最久等了多久', () => {
-    const b = waitingBanner([w('张德宁', '2026-12-04T09:00:00Z'), w('李辰', '2026-12-04T11:40:00Z'), w('张德宁', '2026-12-04T10:00:00Z')], NOW)
-    expect(b).toEqual({ count: 3, names: ['张德宁', '李辰'], longest: '3 小时' })
   })
 })
 

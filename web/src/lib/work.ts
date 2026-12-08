@@ -69,15 +69,6 @@ export function waitSummary(d: Pick<Defect, 'state' | 'wait'>, now = Date.now())
   return `等 @${d.wait.askedName} 补充 · 第 ${d.wait.round} 轮 · 已等 ${waited(d.wait.askedAt, now)}`
 }
 
-/** 缺陷页顶部轻提示条的内容:有几个缺陷在等谁补充、最久等了多久。没有在等的缺陷返回 null。 */
-export function waitingBanner(defects: Defect[], now = Date.now()) {
-  const ws = defects.filter((d) => d.state === 'waiting_reply' && d.wait)
-  if (!ws.length) return null
-  const names = [...new Set(ws.map((d) => d.wait!.askedName))]
-  const oldest = ws.reduce((a, d) => (d.wait!.askedAt < a ? d.wait!.askedAt : a), ws[0].wait!.askedAt)
-  return { count: ws.length, names, longest: waited(oldest, now) }
-}
-
 /** 缺陷行第二行末尾的进度说明。 */
 export function rowExtra(d: Defect) {
   if (d.state === 'waiting_reply') return ` · ${waitSummary(d)}`

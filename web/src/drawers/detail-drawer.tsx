@@ -5,7 +5,6 @@ import { PinTag, PriorityDot, StateBadge } from '@/components/common/defect-bits
 import { Tag } from '@/components/common/tag'
 import { Drawer } from '@/components/drawer'
 import { Button } from '@/components/ui/button'
-import { PinButton } from '@/components/pin-button'
 import { ProcessNowButton } from '@/components/process-now-button'
 import { feishuDefectUrl, formatCost, timeAgo } from '@/lib/format'
 import { useUi } from '@/store/ui'
@@ -35,7 +34,6 @@ export function DetailDrawer() {
             <PinTag defect={defect} />
             <span className="flex-1" />
             <ProcessNowButton defect={defect} />
-            <PinButton defect={defect} size="sm" label />
             {openUrl && (
               <Button
                 variant="outline"

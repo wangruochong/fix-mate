@@ -1,4 +1,4 @@
-import { Check, ChevronDown, ChevronRight, FolderOpen, GitBranch, Layers, MessageCircleQuestion, Pencil, Pin, Play, Plus, Trash2, Zap } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, FolderOpen, GitBranch, Layers, Pencil, Pin, Play, Plus, Trash2, Zap } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { cn } from 'cn'
 import { actions } from '@/api/actions'
@@ -17,7 +17,7 @@ import type { DefectList } from '@/types/list'
 import { isUndone } from '@/types/defect'
 import { continueLabel } from '@/lib/defect'
 import { formatCost } from '@/lib/format'
-import { groupDefects, listPinInfo, rowExtra, waitingBanner } from '@/lib/work'
+import { groupDefects, listPinInfo, rowExtra } from '@/lib/work'
 import { useUi } from '@/store/ui'
 
 /**
@@ -243,7 +243,6 @@ export function DefectsPage() {
   const g = groupDefects(defects, lists, viewListId)
   const shownDefects = [...g.needsYou, ...g.working, ...g.waiting, ...g.done]
   const shown = shownDefects.length
-  const banner = waitingBanner(g.waiting)
   const settings = setup?.settings
   const autoOn = settings?.autoProcess ?? true
   const undone = defects.filter(isUndone).length
@@ -307,11 +306,6 @@ export function DefectsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [countsKey, open])
 
-  const showWaiting = () => {
-    const target = g.waiting.find((d) => d.state === 'waiting_reply')
-    if (target) scrollTo({ kind: 'row', id: target.id })
-  }
-
   const left = shown - g.done.length
   return (
     <PageContainer>
@@ -364,18 +358,6 @@ export function DefectsPage() {
           </div>
         )}
         <div className="min-w-0">
-          {banner && (
-            <div role="note" aria-label="等待补充提示" className="mb-4 flex items-center gap-2.5 rounded-lg bg-primary-soft px-3.5 py-2 text-[13px] text-primary-text">
-              <MessageCircleQuestion className="size-4 flex-none" />
-              <span className="min-w-0 flex-1 truncate">
-                {banner.count} 个缺陷在等 {banner.names.map((n) => `@${n}`).join('、')} 补充信息 · 最久已等 {banner.longest}
-              </span>
-              <Button variant="ghost" size="sm" onClick={showWaiting}>
-                查看
-              </Button>
-            </div>
-          )}
-
           {GROUPS.map((x, i) => (
             <Group
               key={x.id}
