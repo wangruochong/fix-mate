@@ -25,11 +25,21 @@ from fix_mate.engine.ports import (
 STEP_INTERVAL = 1.6
 RECHECK_DELAY = 1.8
 _FINAL_STEP = 3  # step 走到 3 就算修好了
+#: 模拟每做完一步花的钱(美元),固定值让测试和开发里的数字可预测
+STEP_COST = 0.125
 
 
 class StubExecutor:
-    def __init__(self, *, interval: float | None = STEP_INTERVAL, speed: float = 1.0, seed: int | None = None):
+    def __init__(
+        self,
+        *,
+        interval: float | None = STEP_INTERVAL,
+        speed: float = 1.0,
+        seed: int | None = None,
+        step_cost: float = STEP_COST,
+    ):
         self._interval = interval
+        self._step_cost = step_cost
         self._speed = speed
         self._random = random.Random(seed)
         self._tasks: dict[int, asyncio.Task] = {}
@@ -118,6 +128,8 @@ class StubExecutor:
             observer.step_started(run, step)
             await self._wait_step()
             step += 1
+            if self._step_cost:
+                observer.cost_spent(run, self._step_cost)
             if defect.type == "建议":  # 建议类缺陷没有确定的代码修改目标
                 reason = "AI 判断:这是一条产品体验类建议,没有确定的代码修改目标,已自动跳过。如需处理请手动调整。"
                 observer.finished(run, Skipped(reason))

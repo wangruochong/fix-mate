@@ -46,7 +46,7 @@ from langgraph.graph.state import CompiledStateGraph
 from pydantic import TypeAdapter
 
 from fix_mate.domain.models import Defect, DefectComment, RichSegment, RichText
-from fix_mate.engine.external import CodeFixer, SessionStore, Workspace
+from fix_mate.engine.external import Assessment, CodeFixer, CodeFixerError, FixReport, SessionStore, Workspace
 
 log = logging.getLogger(__name__)
 
@@ -109,7 +109,10 @@ class FixNodes:
         repo_dir: Path,
         pause: asyncio.Event,
         fetch_comments: Callable[[str], Awaitable[list[DefectComment]]] | None = None,
+        on_cost: Callable[[float], None] | None = None,
     ):
+        #: 每次调用 AI 之后汇报花了多少钱(失败和被打断的调用也汇报)
+        self._on_cost = on_cost or (lambda _: None)
         #: 实时读取缺陷在飞书上的评论。没有(早期演示、开发)就不读
         self._fetch_comments = fetch_comments
         self._fixer = fixer
@@ -134,6 +137,20 @@ class FixNodes:
             log.warning("读取 %s 的飞书评论失败:%s", defect_id, e)
             return [], f"飞书评论没能读取({e}),这次判断只依据标题和描述"
 
+    async def _billed[T: Assessment | FixReport](self, call: Awaitable[T]) -> T:
+        """等一次 AI 调用结束,并立刻汇报它的花费。失败的调用也花了钱,同样汇报后再抛出。"""
+        try:
+            result = await call
+        except CodeFixerError as e:
+            self._report_cost(e.cost)
+            raise
+        self._report_cost(result.cost)
+        return result
+
+    def _report_cost(self, usd: float) -> None:
+        if usd > 0:
+            self._on_cost(usd)
+
     def _stop_if_pause_requested(self) -> None:
         if self._pause.is_set():
             raise PauseRequested
@@ -145,7 +162,7 @@ class FixNodes:
         self._stop_if_pause_requested()
         defect = self._load_defect(state["defect_id"])
         comments, warning = await self._comments(defect.id)
-        verdict = await self._fixer.assess(defect, self._repo_dir, comments)
+        verdict = await self._billed(self._fixer.assess(defect, self._repo_dir, comments))
         judge = f"{verdict.reason}\n\n(注意:{warning}。)" if warning else verdict.reason
         return {"fixable": verdict.fixable, "confidence": verdict.confidence, "judge": judge}
 
@@ -169,13 +186,15 @@ class FixNodes:
         self._stop_if_pause_requested()
         defect = self._load_defect(state["defect_id"])
         comments, _ = await self._comments(defect.id)  # 失败时的提示已经在判断那一步写进判断说明了
-        report = await self._fixer.fix(
-            defect,
-            Path(state["workdir"]),
-            session_id=self._sessions.get(defect.id),
-            on_session=lambda session_id: self._sessions.save(defect.id, session_id),
-            interrupt=self._pause,
-            comments=comments,
+        report = await self._billed(
+            self._fixer.fix(
+                defect,
+                Path(state["workdir"]),
+                session_id=self._sessions.get(defect.id),
+                on_session=lambda session_id: self._sessions.save(defect.id, session_id),
+                interrupt=self._pause,
+                comments=comments,
+            )
         )
         if report.interrupted:
             raise PauseRequested

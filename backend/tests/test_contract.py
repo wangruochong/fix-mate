@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from fix_mate.domain import models as m
+from fix_mate.domain import stats as st
 from fix_mate.domain.settings import AppSettings, Checks, SetupState, WorkspaceState
 
 TYPES_DIR = Path(__file__).parents[2] / "web" / "src" / "types"
@@ -57,6 +58,19 @@ def ts_variants(file: str, name: str, tag: str) -> dict[str, dict[str, bool]]:
     return result
 
 
+def ts_inline_fields(file: str, interface: str, field: str) -> dict[str, bool]:
+    """接口里某个字段的类型写成对象字面量(可能是数组元素)时,里面的字段:{字段名: 是否可选}。如 Stats 的 totals。"""
+    body = re.search(rf"export interface {interface}\s*\{{(.*?)^\}}", _ts(file), re.S | re.M)
+    assert body, f"在 {file} 里没找到接口 {interface}"
+    text = re.sub(r"//.*", "", re.sub(r"/\*\*.*?\*/", "", body.group(1), flags=re.S))
+    start = re.search(rf"^ {{2}}{field}\??:", text, re.M)
+    assert start, f"{interface} 里没有字段 {field}"
+    rest = text[start.end() :]
+    end = re.search(r"^ {2}\w+\??:", rest, re.M)
+    literal = rest[: end.start() if end else len(rest)]
+    return {f.group(1): bool(f.group(2)) for f in re.finditer(r"(?:[{;\n])\s*(\w+)(\?)?:", literal)}
+
+
 INTERFACES = [
     ("defect.ts", "Defect", m.Defect),
     ("defect.ts", "Fix", m.Fix),
@@ -75,12 +89,36 @@ INTERFACES = [
     ("settings.ts", "WorkspaceState", WorkspaceState),
     ("settings.ts", "Checks", Checks),
     ("settings.ts", "SetupState", SetupState),
+    ("stats.ts", "StatRecord", st.StatRecord),
+    ("stats.ts", "Stats", st.Stats),
 ]
 
 
 @pytest.mark.parametrize(("file", "name", "model"), INTERFACES, ids=[i[1] for i in INTERFACES])
 def test_interface_fields_match(file, name, model):
     assert py_model(model) == ts_interface(file, name)
+
+
+#: Stats 里写成对象字面量的字段,对应的 Python 子模型
+STATS_PARTS = {
+    "totals": st.StatsTotals, "acceptRate": st.AcceptRate, "fixableRate": st.FixableRate, "cost": st.StatsCost,
+    "durations": st.StatsDurations, "funnel": st.FunnelStep, "breakdown": st.BreakdownItem, "weekly": st.WeekBucket,
+    "byType": st.TypeStat, "rejectReasons": st.RejectReason, "skipReasons": st.SkipReason, "waiting": st.WaitingStats,
+}  # fmt: skip
+
+
+@pytest.mark.parametrize(("field", "model"), STATS_PARTS.items(), ids=list(STATS_PARTS))
+def test_stats_nested_fields_match(field, model):
+    assert py_model(model) == ts_inline_fields("stats.ts", "Stats", field)
+
+
+def test_stats_funnel_keys_match():
+    assert set(typing.get_args(typing.get_type_hints(st.FunnelStep)["key"])) == {
+        "received",
+        "fixable",
+        "withFix",
+        "accepted",
+    }
 
 
 UNIONS = [
@@ -95,6 +133,8 @@ UNIONS = [
     ("events.ts", "NotificationKind", m.NotificationKind),
     ("events.ts", "SystemNotifyKind", m.SystemNotifyKind),
     ("events.ts", "OtaState", m.OtaState),
+    ("stats.ts", "StatsRange", st.StatsRange),
+    ("stats.ts", "StatOutcome", st.StatOutcome),
 ]
 
 

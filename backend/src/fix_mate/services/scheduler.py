@@ -44,6 +44,9 @@ from fix_mate.store.repository import Repository
 
 log = logging.getLogger(__name__)
 
+#: 没有任何事件时,调度器隔多久自己醒来看一眼
+TICK_SECONDS = 30.0
+
 
 # ---------------------------------------------------------------- 执行器发来的消息
 
@@ -64,7 +67,13 @@ class _Finished:
     run: RunRef
 
 
-_Message = _StepStarted | _Rebased | _Finished
+@dataclass(frozen=True)
+class _Cost:
+    run: RunRef
+    usd: float
+
+
+_Message = _StepStarted | _Rebased | _Finished | _Cost
 
 
 def plain_text(text: RichText) -> str:
@@ -84,6 +93,7 @@ class Scheduler:
         *,
         recorder: Recorder | None = None,
         settings: Callable[[], AppSettings] | None = None,
+        tick_seconds: float | None = TICK_SECONDS,
     ):
         self._repo = repo
         self._runner = runner
@@ -95,6 +105,10 @@ class Scheduler:
         self.recorder = recorder or Recorder(repo, clock)
         #: 自动处理相关的设置(每次决策时现读,界面改了立即生效)。没有就用默认值
         self.settings = settings or AppSettings
+
+        #: 隔多久自己醒来看一眼(None 表示不定时,测试里手动调 `tick`)。见 `tick`
+        self._tick_seconds = tick_seconds
+        self._ticker: asyncio.Task | None = None
 
         self.lock = asyncio.Lock()
         self._messages: asyncio.Queue[_Message] = asyncio.Queue()
@@ -109,16 +123,39 @@ class Scheduler:
     async def start(self) -> None:
         """启动时调用:收拾上次异常退出留下的现场,然后开始调度。"""
         self._consumer = asyncio.create_task(self._consume())
+        if self._tick_seconds is not None:
+            self._ticker = asyncio.create_task(self._tick_forever(self._tick_seconds))
         async with self.lock:
             self.recover_interrupted()
             await self.reconcile()
 
     async def stop(self) -> None:
+        if self._ticker:
+            self._ticker.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._ticker
         if self._consumer:
             self._consumer.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._consumer
         await self._runner.shutdown()
+
+    async def _tick_forever(self, seconds: float) -> None:
+        while True:
+            await asyncio.sleep(seconds)
+            try:
+                await self.tick()
+            except Exception:  # 定时醒来只是兜底,出错了下一次再试,不能让它死掉
+                log.exception("定时调度失败")
+
+    async def tick(self) -> None:
+        """定时醒来:今天的额度用完、队列卡住时,没有任何事件会触发调度,过了本地零点额度重置也没人知道。
+        所以隔一会儿自己看一眼,**只在有事可做时**才调度,没有变化就不打扰前端(不发 changed)。"""
+        async with self.lock:
+            defects = {d.id: d for d in self._repo.all_defects()}
+            decision = decide(defects, self._repo.pin_ids(), self._context())
+            if decision.pauses or decision.start:
+                await self.reconcile()
 
     def recover_interrupted(self) -> None:
         """上次进程异常退出时,数据库里可能还有「AI 处理中」的缺陷,但执行器里已经没有任务了。
@@ -146,6 +183,9 @@ class Scheduler:
     def rebased(self, run: RunRef) -> None:
         self._messages.put_nowait(_Rebased(run))
 
+    def cost_spent(self, run: RunRef, usd: float) -> None:
+        self._messages.put_nowait(_Cost(run, usd))
+
     def finished(self, run: RunRef, result: RunResult) -> None:
         # 结果同步登记,消息只是通知「该去处理了」。这样即使暂停请求抢在消息被处理之前到达,
         # 也不会把已经做完的修复丢掉(见 pause_now)
@@ -168,6 +208,10 @@ class Scheduler:
                 self._messages.task_done()
 
     async def _handle(self, message: _Message) -> None:
+        if isinstance(message, _Cost):
+            # 花出去的钱不管这次处理后来有没有被暂停或替换都要记账(被打断的那次调用也花了钱),所以不看 run
+            self._add_cost(message.run.defect_id, message.usd)
+            return
         if message.run != self._current:
             return  # 过期的回调:这次处理早已被暂停或替换
         defect = self._repo.get_defect(message.run.defect_id)
@@ -189,6 +233,17 @@ class Scheduler:
                 self._current = None
                 self._apply_result(defect, result)
                 await self.reconcile()
+
+    def _add_cost(self, defect_id: str, usd: float) -> None:
+        """累计到缺陷上并记进事件日志(今天的花费额度从日志算)。缺陷累计保留到 0.0001 美元:
+        一次判断可能只有几分钱的零头,每次都进位到分会越攒越偏。"""
+        defect = self._repo.get_defect(defect_id)
+        if defect is None:
+            return
+        defect.cost = round((defect.cost or 0) + usd, 4)
+        self._repo.save_defect(defect)
+        self.recorder.cost(defect_id, usd)
+        self._bus.changed()
 
     def _apply_result(self, defect: Defect, result: RunResult) -> None:
         defect.step = None

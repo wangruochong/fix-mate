@@ -8,7 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-#: 缺陷到达(从飞书拉到、或开发模式里模拟)
+#: 缺陷到达(从飞书拉到、或开发模式里模拟),data: {type, version}。事件时间是 FixMate 看到它的时间
 ARRIVED = "arrived"
 #: AI 判断完了,data: {fixable: bool}
 ASSESSED = "assessed"
@@ -16,6 +16,8 @@ ASSESSED = "assessed"
 READY = "ready"
 #: 缺陷有了最终结果,data: {outcome: accepted|rejected|passed, category?: 拒绝或跳过的原因类别}
 RESOLVED = "resolved"
+#: 用户点了「重新处理」,缺陷重新开始一轮(统计据此把它当成新的一轮,不是两个缺陷)
+REPROCESSED = "reprocessed"
 #: AI 在飞书评论里 @ 了创建人,data: {mentions: 这个缺陷累计 @ 了几次}
 ASKED = "asked"
 #: 对方回复了,继续处理
@@ -30,7 +32,17 @@ COST = "cost"
 AUTO_STARTED = "auto_started"
 
 EventKind = Literal[
-    "arrived", "assessed", "ready", "resolved", "asked", "replied", "resumed", "error", "cost", "auto_started"
+    "arrived",
+    "assessed",
+    "ready",
+    "resolved",
+    "asked",
+    "replied",
+    "resumed",
+    "error",
+    "cost",
+    "auto_started",
+    "reprocessed",
 ]
 
 

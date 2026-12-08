@@ -269,7 +269,7 @@ class TestRealFeishuWithoutLogin:
         async with running(tmp_path, dev=False, seed=True) as client:
             await put(client, projectDir=str(repos.clone))
             response = await client.post(
-                "/api/defects/BUG-2481/reject", json={"keepChanges": False, "reason": "试一下"}
+                "/api/defects/BUG-2481/reject", json={"keepChanges": False, "category": "other", "reason": "试一下"}
             )
             assert response.status_code == 200
 
@@ -441,6 +441,69 @@ class TestHotSettings:
         async with running(tmp_path) as client:
             state = (await put(client, projectDir=str(repos.clone))).json()
             assert state["autoToday"] == 0 and state["costToday"] == 0
+
+
+async def state_of(client, defect_id):
+    return (await client.get(f"/api/defects/{defect_id}")).json()["state"]
+
+
+async def wait_state(client, defect_id, wanted, timeout=10.0):
+    deadline = asyncio.get_running_loop().time() + timeout
+    while (state := await state_of(client, defect_id)) != wanted:
+        assert asyncio.get_running_loop().time() < deadline, f"{defect_id} 一直是 {state},等不到 {wanted}"
+        await asyncio.sleep(0.02)
+
+
+class TestQuotaWithTheRealEngine:
+    """真实装配的引擎 + 假的 AI(每次调用 0.125 美元):费用从 AI 一路记到今天的额度,换天后继续。"""
+
+    async def two_defects_with_a_tight_budget(self, client, repos):
+        await put(client, projectDir=str(repos.clone), autoDailyBudget=0.2)
+        a = (await client.post("/api/dev/new-defect")).json()["id"]
+        b = (await client.post("/api/dev/new-defect")).json()["id"]
+        await wait_state(client, a, "review")
+        return a, b
+
+    async def test_the_budget_holds_back_the_next_defect_and_the_setup_state_shows_real_numbers(self, tmp_path, repos):
+        async with running(tmp_path, stub_speed=1000) as client:
+            a, b = await self.two_defects_with_a_tight_budget(client, repos)
+            assert await state_of(client, b) == "queued"  # 判断 + 修复 = 0.25,超过了今天的 0.2
+            state = (await client.get("/api/setup")).json()
+            assert state["autoToday"] == 1 and state["costToday"] == 0.25
+            assert (await client.get(f"/api/defects/{a}")).json()["cost"] == 0.25
+
+    async def test_the_dev_next_day_route_resets_the_day_and_the_queue_moves_on(self, tmp_path, repos):
+        async with running(tmp_path, stub_speed=1000) as client:
+            _, b = await self.two_defects_with_a_tight_budget(client, repos)
+            assert (await client.post("/api/dev/next-day")).status_code == 200
+            await wait_state(client, b, "review")
+            state = (await client.get("/api/setup")).json()
+            assert state["autoToday"] == 1 and state["costToday"] == 0.25  # 今天只有 b
+
+    async def test_raising_the_budget_takes_effect_at_once_without_rebuilding_the_engine(self, tmp_path, repos):
+        async with running(tmp_path, stub_speed=1000) as client:
+            _, b = await self.two_defects_with_a_tight_budget(client, repos)
+            engine = client.runtime.engine
+            await put(client, projectDir=str(repos.clone), autoDailyBudget=5)
+            assert client.runtime.engine is engine
+            await wait_state(client, b, "review")
+
+    async def test_turning_auto_process_on_takes_effect_at_once(self, tmp_path, repos):
+        async with running(tmp_path, stub_speed=1000) as client:
+            await put(client, projectDir=str(repos.clone), autoProcess=False)
+            a = (await client.post("/api/dev/new-defect")).json()["id"]
+            await asyncio.sleep(0.1)
+            assert await state_of(client, a) == "queued"
+            await put(client, projectDir=str(repos.clone), autoProcess=True)
+            await wait_state(client, a, "review")
+
+    async def test_next_day_needs_a_running_engine(self, tmp_path):
+        async with running(tmp_path) as client:
+            assert (await client.post("/api/dev/next-day")).status_code == 503
+
+    async def test_next_day_does_not_exist_outside_dev_mode(self, tmp_path):
+        async with running(tmp_path, dev=False) as client:
+            assert (await client.post("/api/dev/next-day")).status_code in (404, 405)
 
 
 class TestCheckpointsAreResetWithTheDatabase:

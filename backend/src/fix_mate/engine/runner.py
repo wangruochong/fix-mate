@@ -137,6 +137,7 @@ class GraphRunner:
             repo_dir=self._repo_dir,
             pause=pause_signal,
             fetch_comments=self._fetch_comments,
+            on_cost=lambda usd: observer.cost_spent(run, usd),
         )
         graph = build_fix_graph(nodes, self._checkpointer)
         config = {"configurable": {"thread_id": run.defect_id}}

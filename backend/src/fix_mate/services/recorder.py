@@ -20,7 +20,8 @@ class Recorder:
     # ---------------------------------------------------------------- 写
 
     def arrived(self, defect: Defect) -> None:
-        self.record(defect.id, ev.ARRIVED)
+        """记下类型和版本:统计只靠日志算,日志要自己说得清这个缺陷是什么。到达时间就是现在(用户看到它的时间)。"""
+        self.record(defect.id, ev.ARRIVED, type=defect.type, version=defect.version)
 
     def assessed(self, defect_id: str, fixable: bool) -> None:
         self.record(defect_id, ev.ASSESSED, fixable=fixable)
@@ -32,6 +33,17 @@ class Recorder:
         """缺陷有了最终结果。接受没有原因类别,拒绝和跳过有。"""
         category = getattr(outcome, "category", None)
         self.record(defect_id, ev.RESOLVED, outcome=outcome.kind, **({"category": category} if category else {}))
+
+    def reprocessed(self, defect_id: str) -> None:
+        """用户点了「重新处理」:统计里这个缺陷重新开始一轮(到达时间和已花的钱保留)。"""
+        self.record(defect_id, ev.REPROCESSED)
+
+    def asked(self, defect_id: str, mentions: int) -> None:
+        """AI 在评论区 @ 了创建人。mentions 是这个缺陷累计 @ 了几次。"""
+        self.record(defect_id, ev.ASKED, mentions=mentions)
+
+    def replied(self, defect_id: str) -> None:
+        self.record(defect_id, ev.REPLIED)
 
     def error(self, defect_id: str) -> None:
         self.record(defect_id, ev.ERROR)

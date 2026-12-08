@@ -7,6 +7,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from fix_mate.adapters.fakes import FakeCodeFixer
 from fix_mate.engine.checkpoints import open_checkpointer
+from fix_mate.engine.external import CodeFixerError
 from fix_mate.engine.ports import Failed, Fixed, RunRef, Skipped
 from fix_mate.engine.runner import GraphRunner
 from tests.conftest import make_defect
@@ -29,6 +30,8 @@ class Recorder:
 
     def __init__(self):
         self.events: list[tuple] = []
+        #: 汇报的每笔花费
+        self.costs: list[float] = []
         self.result = None
         self.done = asyncio.Event()
 
@@ -37,6 +40,9 @@ class Recorder:
 
     def rebased(self, run):
         self.events.append(("rebased",))
+
+    def cost_spent(self, run, usd):
+        self.costs.append(usd)
 
     def finished(self, run, result):
         self.result = result
@@ -140,6 +146,31 @@ async def test_pausing_during_write_code_saves_progress_and_resuming_finishes_th
     assert result.fix.files[0].additions == 3
     assert run(repos.clone, "rev-list", "--count", f"{result.base_commit}..{result.fix.commit}") == "1"
     assert second.steps[0] == 1 and 0 not in second.steps  # 恢复时重新准备工作目录,但不会让 AI 重新判断一次
+
+
+async def test_the_cost_of_every_ai_call_is_reported_including_the_interrupted_one(repos):
+    runner = make_runner(repos, InMemorySaver(), MemorySessions())
+    first = Recorder()
+    runner.start(RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, first)
+    await first.wait_step(2)
+    await runner.pause(RunRef("BUG-1", 1))
+    assert first.costs == [0.125, 0.125]  # 判断,以及被打断的那次修复:花出去的钱照样汇报
+
+    second = Recorder()
+    runner.start(RunRef("BUG-1", 2), DEFECTS["BUG-1"], True, second)
+    await second.wait_finished()
+    assert second.costs == [0.125]  # 恢复后只有接着做的那次修复,不会重新判断
+
+
+async def test_a_failed_ai_call_reports_its_cost_before_the_failure(repos):
+    class Failing(FakeCodeFixer):
+        async def assess(self, defect, repo_dir, comments=()):
+            raise CodeFixerError("超出了费用上限", cost=0.5)
+
+    rec, runner = Recorder(), make_runner(repos, fixer=Failing(delay=0))
+    runner.start(RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, rec)
+    result = await rec.wait_finished()
+    assert isinstance(result, Failed) and rec.costs == [0.5]
 
 
 async def test_pausing_before_the_workspace_exists_is_harmless(repos):

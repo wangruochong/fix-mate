@@ -15,11 +15,11 @@ from fastapi.staticfiles import StaticFiles
 from fix_mate.adapters.secrets import SecretStore
 from fix_mate.api import routes
 from fix_mate.api.security import LocalOnlyMiddleware
-from fix_mate.clock import Clock
+from fix_mate.clock import Clock, OffsetClock
 from fix_mate.config import Settings
 from fix_mate.engine.ports import Accepter, Rechecker, Runner
 from fix_mate.runtime import Overrides, Runtime
-from fix_mate.seed import seed_defects, seed_lists, seed_pins
+from fix_mate.seed import apply_seed
 from fix_mate.services.errors import DomainError
 from fix_mate.services.events import EventBus
 from fix_mate.store.db import open_database
@@ -39,7 +39,7 @@ def create_app(
 ) -> FastAPI:
     """runner、accepter、rechecker、secrets 是给测试注入替身用的;传了 runner 就不需要首次设置。"""
     settings = settings or Settings.from_env()
-    clock = clock or Clock()
+    clock = clock or (OffsetClock() if settings.dev else Clock())  # 开发模式的时钟可以拨(「过一天」)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -47,12 +47,7 @@ def create_app(
         repo = Repository(conn)
         if settings.seed and repo.is_empty():
             with repo.transaction():
-                for d in seed_defects():
-                    repo.save_defect(d)
-                for r in seed_lists():
-                    repo.save_list(r)
-                for defect_id in seed_pins():
-                    repo.add_pin(defect_id)
+                apply_seed(repo, clock.now())
 
         bus = EventBus()
         runtime = Runtime(settings, repo, bus, clock, Overrides(runner, accepter, rechecker, secrets))

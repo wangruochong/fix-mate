@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from fix_mate.adapters.review import app_icon_png, is_known_app, pick_app
-from fix_mate.domain.models import ApiModel
+from fix_mate.domain.models import ApiModel, RejectCategory, UserPassCategory
 from fix_mate.domain.settings import AppSettings, CheckResult, SetupState
 from fix_mate.runtime import Runtime
 from fix_mate.services.commands import Commands
@@ -55,11 +55,16 @@ class DefectIdInput(ApiModel):
 
 class RejectInput(ApiModel):
     keep_changes: bool
+    #: 必选:统计「为什么被拒绝」靠它
+    category: RejectCategory
     reason: str | None = None
 
 
 class PassInput(ApiModel):
-    reason: str
+    #: 必选,只能是用户可选的六个;ai_unfixable、ask_exhausted、timeout 是系统自动跳过用的,不接受
+    category: UserPassCategory
+    #: 不填就用类别的显示名
+    reason: str | None = None
 
 
 class AcceptInput(ApiModel):
@@ -102,6 +107,11 @@ async def get_defect(defect_id: str, commands: CommandsDep):
 @router.get("/lists")
 async def list_lists(commands: CommandsDep):
     return [x.to_json() for x in commands.lists()]
+
+
+@router.get("/stats")
+async def get_stats(commands: CommandsDep, range: str = "90d", version: str | None = None):
+    return commands.stats(range, version).to_json()
 
 
 @router.get("/notifications")
@@ -198,13 +208,13 @@ async def accept(defect_id: str, commands: CommandsDep, body: AcceptInput | None
 
 @router.post("/defects/{defect_id}/reject")
 async def reject(defect_id: str, body: RejectInput, commands: CommandsDep):
-    await commands.reject(defect_id, body.keep_changes, body.reason)
+    await commands.reject(defect_id, body.keep_changes, body.category, body.reason)
     return OK
 
 
 @router.post("/defects/{defect_id}/pass")
 async def pass_defect(defect_id: str, body: PassInput, commands: CommandsDep):
-    await commands.pass_(defect_id, body.reason)
+    await commands.pass_(defect_id, body.category, body.reason)
     return OK
 
 
@@ -349,6 +359,13 @@ async def dev_accept_failure(body: FailStepInput, runtime: RuntimeDep):
 async def dev_feishu_new_defect(runtime: RuntimeDep):
     """假装飞书上来了一条新缺陷,等轮询器拉取(用来验证轮询这条路径)。"""
     return runtime.dev_fakes.feishu_new_defect().to_json()
+
+
+@dev_router.post("/next-day")
+async def dev_next_day(runtime: RuntimeDep):
+    """模拟过了一天:时钟拨到明天,今天的额度清零,因额度用完留在队列里的缺陷继续处理。"""
+    await runtime.next_day()
+    return OK
 
 
 @dev_router.post("/reset")

@@ -20,6 +20,8 @@ from fix_mate.domain.models import (
     WaitInfo,
     WaitMessage,
 )
+from fix_mate.seed_history import seed_history
+from fix_mate.store.repository import Repository
 
 LONG_REQ = "支付链路优化 · 海外多币种结算与风控联动改造(二期)"
 LONG_VER = "v3.8.0 · 2026Q4 国际版灰度发布(含 Android / iOS 双端同步上线)"
@@ -414,3 +416,18 @@ def seed_lists() -> list[ListRecord]:
 def seed_pins() -> list[str]:
     """初始的置顶列表:置顶了正在处理的缺陷和排在它后面的一个,让一打开就能看到置顶的样子。"""
     return ["BUG-2476", "BUG-2469"]
+
+
+def apply_seed(repo: Repository, now: datetime) -> None:
+    """灌入全部演示数据:缺陷、清单、置顶,以及约 90 天的历史事件(只存在于事件日志里,统计页用)。
+
+    调用者负责事务;重置时要先 `clear_all`。
+    """
+    for d in seed_defects():
+        repo.save_defect(d)
+    for r in seed_lists():
+        repo.save_list(r)
+    for defect_id in seed_pins():
+        repo.add_pin(defect_id)
+    for defect_id, at, kind, data in seed_history(now):
+        repo.add_event(defect_id, at, kind, data)

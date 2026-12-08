@@ -189,6 +189,20 @@ PassCategory = Literal[
 ]
 
 
+#: 用户跳过时能选的原因类别(PassCategory 的前六个),和显示名。后三个只由系统自动跳过时使用,不接受用户提交
+UserPassCategory = Literal[
+    "unclear_requirement", "cannot_reproduce", "not_code", "duplicate_or_fixed", "later", "other"
+]
+USER_PASS_CATEGORY_LABEL: dict[str, str] = {
+    "unclear_requirement": "需求不明确",
+    "cannot_reproduce": "无法复现",
+    "not_code": "不是代码问题",
+    "duplicate_or_fixed": "重复缺陷或已修复",
+    "later": "稍后处理",
+    "other": "其它",
+}
+
+
 class Accepted(ApiModel):
     kind: Literal["accepted"] = "accepted"
     ota: str

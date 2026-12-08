@@ -15,12 +15,12 @@ import asyncio
 import contextlib
 import logging
 import re
-from collections.abc import Callable
-from datetime import datetime
 from typing import Literal
 
 from fix_mate.adapters.review import ReviewOpener
+from fix_mate.clock import Clock
 from fix_mate.domain.models import (
+    USER_PASS_CATEGORY_LABEL,
     Accepted,
     AcceptError,
     AcceptProgressEvent,
@@ -34,13 +34,15 @@ from fix_mate.domain.models import (
     Rejected,
 )
 from fix_mate.domain.schedule import queue_order
+from fix_mate.domain.stats import Stats
 from fix_mate.engine.external import Feishu
 from fix_mate.engine.ports import Accepter, AcceptFailed, Rechecker
-from fix_mate.seed import seed_defects, seed_lists, seed_pins
-from fix_mate.services.errors import DomainError, NotFound
+from fix_mate.seed import apply_seed
+from fix_mate.services.errors import DomainError, InvalidInput, NotFound
 from fix_mate.services.events import EventBus
 from fix_mate.services.notifier import Notifier
 from fix_mate.services.scheduler import Scheduler
+from fix_mate.services.stats import RANGE_DAYS, compute_stats, fold_events
 from fix_mate.store.repository import Repository
 
 log = logging.getLogger(__name__)
@@ -62,7 +64,7 @@ class Commands:
         rechecker: Rechecker,
         bus: EventBus,
         notifier: Notifier,
-        clock: Callable[[], datetime],
+        clock: Clock,
         feishu: Feishu | None = None,
         reviewer: ReviewOpener | None = None,
     ):
@@ -102,6 +104,19 @@ class Commands:
 
     def notifications(self) -> list[AppNotification]:
         return self._repo.notifications()
+
+    def stats(self, range: str, version: str | None = None) -> Stats:
+        """统计页的数据:事件日志折叠成每个缺陷一条记录再汇总。「现在」和一周从周一开始的时区都取自时钟。"""
+        if range != "all" and range not in RANGE_DAYS:
+            raise InvalidInput("统计范围只能是 7d、30d、90d 或 all")
+        now = round(self._clock.now().timestamp() * 1000)
+        return compute_stats(
+            fold_events(self._repo.all_events()),
+            range=range,
+            version=version or None,
+            now=now,
+            tz=self._clock.tz,  # type: ignore[arg-type]
+        )
 
     async def shutdown(self) -> None:
         for task in list(self._tasks):
@@ -208,6 +223,11 @@ class Commands:
         self._repo.save_defect(defect)
         self._repo.add_forced(defect.id)
 
+    async def reconcile(self) -> None:
+        """重新决策一次。设置里的额度或开关改了、时钟变了之后调用,让新的额度马上生效。"""
+        async with self._scheduler.lock:
+            await self._scheduler.reconcile()
+
     # ---------------------------------------------------------------- 清单(只是分组)
 
     async def create_list(self, name: str, defect_ids: list[str]) -> str:
@@ -262,7 +282,7 @@ class Commands:
     # ---------------------------------------------------------------- 审核
 
     async def reject(
-        self, defect_id: str, keep_changes: bool, reason: str | None, category: RejectCategory = "other"
+        self, defect_id: str, keep_changes: bool, category: RejectCategory, reason: str | None = None
     ) -> None:
         async with self._scheduler.lock:
             defect = self._get_review_defect(defect_id)
@@ -279,10 +299,11 @@ class Commands:
                 f"已拒绝 {defect_id}", "AI 修改已保留到工作区" if keep_changes else "AI 修改已丢弃", "skip"
             )
 
-    async def pass_(self, defect_id: str, reason: str, category: PassCategory = "other") -> None:
-        reason = reason.strip()
-        if not reason:
-            raise DomainError("跳过必须写原因")
+    async def pass_(self, defect_id: str, category: PassCategory, reason: str | None = None) -> None:
+        label = USER_PASS_CATEGORY_LABEL.get(category)
+        if label is None:  # 自动跳过专用的类别(ai_unfixable 等)不能由用户提交
+            raise DomainError("请选择跳过的原因类别")
+        reason = (reason or "").strip() or label  # 没写原因就用类别的显示名,和前端的假后端一致
         async with self._scheduler.lock:
             defect = self._get_review_defect(defect_id)
             defect.state = "passed"
@@ -332,6 +353,7 @@ class Commands:
                 }
             )
             self._repo.save_defect(reset)
+            self._scheduler.recorder.reprocessed(defect_id)
             await self._scheduler.reconcile()
             self._notifier.notify(f"已重新处理 {defect_id}", "已按飞书上的最新内容重新排队", "ok", defect_id)
 
@@ -540,12 +562,7 @@ class Commands:
                 await self._scheduler.discard_progress(old.id)  # 旧的分支和检查点不能带到新的演示数据里
             with self._repo.transaction():
                 self._repo.clear_all()
-                for d in seed_defects():
-                    self._repo.save_defect(d)
-                for r in seed_lists():
-                    self._repo.save_list(r)
-                for defect_id in seed_pins():
-                    self._repo.add_pin(defect_id)
+                apply_seed(self._repo, self._clock.now())
             self._scheduler.recover_interrupted()  # 演示数据里有「处理中」的缺陷,要让它真正跑起来
             await self._scheduler.reconcile()
 

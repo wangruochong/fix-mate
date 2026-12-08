@@ -14,8 +14,16 @@ export function median(values: number[]): number | null {
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2
 }
 
-/** 这一天所在那一周的周一零点(本地时间)。 */
-export function weekStart(ms: number): number {
+/**
+ * 这一天所在那一周的周一零点。
+ * 默认按机器的本地时间;给了 tzOffsetMinutes(东八区是 480)就按这个固定的时区,结果不依赖运行的机器(共享用例要用)。
+ */
+export function weekStart(ms: number, tzOffsetMinutes?: number): number {
+  if (tzOffsetMinutes !== undefined) {
+    const shifted = new Date(ms + tzOffsetMinutes * MIN) // 挪到「本地时间」,再用 UTC 的方法读它
+    const dow = (shifted.getUTCDay() + 6) % 7
+    return Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate() - dow) - tzOffsetMinutes * MIN
+  }
   const d = new Date(ms)
   const dow = (d.getDay() + 6) % 7 // 周一是 0
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() - dow).getTime()
@@ -33,11 +41,12 @@ const OUTCOME_LABEL: Record<StatOutcome, string> = {
 const ratio = (n: number, d: number) => (d === 0 ? null : n / d)
 
 /**
- * 从原始记录汇总出统计页的数据。这是前端假后端用的实现,**真实后端按同样的口径汇总**:
+ * 从原始记录汇总出统计页的数据。这是前端假后端用的实现,**真实后端按同样的口径汇总**(`backend/src/fix_mate/services/stats.py`,两边共用 `stats-cases.json` 保证一致):
  * 范围按缺陷到达的时间;版本筛选只影响数字,不影响可选的版本列表。
  */
-export function computeStats(records: StatRecord[], opts: { range: StatsRange; version?: string; now: number }): Stats {
-  const { range, version, now } = opts
+export function computeStats(records: StatRecord[], opts: { range: StatsRange; version?: string; now: number; tzOffsetMinutes?: number }): Stats {
+  const { range, version, now, tzOffsetMinutes } = opts
+  const weekOf = (ms: number) => weekStart(ms, tzOffsetMinutes)
   const earliest = records.reduce((m, r) => Math.min(m, r.arrivedAt), now)
   const from = range === 'all' ? earliest : now - RANGE_DAYS[range] * DAY
   const versions = [...new Set(records.map((r) => r.version))].sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
@@ -74,8 +83,8 @@ export function computeStats(records: StatRecord[], opts: { range: StatsRange; v
 
   // 按周分桶:从范围起点所在周到现在所在周,没有缺陷的周也要有一根空柱子,忙闲才看得出来
   const weeks: Stats['weekly'] = []
-  for (let w = weekStart(from); w <= weekStart(now); w = weekStart(w + 8 * DAY)) {
-    const inWeek = rs.filter((r) => weekStart(r.arrivedAt) === w)
+  for (let w = weekOf(from); w <= weekOf(now); w = weekOf(w + 8 * DAY)) {
+    const inWeek = rs.filter((r) => weekOf(r.arrivedAt) === w)
     const n = (o: StatOutcome[]) => inWeek.filter((r) => o.includes(r.outcome)).length
     weeks.push({
       weekStart: new Date(w).toISOString(),

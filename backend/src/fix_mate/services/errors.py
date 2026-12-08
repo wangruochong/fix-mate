@@ -13,3 +13,9 @@ class DomainError(Exception):
 
 class NotFound(DomainError):
     status_code = 404
+
+
+class InvalidInput(DomainError):
+    """请求里的参数不合法(不是缺陷状态的问题)。"""
+
+    status_code = 422

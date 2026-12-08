@@ -13,6 +13,11 @@ class Clock:
     def __init__(self, tz: tzinfo | None = None):
         self._tz = tz
 
+    @property
+    def tz(self) -> tzinfo | None:
+        """「本地」时区。None 表示用机器的(统计里「一周从周一开始」也按它算)。"""
+        return self._tz
+
     def now(self) -> datetime:
         return datetime.now(UTC)
 
@@ -22,6 +27,20 @@ class Clock:
     def day_start(self) -> datetime:
         """今天本地零点(带时区)。"""
         return self.now().astimezone(self._tz).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+class OffsetClock(Clock):
+    """开发模式用:系统时间加一个可以往后拨的偏移,用来在界面上「过一天」,体验每日额度重置。"""
+
+    def __init__(self, tz: tzinfo | None = None):
+        super().__init__(tz)
+        self._offset = timedelta()
+
+    def now(self) -> datetime:
+        return datetime.now(UTC) + self._offset
+
+    def advance_days(self, days: int) -> None:
+        self._offset += timedelta(days=days)
 
 
 class FakeClock(Clock):
@@ -37,3 +56,6 @@ class FakeClock(Clock):
     def advance(self, **delta: float) -> None:
         """往后拨动,参数同 `timedelta`,如 `advance(hours=5)`。"""
         self._now += timedelta(**delta)
+
+    def advance_days(self, days: int) -> None:
+        self.advance(days=days)

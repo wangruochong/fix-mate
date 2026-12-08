@@ -127,14 +127,14 @@ async def test_rejecting_with_discard_removes_the_branch(real):
     await real.start_auto()
     await real.wait_state("BUG-2", "review")
     assert run(real.repos.clone, "branch", "--list", "fixmate/BUG-2")
-    await real.commands.reject("BUG-2", False, "不要了")
+    await real.commands.reject("BUG-2", False, "other", "不要了")
     assert run(real.repos.clone, "branch", "--list", "fixmate/BUG-2") == ""
 
 
 async def test_rejecting_with_keep_changes_keeps_the_branch(real):
     await real.start_auto()
     await real.wait_state("BUG-2", "review")
-    await real.commands.reject("BUG-2", True, "保留")
+    await real.commands.reject("BUG-2", True, "other", "保留")
     assert run(real.repos.clone, "branch", "--list", "fixmate/BUG-2")
 
 

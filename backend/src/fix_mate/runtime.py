@@ -41,6 +41,7 @@ from fix_mate.services.errors import DomainError
 from fix_mate.services.events import EventBus
 from fix_mate.services.notifier import Notifier
 from fix_mate.services.poller import FeishuPoller
+from fix_mate.services.recorder import Recorder
 from fix_mate.services.scheduler import Scheduler
 from fix_mate.services.setup import SetupService
 from fix_mate.services.workspace import WorkspaceManager
@@ -63,6 +64,8 @@ _NO_RELOAD_FIELDS = {
     "diff_tool",
     "editor_app",
 }
+#: 这些设置保存后要让调度重新决策一次:额度调大、自动处理打开,留在队列里的缺陷应该马上开始
+_SCHEDULING_FIELDS = {"auto_process", "auto_daily_limit", "auto_daily_budget"}
 #: 这些缺陷状态说明旧仓库里还有进行中的工作(分支、临时提交),此时不能换仓库
 _IN_FLIGHT_STATES = ("analyzing", "waiting_reply", "paused", "review")
 
@@ -113,6 +116,8 @@ class Runtime:
         self._repo = repo
         self._bus = bus
         self._clock = clock
+        #: 事件日志的写入口。调度器和设置状态共用同一个,引擎重新装配也不丢
+        self.recorder = Recorder(repo, clock)
         self._overrides = overrides or Overrides()
         self._reload_lock = asyncio.Lock()
         self._prepare_task: asyncio.Task | None = None
@@ -135,6 +140,7 @@ class Runtime:
             sync_status=self.sync_status,
             engine_running=lambda: self.engine is not None,
             feishu=self.feishu,
+            recorder=self.recorder,
         )
 
     def _new_feishu(self) -> FeishuProject:
@@ -247,7 +253,13 @@ class Runtime:
             rechecker = rechecker or PlaceholderRechecker(speed=self._startup.stub_speed)
 
         scheduler = Scheduler(
-            self._repo, runner or stub, self._bus, notifier, self._clock, settings=self.setup.settings
+            self._repo,
+            runner or stub,
+            self._bus,
+            notifier,
+            self._clock,
+            recorder=self.recorder,
+            settings=self.setup.settings,
         )
         commands = Commands(
             self._repo,
@@ -384,6 +396,8 @@ class Runtime:
             if needs_reload:
                 await self.reload()
                 reloaded = True
+            elif self.engine is not None and changed & _SCHEDULING_FIELDS:
+                await self.engine.commands.reconcile()
         state = await self.setup.state()
         state.reloaded = reloaded  # 前端据此提示「AI 已用新设置重新准备」,不用自己重复一份哪些设置会重装的清单
         return state
@@ -392,6 +406,15 @@ class Runtime:
         if self.engine is None or self.engine.poller is None:
             raise DomainError("飞书还没有接入,没有可同步的内容。")
         return await self.engine.poller.sync_now()
+
+    async def next_day(self) -> None:
+        """开发模式:把时钟拨到明天,然后让调度重新决策(今天的额度清零,因额度用完留在队列里的缺陷继续处理)。"""
+        advance = getattr(self._clock, "advance_days", None)
+        if advance is None:
+            raise DomainError("当前时钟不能拨动")
+        advance(1)
+        await self.commands().reconcile()
+        self._bus.changed()
 
     def _guard_repository_change(self) -> None:
         """换项目时,旧工作仓库里进行中的缺陷(分支、临时提交)会失联,所以有进行中的工作就不允许换。"""

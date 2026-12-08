@@ -19,7 +19,7 @@ from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, HookMatcher, R
 
 from fix_mate.adapters.claude_guard import EDIT_TOOLS, READ_TOOLS, make_guard_hook
 from fix_mate.domain.models import BoldSegment, CodeSegment, Defect, DefectComment, RichText
-from fix_mate.engine.external import Assessment, FixReport
+from fix_mate.engine.external import Assessment, CodeFixerError, FixReport
 
 #: 这些工具即使被别处误开启也一律禁用(第二道保险,第一道是 tools= 只开放读写文件)
 _DISABLED_TOOLS = ["Bash", "WebFetch", "WebSearch", "Agent", "Task", "NotebookEdit"]
@@ -61,7 +61,7 @@ _MAX_COMMENT_TEXT = 1000
 _MAX_COMMENTS_TOTAL = 6000
 
 
-class ClaudeError(Exception):
+class ClaudeError(CodeFixerError):
     """Claude Code 没有完成任务。消息会直接展示给用户。"""
 
 
@@ -90,7 +90,12 @@ class ClaudeCodeFixer:
         prompt = assess_prompt(defect, comments)
         result, _ = await self._converse(options, prompt, interrupt=None, on_session=lambda _: None)
         data = _structured(result)
-        return Assessment(fixable=bool(data["fixable"]), confidence=int(data["confidence"]), reason=str(data["reason"]))
+        return Assessment(
+            fixable=bool(data["fixable"]),
+            confidence=int(data["confidence"]),
+            reason=str(data["reason"]),
+            cost=_cost(result),
+        )
 
     # ------------------------------------------------------------ 改代码
 
@@ -117,12 +122,15 @@ class ClaudeCodeFixer:
         prompt = resume_prompt(comments) if session_id else fix_prompt(defect, comments)
         result, interrupted = await self._converse(options, prompt, interrupt=interrupt, on_session=on_session)
         if interrupted:  # 是我们自己要求停下的,不是失败;已经做的修改在目录里,会话号已保存
-            return FixReport(summary=[], conclusion=[], session_id=result.session_id, interrupted=True)
+            return FixReport(
+                summary=[], conclusion=[], session_id=result.session_id, interrupted=True, cost=_cost(result)
+            )
         data = _structured(result)
         return FixReport(
             summary=[markdown_to_rich(str(item)) for item in data["summary"]],
             conclusion=markdown_to_rich(str(data["conclusion"])),
             session_id=result.session_id,
+            cost=_cost(result),
         )
 
     # ------------------------------------------------------------ 内部
@@ -200,6 +208,11 @@ class ClaudeCodeFixer:
         return result, False
 
 
+def _cost(result: ResultMessage) -> float:
+    """这次调用花的钱(美元),取自 SDK 的 `total_cost_usd`。字段缺失或为空就当 0,不能因此让处理失败。"""
+    return float(getattr(result, "total_cost_usd", None) or 0.0)
+
+
 def _raise_if_failed(result: ResultMessage) -> None:
     if result.subtype == "success" and not result.is_error:
         return
@@ -209,12 +222,14 @@ def _raise_if_failed(result: ResultMessage) -> None:
         "error_max_structured_output_retries": "AI 没能按要求给出结果。",
     }
     detail = reasons.get(result.subtype) or ("AI 拒绝处理这个请求。" if result.stop_reason == "refusal" else None)
-    raise ClaudeError(detail or "; ".join(result.errors or []) or f"AI 处理失败({result.subtype})。")
+    raise ClaudeError(
+        detail or "; ".join(result.errors or []) or f"AI 处理失败({result.subtype})。", cost=_cost(result)
+    )
 
 
 def _structured(result: ResultMessage) -> dict:
     if not isinstance(result.structured_output, dict):
-        raise ClaudeError("AI 没有给出规定格式的结果。")
+        raise ClaudeError("AI 没有给出规定格式的结果。", cost=_cost(result))
     return result.structured_output
 
 

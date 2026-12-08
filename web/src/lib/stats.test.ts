@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { StatRecord } from '@/types/stats'
+import type { Stats, StatsRange } from '@/types/stats'
+import cases from './stats-cases.json'
 import { computeStats, median, weekStart } from './stats'
 
 const MIN = 60_000
@@ -138,5 +140,19 @@ describe('原因分布和等待补充', () => {
       rec('4', 1),
     ])
     expect(s.waiting).toEqual({ asked: 3, avgMentions: 2, resumed: 2, timedOut: 1 })
+  })
+})
+
+describe('和后端共用的用例', () => {
+  // 后端(backend/tests/test_stats.py)读同一份文件,两边口径不一致就会有一边失败。
+  // 改了口径后:用这里的 computeStats 重新生成 expected(每个 case 的 expected 就是它对 records 的输出),两边一起提交。
+  type Case = { name: string; records: StatRecord[]; opts: { range: StatsRange; version?: string; now: number; tzOffsetMinutes: number }; expected: Stats }
+  it.each((cases as unknown as Case[]).map((c) => [c.name, c] as const))('%s', (_name, c) => {
+    expect(JSON.parse(JSON.stringify(computeStats(c.records, c.opts)))).toEqual(c.expected)
+  })
+  it('指定时区时,周一零点按这个时区算,不看机器的时区', () => {
+    const sundayNightUtc = Date.UTC(2026, 11, 6, 23, 30) // 周日 23:30 UTC
+    expect(weekStart(sundayNightUtc, 0)).toBe(Date.UTC(2026, 10, 30)) // UTC 里还是 11-30 开始的那一周
+    expect(weekStart(sundayNightUtc, 480)).toBe(Date.UTC(2026, 11, 6, 16)) // 东八区已经是周一 07:30,这一周的周一零点是 12-07 00:00 +08:00
   })
 })

@@ -112,10 +112,12 @@ async def test_create_list_returns_its_id_and_accepts_camel_case_body(client):
 
 
 async def test_reject_with_keep_changes(client):
-    r = await client.post("/api/defects/BUG-2481/reject", json={"keepChanges": True, "reason": "太大"})
+    r = await client.post(
+        "/api/defects/BUG-2481/reject", json={"keepChanges": True, "category": "too_broad", "reason": "太大"}
+    )
     assert r.status_code == 200
     d = (await client.get("/api/defects/BUG-2481")).json()
-    assert d["outcome"] == {"kind": "rejected", "category": "other", "keepChanges": True, "reason": "太大"}
+    assert d["outcome"] == {"kind": "rejected", "category": "too_broad", "keepChanges": True, "reason": "太大"}
 
 
 async def test_notifications_and_read(client):
@@ -214,7 +216,9 @@ async def test_without_a_build_the_root_is_not_found(tmp_path):
 
 
 async def test_reprocess_requeues_a_skipped_defect_and_refuses_the_wrong_states(client):
-    assert (await client.post("/api/defects/BUG-2481/pass", json={"reason": "描述太少"})).status_code == 200
+    assert (
+        await client.post("/api/defects/BUG-2481/pass", json={"category": "unclear_requirement", "reason": "描述太少"})
+    ).status_code == 200
     assert (await client.post("/api/defects/BUG-2481/reprocess")).status_code == 200
     defect = (await client.get("/api/defects/BUG-2481")).json()
     assert defect["state"] in ("queued", "analyzing") and "outcome" not in defect
@@ -313,3 +317,112 @@ async def test_app_icon_rejects_a_which_that_is_not_in_the_whitelist(client):
         response = await client.get("/api/setup/app-icon", params={"which": bad})
         assert response.status_code == 422, bad  # 不是路径,也不接受白名单之外的任何值
     assert (await client.get("/api/setup/app-icon")).status_code == 422  # 必须明确说要哪一个
+
+
+# ---------------------------------------------------------------- 拒绝和跳过的原因类别
+
+
+@pytest.mark.parametrize("path", ["reject", "pass"])
+async def test_the_category_is_required(client, path):
+    body = {"keepChanges": False} if path == "reject" else {"reason": "x"}
+    r = await client.post(f"/api/defects/BUG-2481/{path}", json=body)
+    assert r.status_code == 422 and "请求参数不正确" in r.json()["message"]
+    assert (await client.get("/api/defects/BUG-2481")).json()["state"] == "review"
+
+
+@pytest.mark.parametrize("category", ["ai_unfixable", "ask_exhausted", "timeout", "nope"])
+async def test_pass_refuses_the_categories_only_the_system_uses(client, category):
+    r = await client.post("/api/defects/BUG-2481/pass", json={"category": category})
+    assert r.status_code == 422
+    assert (await client.get("/api/defects/BUG-2481")).json()["state"] == "review"
+
+
+async def test_reject_refuses_an_unknown_category(client):
+    r = await client.post("/api/defects/BUG-2481/reject", json={"keepChanges": False, "category": "meh"})
+    assert r.status_code == 422
+
+
+async def test_the_reason_is_optional_and_a_skip_without_one_gets_the_label(client):
+    assert (await client.post("/api/defects/BUG-2481/pass", json={"category": "duplicate_or_fixed"})).status_code == 200
+    d = (await client.get("/api/defects/BUG-2481")).json()
+    assert d["outcome"] == {
+        "kind": "passed",
+        "auto": False,
+        "category": "duplicate_or_fixed",
+        "reason": "重复缺陷或已修复",
+    }
+
+
+async def test_a_rejection_without_a_reason_keeps_the_category(client):
+    r = await client.post("/api/defects/BUG-2481/reject", json={"keepChanges": False, "category": "style"})
+    assert r.status_code == 200
+    d = (await client.get("/api/defects/BUG-2481")).json()
+    assert d["outcome"] == {"kind": "rejected", "category": "style", "keepChanges": False}
+
+
+async def test_the_resolution_lands_in_the_stats(client):
+    await client.post("/api/defects/BUG-2481/reject", json={"keepChanges": False, "category": "style"})
+    await client.post("/api/defects/BUG-2462/pass", json={"category": "later"})
+    # 演示数据的缺陷没有到达事件,不进统计;所以这里只确认接口可用,按类别的统计由 fold_events 的测试保证
+    assert (await client.get("/api/stats")).status_code == 200
+
+
+# ---------------------------------------------------------------- 统计
+
+
+async def test_stats_defaults_to_90_days_and_returns_the_dev_history(client):
+    r = await client.get("/api/stats")
+    assert r.status_code == 200
+    s = r.json()
+    assert s["range"] == "90d" and "version" not in s
+    assert s["versions"] == ["v3.8.0", "v3.7.2", "v3.7.1"]  # 开发模式的种子里有 90 天的历史
+    assert s["totals"]["received"] > 40 and s["cost"]["total"] > 0
+    assert s["cost"]["perAccepted"] is not None
+    assert len(s["weekly"]) >= 12 and sum(w["received"] for w in s["weekly"]) == s["totals"]["received"]
+
+
+async def test_stats_range_and_version_filters(client):
+    all_ = (await client.get("/api/stats", params={"range": "all"})).json()
+    week = (await client.get("/api/stats", params={"range": "7d"})).json()
+    assert week["totals"]["received"] < all_["totals"]["received"] and week["range"] == "7d"
+    one = (await client.get("/api/stats", params={"range": "all", "version": "v3.7.2"})).json()
+    assert one["version"] == "v3.7.2" and one["totals"]["received"] == 30
+    assert one["versions"] == all_["versions"]  # 版本列表不受筛选影响
+    assert (await client.get("/api/stats", params={"version": ""})).json().get("version") is None
+
+
+@pytest.mark.parametrize("range_", ["1y", "", "ALL"])
+async def test_stats_rejects_an_unknown_range_with_a_chinese_message(client, range_):
+    r = await client.get("/api/stats", params={"range": range_})
+    assert r.status_code == 422 and "统计范围" in r.json()["message"]
+
+
+async def test_stats_follow_the_event_log_as_defects_move(client):
+    before = (await client.get("/api/stats", params={"range": "7d"})).json()["totals"]["received"]
+    await client.post("/api/dev/new-defect")
+    after = (await client.get("/api/stats", params={"range": "7d"})).json()
+    assert after["totals"]["received"] == before + 1 and after["totals"]["inProgress"] >= 1
+
+
+# ---------------------------------------------------------------- 开发调试:过一天
+
+
+async def test_dev_next_day_moves_the_clock_and_resets_todays_numbers(tmp_path):
+    from datetime import UTC, datetime
+
+    from fix_mate.clock import FakeClock
+
+    clock = FakeClock(datetime(2026, 12, 8, 10, 0, tzinfo=UTC), tz=UTC)
+    app = create_app(
+        Settings(data_dir=tmp_path, dev=True, seed=False),
+        runner=StubExecutor(interval=None, speed=1000, seed=1),
+        clock=clock,
+    )
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as c:
+            await c.post("/api/dev/new-defect")  # 自动开始一个:今天 1 个
+            assert (await c.get("/api/setup")).json()["autoToday"] == 1
+            assert (await c.post("/api/dev/next-day")).json() == {"ok": True}
+            assert clock.now() == datetime(2026, 12, 9, 10, 0, tzinfo=UTC)
+            assert (await c.get("/api/setup")).json()["autoToday"] == 0

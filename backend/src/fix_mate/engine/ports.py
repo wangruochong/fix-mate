@@ -57,6 +57,9 @@ class RunObserver(Protocol):
     def rebased(self, run: RunRef) -> None:
         """恢复时已把临时分支同步到最新 main。"""
 
+    def cost_spent(self, run: RunRef, usd: float) -> None:
+        """刚刚花了 usd 美元(一次判断或修复调用结束时汇报,出错和被打断的调用也算)。"""
+
     def finished(self, run: RunRef, result: RunResult) -> None:
         """这次处理结束了。被暂停的不会调用它。"""
 

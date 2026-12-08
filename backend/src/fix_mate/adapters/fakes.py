@@ -16,17 +16,20 @@ from fix_mate.engine.external import Assessment, FixReport
 
 #: 假的「改代码」分几段完成。每段之间会检查是否被打断。
 _FIX_PARTS = 3
+#: 假的 AI 每次调用(判断、修复,包括被打断的那次)花的钱(美元),固定值让开发和测试里的数字可预测
+FAKE_CALL_COST = 0.125
 
 
 class FakeCodeFixer:
-    def __init__(self, *, delay: float = 0.3, speed: float = 1.0):
+    def __init__(self, *, delay: float = 0.3, speed: float = 1.0, cost: float = FAKE_CALL_COST):
         self._delay = delay / speed
+        self._cost = cost
 
     async def assess(self, defect: Defect, repo_dir: Path, comments: Sequence[DefectComment] = ()) -> Assessment:
         await asyncio.sleep(self._delay)
         if defect.type == "建议":  # 建议类没有确定的代码修改目标
-            return Assessment(False, 70, "这是一条产品体验类建议,没有确定的代码修改目标。")
-        return Assessment(True, 90, "问题描述明确,可通过修改代码解决。")
+            return Assessment(False, 70, "这是一条产品体验类建议,没有确定的代码修改目标。", self._cost)
+        return Assessment(True, 90, "问题描述明确,可通过修改代码解决。", self._cost)
 
     async def fix(
         self,
@@ -50,11 +53,12 @@ class FakeCodeFixer:
                 f.write(f"{defect.id} 的修复,第 {part + 1} 段\n")
             last = part == _FIX_PARTS - 1
             if not last and await self._interrupted(interrupt):  # 每做完一段,检查一次是否被要求停下
-                return FixReport(summary=[], conclusion=[], session_id=session_id, interrupted=True)
+                return FixReport(summary=[], conclusion=[], session_id=session_id, interrupted=True, cost=self._cost)
         return FixReport(
             summary=[[f"修改了 fixmate-demo/{defect.id}.md"], ["补充必要的说明"]],
             conclusion=["已分析根因并完成修复,详见 diff。"],
             session_id=session_id,
+            cost=self._cost,
         )
 
     async def _interrupted(self, interrupt: asyncio.Event) -> bool:

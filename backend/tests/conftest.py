@@ -120,6 +120,7 @@ async def build_world(*, seed: bool):
         rng=random.Random(1),
         recorder=Recorder(repo, clock),
         settings=lambda: settings,
+        tick_seconds=None,  # 定时醒来在测试里手动触发(`scheduler.tick()`),不要在后台悄悄跑
     )
     commands = Commands(repo, scheduler, executor, executor, bus, notifier, clock)
     w = World(repo, executor, scheduler, commands, bus, events, clock, settings)

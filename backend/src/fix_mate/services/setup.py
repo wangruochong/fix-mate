@@ -22,6 +22,7 @@ from fix_mate.adapters.shell import CommandNotFound, CommandTimeout, run
 from fix_mate.config import Settings
 from fix_mate.domain.settings import AppSettings, CheckResult, Checks, SetupState, SyncStatus, WorkspaceState
 from fix_mate.services.errors import DomainError
+from fix_mate.services.recorder import Recorder
 from fix_mate.services.workspace import WorkspaceManager
 from fix_mate.store.repository import Repository
 
@@ -134,7 +135,10 @@ class SetupService:
         sync_status: Callable[[], SyncStatus],
         engine_running: Callable[[], bool],
         feishu: FeishuProject | None = None,
+        recorder: Recorder | None = None,
     ):
+        #: 事件日志。今天自动处理了几个、花了多少钱都从它算(引擎没运行时也要能显示)
+        self._recorder = recorder
         self._repo = repo
         self._secrets = secrets
         self._startup = startup
@@ -189,6 +193,8 @@ class SetupService:
             repo_name=project.name if project else "",
             engine_running=self._engine_running(),
             feishu_url=(self._feishu.web_base() or "") if checks.feishu.ok else "",
+            auto_today=self._recorder.auto_today() if self._recorder else 0,
+            cost_today=round(self._recorder.cost_today(), 2) if self._recorder else 0,
         )
 
     @staticmethod

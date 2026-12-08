@@ -8,11 +8,15 @@ import pytest
 from fix_mate.domain import events_log as ev
 from fix_mate.engine.ports import Failed
 from fix_mate.services.errors import DomainError, NotFound
+from fix_mate.services.stats import fold_events
 from tests.conftest import NOW, arrive, make_defect
 
 
 def kinds(world, defect_id: str | None = None) -> list[str]:
-    return [e.kind for e in world.repo.all_events() if defect_id is None or e.defect_id == defect_id]
+    """事件种类按先后排列。费用事件每步都有,和这里关心的状态变化无关,另有专门的测试。"""
+    return [
+        e.kind for e in world.repo.all_events() if (defect_id is None or e.defect_id == defect_id) and e.kind != "cost"
+    ]
 
 
 class TestAiProgress:
@@ -211,7 +215,7 @@ class TestPinDefect:
 
     async def test_a_finished_defect_gives_up_its_pin(self, world):
         await world.advance(2)  # 2476 修好,进入待审核
-        await world.commands.reject("BUG-2476", False, None)
+        await world.commands.reject("BUG-2476", False, "other")
         assert "BUG-2476" not in world.pins()
 
 
@@ -500,7 +504,7 @@ class TestEventLog:
         w = empty_world
         d = await w.commands.simulate_new_defect()
         await w.advance(3)
-        await w.commands.pass_(d.id, "不需要")
+        await w.commands.pass_(d.id, "other", "不需要")
         assert kinds(w, d.id) == ["arrived", "auto_started", "assessed", "ready", "resolved"]
         resolved = next(e for e in w.repo.all_events() if e.kind == "resolved")
         assert resolved.data == {"outcome": "passed", "category": "other"}
@@ -517,7 +521,7 @@ class TestEventLog:
     async def test_an_ai_skip_records_unfixable_and_resolved_with_the_category(self, world):
         await world.commands.process_now("SUG-1120")
         await world.advance(1)
-        events = [(e.kind, e.data) for e in world.repo.all_events() if e.defect_id == "SUG-1120"]
+        events = [(e.kind, e.data) for e in world.repo.all_events() if e.defect_id == "SUG-1120" and e.kind != "cost"]
         assert events == [  # 置顶开始的不算自动开始,所以没有 auto_started
             ("assessed", {"fixable": False}),
             ("resolved", {"outcome": "passed", "category": "ai_unfixable"}),
@@ -531,12 +535,12 @@ class TestEventLog:
         assert kinds(w, a) == ["auto_started", "error"]
 
     async def test_reject_accept_and_pass_record_the_outcome(self, world):
-        await world.commands.reject("BUG-2481", False, "不对")
+        await world.commands.reject("BUG-2481", False, "wrong_fix", "不对")
         await world.commands.accept("BUG-2462")
         await world.wait_until(lambda: world.defect("BUG-2462").state == "accepted")
         resolved = {e.defect_id: e.data for e in world.repo.all_events() if e.kind == "resolved"}
         assert resolved == {
-            "BUG-2481": {"outcome": "rejected", "category": "other"},
+            "BUG-2481": {"outcome": "rejected", "category": "wrong_fix"},
             "BUG-2462": {"outcome": "accepted"},
         }
 
@@ -545,11 +549,22 @@ class TestEventLog:
         await world.commands.import_defects([make_defect("BUG-9001")])
         assert kinds(world, "BUG-9001") == ["arrived"]
 
-    async def test_clear_all_empties_the_log_pins_and_forced_ids(self, world):
+    async def test_reset_clears_the_log_pins_and_forced_ids_and_reseeds_the_history(self, world):
         await world.commands.resume("TST-0933")
         await world.commands.reset()
-        assert world.repo.all_events() == [] and world.repo.forced_ids() == set()
+        assert world.repo.forced_ids() == set()
         assert world.pins() == ["BUG-2476", "BUG-2469"]  # 重置后是演示数据里的置顶
+        events = world.repo.all_events()
+        assert "TST-0933" not in {e.defect_id for e in events}  # 重置前的日志没有留下
+        history = fold_events(events)  # 重置后重新灌入约 90 天的历史,统计页有东西看
+        assert len(history) == 62 and {r.version for r in history} == {"v3.7.1", "v3.7.2", "v3.8.0"}
+        assert not {d.id for d in world.repo.all_defects()} & {r.id for r in history}  # 历史缺陷只存在于事件日志里
+
+    async def test_reset_twice_gives_the_same_history(self, world):
+        await world.commands.reset()
+        first = [(e.defect_id, e.kind, e.data) for e in world.repo.all_events()]
+        await world.commands.reset()
+        assert [(e.defect_id, e.kind, e.data) for e in world.repo.all_events()] == first
 
 
 class TestReview:
@@ -590,15 +605,35 @@ class TestReview:
         assert world.defect("BUG-2462").needs_recheck is False
 
     async def test_reject_can_keep_changes_and_trims_the_reason(self, world):
-        await world.commands.reject("BUG-2481", True, "  范围偏大 ")
+        await world.commands.reject("BUG-2481", True, "too_broad", "  范围偏大 ")
         out = world.defect("BUG-2481").outcome
         assert (out.kind, out.keep_changes, out.reason) == ("rejected", True, "范围偏大")
 
-    async def test_pass_requires_a_reason(self, world):
-        with pytest.raises(DomainError, match="必须写原因"):
-            await world.commands.pass_("BUG-2481", "  ")
-        await world.commands.pass_("BUG-2481", "无法复现")
-        assert world.defect("BUG-2481").outcome.reason == "无法复现"
+    async def test_pass_takes_a_category_and_the_reason_defaults_to_its_label(self, world):
+        await world.commands.pass_("BUG-2481", "cannot_reproduce", "  本地试了三次都没有  ")
+        out = world.defect("BUG-2481").outcome
+        assert (out.kind, out.auto, out.category, out.reason) == (
+            "passed",
+            False,
+            "cannot_reproduce",
+            "本地试了三次都没有",
+        )
+
+    async def test_pass_without_a_reason_uses_the_label_of_the_category(self, world):
+        await world.commands.pass_("BUG-2481", "not_code", "  ")
+        out = world.defect("BUG-2481").outcome
+        assert (out.category, out.reason) == ("not_code", "不是代码问题")
+
+    @pytest.mark.parametrize("category", ["ai_unfixable", "ask_exhausted", "timeout", "nope"])
+    async def test_pass_refuses_categories_only_the_system_uses(self, world, category):
+        with pytest.raises(DomainError, match="原因类别"):
+            await world.commands.pass_("BUG-2481", category)
+        assert world.defect("BUG-2481").state == "review"
+
+    async def test_reject_records_the_category_without_requiring_a_reason(self, world):
+        await world.commands.reject("BUG-2481", False, "side_effect")
+        out = world.defect("BUG-2481").outcome
+        assert (out.kind, out.category, out.reason) == ("rejected", "side_effect", None)
 
 
 class TestOpenReview:
@@ -653,7 +688,7 @@ class TestReprocess:
         return feishu
 
     async def skip(self, world, defect_id="BUG-2481"):
-        await world.commands.pass_(defect_id, "描述太少")
+        await world.commands.pass_(defect_id, "unclear_requirement", "描述太少")
         assert world.defect(defect_id).state == "passed"
 
     async def test_a_skipped_defect_is_refreshed_from_feishu_and_requeued(self, world):
@@ -669,7 +704,7 @@ class TestReprocess:
 
     async def test_a_rejected_defect_can_be_reprocessed_too(self, world):
         self.with_feishu(world)
-        await world.commands.reject("BUG-2481", False, "判断错了")
+        await world.commands.reject("BUG-2481", False, "misread", "判断错了")
         await world.commands.reprocess("BUG-2481")
         assert world.defect("BUG-2481").outcome is None
 

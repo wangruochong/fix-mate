@@ -25,6 +25,8 @@ class Assessment:
     fixable: bool
     confidence: int
     reason: str
+    #: 这次判断花的钱(美元)。拿不到就是 0
+    cost: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -37,6 +39,16 @@ class FixReport:
     session_id: str | None = None
     #: 为真表示被打断了,代码改到一半,说明还不完整
     interrupted: bool = False
+    #: 这次调用花的钱(美元),被打断的也算。拿不到就是 0
+    cost: float = 0.0
+
+
+class CodeFixerError(Exception):
+    """改代码的一次调用失败了。失败的调用也可能已经花了钱,带在 `cost` 里,调用方照样要记账。"""
+
+    def __init__(self, message: str, cost: float = 0.0):
+        super().__init__(message)
+        self.cost = cost
 
 
 class CodeFixer(Protocol):
