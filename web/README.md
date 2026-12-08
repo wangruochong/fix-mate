@@ -41,7 +41,8 @@ src/
 
 - **缺陷 `Defect`**:`GET /api/defects` 返回的列表里,**没处理完的缺陷已按处理顺序排好**(正在处理的最前,其次置顶的按置顶先后,最后其余按到达顺序),已处理的在后面;前端不重新排序。关键字段:`state`(含 `waiting_reply`)、`pinned`(在置顶列表里)、`pause`(`cause`: `preempted` 让位 / `user` 转给你,`reason`: `error` / `needs_info`)、`wait`(等待补充的轮次、提问和对话)、`cost`(累计费用,美元)、`creatorName`、`fix.repro`(复现路径,AI 推断,未实际运行)。
 - **清单 `DefectList`**:只有 id、名称、创建时间、缺陷列表。**清单没有状态,也没有置顶字段**(置顶清单是对里面的缺陷各置顶一次)。
-- **设置 `AppSettings` / `SetupState`**:新增 `autoProcess`、`autoDailyLimit`、`autoDailyBudget`(美元,0 不限制)、`askCreator`、`systemNotify`;`SetupState` 带 `autoToday`(今天自动处理的个数)和 `costToday`(今天的费用,美元)。
+- **设置 `AppSettings` / `SetupState`**:新增 `autoProcess`、`autoDailyLimit`(0 不限制,默认)、`autoDailyBudget`(美元,0 不限制,默认 20)、`askCreator`、`systemNotify`;`SetupState` 带 `autoToday`(今天自动处理的个数)和 `costToday`(今天的费用,美元)。
+- **统计 `Stats`**:见 `types/stats.ts`;后端需要事件日志才能汇总(设计文档 7.5)。
 - **事件 `ServerEvent`**:`toast` 事件可带 `system` 类别(`ready` / `needs_you` / `replied` / `new_defect`),有这个字段的才会发系统通知。
 
 ## 接口约定
@@ -62,15 +63,16 @@ src/
 | POST | `/api/defects/:id/continue` | 等待补充时不等了,用现有信息重新判断 |
 | POST | `/api/defects/:id/nudge` | 等待补充时催一下:再 @ 一次,不增加轮次,24 小时内限一次 |
 | POST | `/api/defects/:id/recheck` `accept` | 复核、接受(`accept` 带 `{prefix}`) |
-| POST | `/api/defects/:id/reject` `pass` `reprocess` | 拒绝 `{keepChanges, reason?}`、跳过 `{reason}`、重新处理 |
+| POST | `/api/defects/:id/reject` `pass` `reprocess` | 拒绝 `{keepChanges, category, reason?}`、跳过 `{category, reason?}`(**category 必填**,类别见 `types/defect.ts`)、重新处理 |
 | POST | `/api/defects/:id/open-review` `open-editor` | 用外部 git 客户端 / 代码编辑器打开审核目录 |
+| GET | `/api/stats` | 统计页数据 `?range=7d\|30d\|90d\|all&version=…`,后端按口径汇总后返回 `Stats`(`types/stats.ts`,口径见设计文档 7.5) |
 | GET | `/api/notifications` | 通知列表 |
 | POST | `/api/notifications/read` | 全部标为已读 |
 | GET | `/api/setup` | 首次设置和设置页需要的全部状态(检查结果、设置、工作仓库、今日个数和费用等) |
 | PUT | `/api/settings` | 保存设置(自动保存,每改一项发一次) |
 | POST | `/api/setup/check` `workspace/prepare` `pick-app`、GET `/api/setup/app-icon` | 环境检查、准备专属仓库、选择应用、应用图标 |
 | POST | `/api/sync` | 立即从飞书同步 |
-| GET (SSE) | `/api/events` | 事件流,类型见 `types/events.ts`:`changed`(数据变了,前端重新获取)、`toast`(提示,可带 `system` 类别)、`accept-progress`(接受流程进度) |
+| GET (SSE) | `/api/events` | 事件流,类型见 `types/events.ts`:`changed`(数据变了,前端重新获取)、`toast`(提示,可带 `system` 类别)、`accept-progress`(接受流程进度,第 5 步带 `otaState`:`building` / `waiting` / `merged`,见设计文档第 6 节的 OTA 排队规则) |
 | POST | `/api/dev/*` | 开发调试,只在假接口和开发模式后端提供:`new-defect`、`bulk`、`reset`、`fail`、`needs-info`、`reply`、`timeout`、`next-day` |
 
 出错时返回非 2xx 和 `{message}`,前端会弹出这条中文提示。
