@@ -100,7 +100,7 @@ function AcceptBody({ defect, onClose }: { defect: Defect; onClose: () => void }
         <ul className="flex flex-col gap-0.5">
           {acceptSteps(branch).map((_, i) => (
             <StepRow key={i} index={i} state={i < step ? 'ok' : i === step ? 'fail' : 'todo'}>
-              <Rich text={i === step ? [`${ACCEPT_STEP_NAMES[i]}(失败)`] : acceptStepText(branch, i, step, progress.ota)} />
+              <Rich text={i === step ? [`${ACCEPT_STEP_NAMES[i]}(失败)`] : acceptStepText(branch, i, step, progress.ota, progress.otaState)} />
             </StepRow>
           ))}
         </ul>
@@ -126,7 +126,7 @@ function AcceptBody({ defect, onClose }: { defect: Defect; onClose: () => void }
       <ul className="flex flex-col gap-0.5">
         {acceptSteps(branch).map((_, i) => (
           <StepRow key={i} index={i} state={i < step ? 'ok' : i === step ? 'run' : 'todo'}>
-            <Rich text={acceptStepText(branch, i, step, progress.ota)} />
+            <Rich text={acceptStepText(branch, i, step, progress.ota, progress.otaState)} />
           </StepRow>
         ))}
       </ul>

@@ -1,4 +1,5 @@
 import type { RichText } from '@/types/defect'
+import type { OtaState } from '@/types/events'
 
 /** 接受后系统自动完成的 7 个步骤,与设计文档第 6 节一致。 */
 export const acceptSteps = (branch: string): RichText[] => [
@@ -11,9 +12,17 @@ export const acceptSteps = (branch: string): RichText[] => [
   ['在飞书评论中备注版本号 ', { code: '#{ota_version}' }],
 ]
 
-/** 进行到第 step 步时,第 index 步显示的文字:第 5、7 步完成后带上 OTA 版本号。 */
-export function acceptStepText(branch: string, index: number, step: number, ota?: string): RichText {
-  if (index === 4) return step > 4 && ota ? ['OTA 已完成,版本号 ', { code: ota }] : ['Jenkins 打 OTA 包(预计约 1 分钟)']
+/**
+ * 进行到第 step 步时,第 index 步显示的文字:第 5、7 步完成后带上 OTA 版本号;
+ * 第 5 步(打 OTA 包)正在进行时按 otaState 区分:正在打、排队等待、并入等待中的包。
+ */
+export function acceptStepText(branch: string, index: number, step: number, ota?: string, otaState?: OtaState): RichText {
+  if (index === 4) {
+    if (step > 4 && ota) return ['OTA 已完成,版本号 ', { code: ota }]
+    if (otaState === 'waiting') return ['前面有一个 OTA 在打,已排队等待下一个', ...(ota ? [' (版本 ', { code: `#${ota}` }, ')'] : [])]
+    if (otaState === 'merged') return ['已并入排队中的 OTA,', ...(ota ? ['版本 ', { code: `#${ota}` }, ' '] : []), '会包含这个缺陷']
+    return ['Jenkins 打 OTA 包(预计约 1 分钟)']
+  }
   if (index === 6 && step > 6 && ota) return ['已评论 ', { code: `#${ota}` }]
   return acceptSteps(branch)[index]
 }
