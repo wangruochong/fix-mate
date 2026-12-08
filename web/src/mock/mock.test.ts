@@ -49,10 +49,25 @@ describe('AI 处理推进', () => {
     expect(d(e, 'BUG-2469').state).toBe('analyzing')
     expect(d(e, 'BUG-2469').step).toBe(0)
   })
-  it('生成方案时,还有别的待审核缺陷,就标记待复核', () => {
+  it('方案可能过期:只有和另一个待审核方案改了同一个文件,才标记需要复核', () => {
     const e = make()
     steps(e, 2)
-    expect(d(e, 'BUG-2476').needsRecheck).toBe(true)
+    // BUG-2476 改的是「支付链路」模块的文件,别的待审核方案没碰它,不需要复核
+    expect(d(e, 'BUG-2476').state).toBe('review')
+    expect(d(e, 'BUG-2476').needsRecheck).toBe(false)
+    expect(d(e, 'BUG-2476').fix?.conflicts).toEqual([])
+  })
+  it('两个方案改了同一个文件:后生成的标记需要复核,并写明和谁冲突', () => {
+    const e = blank()
+    const [a, b, , dd] = [e.simulateNewDefect(), e.simulateNewDefect(), e.simulateNewDefect(), e.simulateNewDefect()]
+    steps(e, 3) // a(账号体系改版)进入待审核
+    steps(e, 3) // b(支付链路优化)进入待审核:和 a 不是同一个模块,不冲突
+    expect(d(e, b.id).needsRecheck).toBe(false)
+    steps(e, 1) // 第三个是建议类,被自动跳过
+    steps(e, 3) // dd(账号体系改版)进入待审核:和 a 改了同一个文件
+    expect(d(e, a.id).needsRecheck).toBe(false) // 先生成的不受影响
+    expect(d(e, dd.id).needsRecheck).toBe(true)
+    expect(d(e, dd.id).fix?.conflicts).toEqual([expect.objectContaining({ with: a.id })])
   })
   it('建议类缺陷被 AI 自动跳过', () => {
     const e = blank()

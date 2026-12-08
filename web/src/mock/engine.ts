@@ -1,4 +1,4 @@
-import { isUndone, type Defect, type Fix, type PauseCause, type PauseReason } from '@/types/defect'
+import { isUndone, type Defect, type Fix, type FixConflict, type PauseCause, type PauseReason } from '@/types/defect'
 import type { AppNotification, NotificationKind, ServerEvent, SystemNotifyKind } from '@/types/events'
 import type { DefectList } from '@/types/list'
 import { seedDefects, seedLists, seedPins, type ListRecord } from './seed'
@@ -590,8 +590,10 @@ export class Engine {
       } else if (d.step >= 3) {
         d.state = 'review'
         d.rebased = undefined
-        d.needsRecheck = this.defects.some((x) => x.id !== d.id && x.state === 'review')
         d.fix ??= this.generateFix(d)
+        // 方案可能过期:和另一个待审核的方案改了同一个文件。那个方案一旦被接受,这个方案基于的代码就变了,接受前要先复核
+        d.fix.conflicts = this.overlaps(d)
+        d.needsRecheck = d.fix.conflicts.length > 0
         if (d.needsRecheck) d.cached = { at: this.iso(), baseCommit: 'a3f9c21', text: d.fix.conclusion.map((s) => (typeof s === 'string' ? s : 'code' in s ? s.code : s.bold)).join('') }
         this.notify(`方案已就绪 · ${d.id}`, d.title, 'new', d.id, false, 'ready')
       }
@@ -638,6 +640,14 @@ export class Engine {
 
   hex(n: number) {
     return Array.from({ length: n }, () => Math.floor(this.random() * 16).toString(16)).join('')
+  }
+
+  /** 这个缺陷的方案和其它待审核缺陷的方案改了同一个文件的情况(真实后端按基线提交和改动文件判断)。 */
+  private overlaps(d: Defect): FixConflict[] {
+    const mine = new Set(d.fix?.files.map((f) => f.name))
+    return this.defects
+      .filter((x) => x.id !== d.id && x.state === 'review' && x.fix)
+      .flatMap((x) => x.fix!.files.filter((f) => mine.has(f.name)).map((f) => ({ with: x.id, file: f.name, range: '20–31' })))
   }
 
   private generateFix(d: Defect): Fix {

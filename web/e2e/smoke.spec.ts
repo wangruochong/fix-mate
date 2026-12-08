@@ -167,9 +167,12 @@ test('接受流程:7 步完成后缺陷变为已接受', async ({ page }) => {
   const target = row(page, '弱网下订单提交可能重复扣款')
   await expect(target).toContainText('待审核', { timeout: 20_000 })
   await target.click()
-  // 同清单里还有别的待审核方案,所以它需要先复核
-  await page.getByRole('button', { name: '立即复核' }).click()
-  await expect(page.getByText('复核结果')).toBeVisible({ timeout: 10_000 })
+  // 如果这个方案和别的待审核方案改了同一个文件,要先复核;否则可以直接接受
+  const recheck = page.getByRole('button', { name: '立即复核' })
+  if (await recheck.isVisible()) {
+    await recheck.click()
+    await expect(page.getByText('复核结果')).toBeVisible({ timeout: 10_000 })
+  }
   await page.getByRole('button', { name: '接受并发布' }).click()
   await page.getByRole('button', { name: '确认接受' }).click()
   await expect(page.getByRole('heading', { name: '已接受并发布' })).toBeVisible({ timeout: 20_000 })
