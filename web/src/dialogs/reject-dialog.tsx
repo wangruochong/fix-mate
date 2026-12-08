@@ -1,9 +1,12 @@
 import { useState } from 'react'
 import { actions } from '@/api/actions'
 import { Mono } from '@/components/common/feedback'
+import { CategoryChips } from '@/components/category-chips'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
+import { REJECT_CATEGORIES } from '@/lib/defect'
 import { useUi } from '@/store/ui'
+import type { RejectCategory } from '@/types/defect'
 import { DialogShell } from './dialog-shell'
 import { RadioCard } from './radio-card'
 
@@ -16,6 +19,7 @@ export function RejectDialog() {
 }
 
 function RejectBody({ defectId, onClose }: { defectId: string; onClose: () => void }) {
+  const [category, setCategory] = useState<RejectCategory>()
   const [keep, setKeep] = useState(true)
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
@@ -23,7 +27,7 @@ function RejectBody({ defectId, onClose }: { defectId: string; onClose: () => vo
   const submit = async () => {
     setBusy(true)
     try {
-      await actions.reject(defectId, { keepChanges: keep, reason: reason.trim() || undefined })
+      await actions.reject(defectId, { keepChanges: keep, category: category!, reason: reason.trim() || undefined })
       onClose()
     } catch {
       setBusy(false)
@@ -39,10 +43,11 @@ function RejectBody({ defectId, onClose }: { defectId: string; onClose: () => vo
       footer={
         <>
           <Button variant="outline" onClick={onClose}>取消</Button>
-          <Button variant="danger" disabled={busy} onClick={() => void submit()}>确认拒绝</Button>
+          <Button variant="danger" disabled={!category || busy} onClick={() => void submit()}>确认拒绝</Button>
         </>
       }
     >
+      <CategoryChips label="拒绝原因(必选)" options={REJECT_CATEGORIES} value={category} onChange={setCategory} />
       <RadioCard selected={keep} onSelect={() => setKeep(true)} title="保留 AI 的修改">
         用 <Mono>git cherry-pick -n</Mono> 放入 main 工作区(不提交),方便你在此基础上继续改
       </RadioCard>
@@ -50,7 +55,7 @@ function RejectBody({ defectId, onClose }: { defectId: string; onClose: () => vo
         仅删除临时分支,不改动 main
       </RadioCard>
       <label className="mt-1.5 mb-1.5 block text-[12.5px] text-muted-foreground" htmlFor="reject-reason">
-        拒绝原因(可选)
+        补充说明(可选)
       </label>
       <Textarea
         id="reject-reason"

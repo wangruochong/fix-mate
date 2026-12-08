@@ -1,4 +1,5 @@
-import { isUndone, type Defect, type Fix, type FixConflict, type PauseCause, type PauseReason } from '@/types/defect'
+import { isUndone, type Defect, type Fix, type FixConflict, type PassCategory, type PauseCause, type PauseReason, type RejectCategory } from '@/types/defect'
+import { PASS_CATEGORY_LABEL } from '@/lib/defect'
 import type { AppNotification, NotificationKind, ServerEvent, SystemNotifyKind } from '@/types/events'
 import type { DefectList } from '@/types/list'
 import { MAX_MENTIONS, mentionCount } from '@/lib/work'
@@ -379,20 +380,23 @@ export class Engine {
     this.tick()
   }
 
-  reject(id: string, input: { keepChanges: boolean; reason?: string }) {
+  reject(id: string, input: { keepChanges: boolean; category: RejectCategory; reason?: string }) {
     const d = this.defect(id)
+    if (!input.category) throw new Error('请选择拒绝的原因类别')
     d.state = 'rejected'
-    d.outcome = { kind: 'rejected', keepChanges: input.keepChanges, reason: input.reason?.trim() || undefined }
+    d.outcome = { kind: 'rejected', category: input.category, keepChanges: input.keepChanges, reason: input.reason?.trim() || undefined }
     this.notify(`已拒绝 ${id}`, input.keepChanges ? 'AI 修改已保留到工作区' : 'AI 修改已丢弃', 'skip')
     this.tick()
   }
 
-  pass(id: string, reason: string) {
+  pass(id: string, input: { category: PassCategory; reason?: string }) {
     const d = this.defect(id)
-    if (!reason.trim()) throw new Error('跳过要写原因')
+    if (!input.category) throw new Error('请选择跳过的原因类别')
+    const label = PASS_CATEGORY_LABEL[input.category]
+    const reason = input.reason?.trim() || label
     d.state = 'passed'
-    d.outcome = { kind: 'passed', auto: false, reason: reason.trim() }
-    this.notify(`已跳过 ${id}`, reason.trim(), 'skip')
+    d.outcome = { kind: 'passed', auto: false, category: input.category, reason }
+    this.notify(`已跳过 ${id}`, reason, 'skip')
     this.tick()
   }
 
@@ -526,7 +530,7 @@ export class Engine {
       this.notify(`${w.askedName} 已回复,继续处理 ${id}`, d.title, 'new', id, false, 'replied')
     } else if (mentionCount(w) >= MAX_MENTIONS) {
       d.state = 'passed'
-      d.outcome = { kind: 'passed', auto: true, reason: `已 @ ${MAX_MENTIONS} 次,信息仍然不足,自动跳过。可以直接联系 ${w.askedName} 后再手动重新处理。` }
+      d.outcome = { kind: 'passed', auto: true, category: 'ask_exhausted', reason: `已 @ ${MAX_MENTIONS} 次,信息仍然不足,自动跳过。可以直接联系 ${w.askedName} 后再手动重新处理。` }
       this.notify(`AI 已跳过 ${id}`, `已 @ ${MAX_MENTIONS} 次仍然信息不足`, 'skip', id)
     } else {
       w.round++
@@ -544,7 +548,7 @@ export class Engine {
   simulateTimeout(id: string) {
     const { d } = this.waiting(id)
     d.state = 'passed'
-    d.outcome = { kind: 'passed', auto: true, reason: `等了 ${WAIT_DAYS} 天没有回复,自动跳过。可以联系创建人后再手动重新处理。` }
+    d.outcome = { kind: 'passed', auto: true, category: 'timeout', reason: `等了 ${WAIT_DAYS} 天没有回复,自动跳过。可以联系创建人后再手动重新处理。` }
     this.notify(`AI 已跳过 ${id}`, `等了 ${WAIT_DAYS} 天没人回复`, 'skip', id)
     this.tick()
   }
@@ -594,6 +598,7 @@ export class Engine {
         d.outcome = {
           kind: 'passed',
           auto: true,
+          category: 'ai_unfixable',
           reason: 'AI 判断:这是一条产品体验类建议,没有确定的代码修改目标,已自动跳过。如需处理请手动调整。',
         }
         this.notify(`AI 已跳过 ${d.id}`, '不是可通过改代码解决的确定问题', 'skip', d.id)

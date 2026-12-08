@@ -458,29 +458,54 @@ describe('审核流程', () => {
     expect(d(e, 'BUG-2462')).toMatchObject({ rechecking: false, needsRecheck: false })
     expect(d(e, 'BUG-2462').fix?.recheck).toBeTruthy()
   })
+  it('拒绝必须选原因类别', () => {
+    const e = make()
+    expect(() => e.reject('BUG-2481', { keepChanges: true, category: undefined as never })).toThrow('请选择')
+    expect(d(e, 'BUG-2481').state).toBe('review')
+  })
+  it('跳过的补充说明可选:没写就用类别名当原因', () => {
+    const e = make()
+    e.pass('BUG-2481', { category: 'duplicate_or_fixed' })
+    expect(d(e, 'BUG-2481').outcome).toMatchObject({ kind: 'passed', category: 'duplicate_or_fixed', reason: '重复缺陷或已修复' })
+  })
+  it('系统自动跳过也带类别:AI 判断不是代码问题、已 @ 满 3 次、等了 3 天', () => {
+    const e = blank()
+    e.simulateNewDefect()
+    e.simulateNewDefect()
+    const sug = e.simulateNewDefect() // 建议类
+    steps(e, 3)
+    steps(e, 3)
+    e.step()
+    expect(d(e, sug.id).outcome).toMatchObject({ kind: 'passed', auto: true, category: 'ai_unfixable' })
+    const e2 = blank()
+    const a = e2.simulateNewDefect()
+    e2.simulateNeedsInfo(a.id)
+    e2.simulateTimeout(a.id)
+    expect(d(e2, a.id).outcome).toMatchObject({ category: 'timeout' })
+  })
   it('拒绝可以选择是否保留修改', () => {
     const e = make()
-    e.reject('BUG-2481', { keepChanges: true, reason: '  范围偏大 ' })
-    expect(d(e, 'BUG-2481').outcome).toEqual({ kind: 'rejected', keepChanges: true, reason: '范围偏大' })
+    e.reject('BUG-2481', { keepChanges: true, category: 'too_broad', reason: '  范围偏大 ' })
+    expect(d(e, 'BUG-2481').outcome).toEqual({ kind: 'rejected', category: 'too_broad', keepChanges: true, reason: '范围偏大' })
   })
   it('跳过会记录原因', () => {
     const e = make()
-    e.pass('BUG-2481', '无法复现')
-    expect(d(e, 'BUG-2481').outcome).toEqual({ kind: 'passed', auto: false, reason: '无法复现' })
+    e.pass('BUG-2481', { category: 'cannot_reproduce', reason: '无法复现' })
+    expect(d(e, 'BUG-2481').outcome).toEqual({ kind: 'passed', auto: false, category: 'cannot_reproduce', reason: '无法复现' })
   })
 })
 
 describe('重新处理', () => {
   it('已跳过的缺陷清掉结论后重新排队', () => {
     const e = make()
-    e.pass('BUG-2481', '描述太少')
+    e.pass('BUG-2481', { category: 'unclear_requirement' })
     e.reprocess('BUG-2481')
     expect(d(e, 'BUG-2481').outcome).toBeUndefined()
     expect(['queued', 'analyzing']).toContain(d(e, 'BUG-2481').state)
   })
   it('已拒绝的缺陷也可以重新处理', () => {
     const e = make()
-    e.reject('BUG-2481', { keepChanges: false })
+    e.reject('BUG-2481', { keepChanges: false, category: 'wrong_fix' })
     e.reprocess('BUG-2481')
     expect(d(e, 'BUG-2481').outcome).toBeUndefined()
   })
@@ -666,8 +691,8 @@ describe('信息不足时等待补充', () => {
   })
   it('用户可以跳过等待中的缺陷(要写原因)', () => {
     const { e, id } = asked()
-    expect(() => e.pass(id, '  ')).toThrow()
-    e.pass(id, '不处理了')
+    expect(() => e.pass(id, { category: undefined as never })).toThrow('请选择')
+    e.pass(id, { category: 'later', reason: '不处理了' })
     expect(d(e, id).state).toBe('passed')
   })
   it('创建人就是你自己时不 @,直接转给你手动处理(自己 @ 自己没有意义)', () => {

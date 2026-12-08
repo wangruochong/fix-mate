@@ -1,13 +1,14 @@
 import { useState } from 'react'
 import { actions } from '@/api/actions'
+import { CategoryChips } from '@/components/category-chips'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
+import { PASS_CATEGORIES } from '@/lib/defect'
 import { useUi } from '@/store/ui'
+import type { PassCategory } from '@/types/defect'
 import { DialogShell } from './dialog-shell'
 
-const PRESET_REASONS = ['需求不明确', '无法复现', '不是代码问题', '稍后处理']
-
-/** 跳过:不改任何代码,必须写原因。 */
+/** 跳过:不改任何代码。必须选一个原因类别(统计要汇总),补充说明可选。 */
 export function PassDialog() {
   const dialog = useUi((s) => s.dialog)
   const closeDialog = useUi((s) => s.closeDialog)
@@ -15,14 +16,14 @@ export function PassDialog() {
 }
 
 function PassBody({ defectId, onClose }: { defectId: string; onClose: () => void }) {
+  const [category, setCategory] = useState<PassCategory>()
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
-  const valid = reason.trim().length > 0
 
   const submit = async () => {
     setBusy(true)
     try {
-      await actions.pass(defectId, reason.trim())
+      await actions.pass(defectId, { category: category!, reason: reason.trim() || undefined })
       onClose()
     } catch {
       setBusy(false)
@@ -34,30 +35,19 @@ function PassBody({ defectId, onClose }: { defectId: string; onClose: () => void
       open
       onClose={onClose}
       title={`跳过 ${defectId}`}
-      desc="跳过后不会修改任何代码,请简单备注原因。"
+      desc="跳过后不会修改任何代码。选一个原因,方便之后统计和回头看。"
       footer={
         <>
           <Button variant="outline" onClick={onClose}>取消</Button>
-          <Button disabled={!valid || busy} onClick={() => void submit()}>确认跳过</Button>
+          <Button disabled={!category || busy} onClick={() => void submit()}>确认跳过</Button>
         </>
       }
     >
-      <div className="mb-2.5 flex flex-wrap gap-[7px]">
-        {PRESET_REASONS.map((r) => (
-          <button
-            key={r}
-            type="button"
-            onClick={() => setReason(r)}
-            className="inline-flex h-7 items-center rounded-full border bg-card px-[11px] text-[12.5px] text-muted-foreground transition-colors hover:border-faint"
-          >
-            {r}
-          </button>
-        ))}
-      </div>
+      <CategoryChips label="跳过原因(必选)" options={PASS_CATEGORIES} value={category} onChange={setCategory} />
       <Textarea
         value={reason}
         onChange={(e) => setReason(e.target.value)}
-        placeholder="跳过原因(必填)"
+        placeholder="补充说明(可选)"
         className="h-[84px] resize-none text-[14px]"
       />
     </DialogShell>

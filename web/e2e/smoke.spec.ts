@@ -306,13 +306,33 @@ test('方案可能过期的缺陷必须先复核才能接受', async ({ page }) 
   await expect(page.getByRole('button', { name: '接受并发布' })).toBeEnabled()
 })
 
-test('拒绝和跳过都会记录原因', async ({ page }) => {
+test('拒绝必须选原因类别,补充说明可选;结果里显示类别和说明', async ({ page }) => {
   await row(page, '登录页点击「忘记密码」无响应').click()
   await page.getByRole('button', { name: '拒绝', exact: true }).click()
-  await page.getByPlaceholder('例如:思路对,但改动范围偏大').fill('范围偏大')
-  await page.getByRole('button', { name: '确认拒绝' }).click()
+  const confirm = page.getByRole('button', { name: '确认拒绝' })
+  await expect(confirm).toBeDisabled() // 没选类别不能确认
+  const group = page.getByRole('radiogroup', { name: '拒绝原因(必选)' })
+  for (const name of ['没解决问题', '误解了缺陷描述', '改动范围偏大', '有副作用或引入新问题', '不符合项目规范', '其它']) await expect(group.getByRole('radio', { name })).toBeVisible()
+  await group.getByRole('radio', { name: '改动范围偏大' }).click()
+  await expect(confirm).toBeEnabled()
+  await page.getByPlaceholder('例如:思路对,但改动范围偏大').fill('改了三个无关文件')
+  await confirm.click()
   await expect(page.getByText('已拒绝该方案')).toBeVisible()
-  await expect(page.getByText('范围偏大').first()).toBeVisible()
+  await expect(page.getByText('改动范围偏大').first()).toBeVisible() // 类别标签
+  await expect(page.getByText('改了三个无关文件')).toBeVisible()
+})
+
+test('跳过必须选原因类别,补充说明可选', async ({ page }) => {
+  await row(page, '登录页点击「忘记密码」无响应').click()
+  await page.getByRole('button', { name: '跳过', exact: true }).click()
+  const confirm = page.getByRole('button', { name: '确认跳过' })
+  await expect(confirm).toBeDisabled()
+  const group = page.getByRole('radiogroup', { name: '跳过原因(必选)' })
+  for (const name of ['需求不明确', '无法复现', '不是代码问题', '重复缺陷或已修复', '稍后处理', '其它']) await expect(group.getByRole('radio', { name })).toBeVisible()
+  await group.getByRole('radio', { name: '无法复现' }).click()
+  await confirm.click() // 不写补充说明也可以
+  await expect(page.getByText('已跳过').first()).toBeVisible()
+  await expect(page.getByText('无法复现').first()).toBeVisible()
 })
 
 test('置顶缺陷:追加到置顶列表末尾,在「处理中」里就排在已置顶的缺陷后面', async ({ page }) => {
@@ -508,7 +528,8 @@ test('转给你的缺陷,详情底部有「跳过」和「已处理好,继续」
   const bar = page.locator('.flex-none.border-t')
   await expect(bar.getByRole('button', { name: '已处理好,继续' })).toBeVisible()
   await bar.getByRole('button', { name: '跳过' }).click()
-  await page.getByPlaceholder(/原因/).fill('先不做了')
+  await page.getByRole('radio', { name: '稍后处理' }).click()
+  await page.getByPlaceholder(/补充说明/).fill('先不做了')
   await page.getByRole('button', { name: '确认跳过' }).click()
   await expect(page.getByText('已跳过').first()).toBeVisible()
 })

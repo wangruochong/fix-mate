@@ -1,5 +1,6 @@
 import { notify } from '@/lib/toast'
 import type { AppKind } from './client'
+import type { PassCategory, RejectCategory } from '@/types/defect'
 import type { AppSettings, CheckResult, SetupState } from '@/types/settings'
 import { api } from './client'
 import { queryClient } from './queryClient'
@@ -45,8 +46,8 @@ export const actions = {
   unpinDefect: (id: string) => call(`/defects/${id}/pin`, 'DELETE'),
   recheck: (id: string) => call(`/defects/${id}/recheck`),
   accept: (id: string, prefix = '') => call(`/defects/${id}/accept`, 'POST', { prefix }),
-  reject: (id: string, input: { keepChanges: boolean; reason?: string }) => call(`/defects/${id}/reject`, 'POST', input),
-  pass: (id: string, reason: string) => call(`/defects/${id}/pass`, 'POST', { reason }),
+  reject: (id: string, input: { keepChanges: boolean; category: RejectCategory; reason?: string }) => call(`/defects/${id}/reject`, 'POST', input),
+  pass: (id: string, input: { category: PassCategory; reason?: string }) => call(`/defects/${id}/pass`, 'POST', input),
   reprocess: (id: string) => call(`/defects/${id}/reprocess`, 'POST'),
   /** 等待补充时:不等了,用现有信息重新判断 */
   continueWaiting: (id: string) => call(`/defects/${id}/continue`, 'POST'),

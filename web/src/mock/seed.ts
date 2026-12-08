@@ -212,7 +212,7 @@ export const seedDefects = (): Defect[] => [
     createdAt: ago(hours(28)),
     description: '消息超过 500 条后快速滚动明显掉帧。',
     state: 'rejected',
-    outcome: { kind: 'rejected', keepChanges: true, reason: '思路对但改动范围偏大,保留代码自己再调整' },
+    outcome: { kind: 'rejected', category: 'too_broad', keepChanges: true, reason: '思路对但改动范围偏大,保留代码自己再调整' },
   },
   {
     id: 'SUG-1103',
@@ -226,7 +226,7 @@ export const seedDefects = (): Defect[] => [
     createdAt: ago(days(2)),
     description: '「意见反馈」入口希望文案更明确。',
     state: 'passed',
-    outcome: { kind: 'passed', auto: false, reason: '需求描述不明确,需先和产品确认文案。' },
+    outcome: { kind: 'passed', auto: false, category: 'unclear_requirement', reason: '需求描述不明确,需先和产品确认文案。' },
   },
   {
     id: 'BUG-2431',

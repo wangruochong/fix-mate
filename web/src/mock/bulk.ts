@@ -44,8 +44,8 @@ export function fakeDefects(n: number, startId = 5000): Defect[] {
       state,
     }
     if (state === 'accepted') d.outcome = { kind: 'accepted', ota: `3.7.2.${faker.number.int({ min: 2000, max: 2399 })}`, commit: faker.git.commitSha({ length: 7 }) }
-    if (state === 'rejected') d.outcome = { kind: 'rejected', keepChanges: faker.datatype.boolean() }
-    if (state === 'passed') d.outcome = { kind: 'passed', auto: false, reason: '需求描述不明确,需先和产品确认。' }
+    if (state === 'rejected') d.outcome = { kind: 'rejected', category: faker.helpers.arrayElement(['wrong_fix', 'too_broad', 'side_effect', 'style', 'other'] as const), keepChanges: faker.datatype.boolean() }
+    if (state === 'passed') d.outcome = { kind: 'passed', auto: false, category: 'unclear_requirement', reason: '需求描述不明确,需先和产品确认。' }
     if (state === 'paused') {
       d.step = 2
       d.pause = { cause: 'user', at: new Date().toISOString() }

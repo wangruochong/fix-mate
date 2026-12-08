@@ -2,6 +2,7 @@ import { delay, http, HttpResponse, sse } from 'msw'
 import { fakeDefects } from './bulk'
 import { engine } from './engine'
 import * as setup from './setup'
+import type { PassCategory, RejectCategory } from '@/types/defect'
 import type { AppSettings } from '@/types/settings'
 
 /** 模拟网络延迟,让加载状态也能被看到。 */
@@ -93,7 +94,7 @@ export const handlers = [
   http.post('*/api/defects/:id/recheck', ({ params }) => run(() => engine.recheck(String(params.id)))),
   http.post('*/api/defects/:id/accept', ({ params }) => run(() => engine.accept(String(params.id)))), // 假接口不模拟提交信息
   http.post('*/api/defects/:id/reject', async ({ params, request }) => {
-    const body = (await request.json()) as { keepChanges: boolean; reason?: string }
+    const body = (await request.json()) as { keepChanges: boolean; category: RejectCategory; reason?: string }
     return run(() => engine.reject(String(params.id), body))
   }),
   http.get('*/api/setup/app-icon', () => new HttpResponse(PLACEHOLDER_ICON, { headers: { 'Content-Type': 'image/png' } })), // 假接口没有真实的应用图标,给一个 1 像素的占位
@@ -103,8 +104,8 @@ export const handlers = [
   http.post('*/api/defects/:id/open-editor', () => run(() => undefined)),
   http.post('*/api/defects/:id/reprocess', ({ params }) => run(() => engine.reprocess(String(params.id)))),
   http.post('*/api/defects/:id/pass', async ({ params, request }) => {
-    const body = (await request.json()) as { reason: string }
-    return run(() => engine.pass(String(params.id), body.reason))
+    const body = (await request.json()) as { category: PassCategory; reason?: string }
+    return run(() => engine.pass(String(params.id), body))
   }),
 
   /* 等待补充 */

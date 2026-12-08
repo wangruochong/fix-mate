@@ -1,4 +1,4 @@
-import type { Defect, DefectState, DefectType, Priority } from '@/types/defect'
+import type { Defect, DefectState, DefectType, PassCategory, Priority, RejectCategory } from '@/types/defect'
 import type { DefectList } from '@/types/list'
 
 export const STATE_LABEL: Record<DefectState, string> = {
@@ -24,6 +24,36 @@ export function stateLabel(d: Pick<Defect, 'state' | 'pause'>) {
 
 /** 转给你的缺陷,「继续」按钮的文字:信息不足是去补充信息,出错是去处理问题。 */
 export const continueLabel = (d: Pick<Defect, 'pause'>) => (d.pause?.reason === 'needs_info' ? '已补充好,继续' : '已处理好,继续')
+
+/** 拒绝方案时可选的原因类别(顺序即界面顺序)。前两个故意分开:没解决问题是 AI 能力的问题,误解了描述是输入的问题,改进办法不同。 */
+export const REJECT_CATEGORIES: { key: RejectCategory; label: string; hint: string }[] = [
+  { key: 'wrong_fix', label: '没解决问题', hint: '根因判断错了,或修了但问题还在' },
+  { key: 'misread', label: '误解了缺陷描述', hint: '描述有歧义,AI 理解偏了' },
+  { key: 'too_broad', label: '改动范围偏大', hint: '改了不相关的代码,或改得太多' },
+  { key: 'side_effect', label: '有副作用或引入新问题', hint: '会影响别的功能或有风险' },
+  { key: 'style', label: '不符合项目规范', hint: '命名、结构、风格不对' },
+  { key: 'other', label: '其它', hint: '以上都不是,请补充说明' },
+]
+
+/** 用户跳过时可选的原因类别。 */
+export const PASS_CATEGORIES: { key: PassCategory; label: string }[] = [
+  { key: 'unclear_requirement', label: '需求不明确' },
+  { key: 'cannot_reproduce', label: '无法复现' },
+  { key: 'not_code', label: '不是代码问题' },
+  { key: 'duplicate_or_fixed', label: '重复缺陷或已修复' },
+  { key: 'later', label: '稍后处理' },
+  { key: 'other', label: '其它' },
+]
+
+/** 所有跳过类别的显示名(含系统自动跳过的几种),统计页用。 */
+export const PASS_CATEGORY_LABEL: Record<PassCategory, string> = {
+  ...Object.fromEntries(PASS_CATEGORIES.map((c) => [c.key, c.label])),
+  ai_unfixable: 'AI 判断不是改代码能解决的',
+  ask_exhausted: '已 @ 满 3 次信息仍不足',
+  timeout: '等了 3 天没人回复',
+} as Record<PassCategory, string>
+
+export const REJECT_CATEGORY_LABEL = Object.fromEntries(REJECT_CATEGORIES.map((c) => [c.key, c.label])) as Record<RejectCategory, string>
 
 /** AI 处理的四个步骤,最后一步是等待用户审核。 */
 export const STEPS = ['判断是否可修复', '基于 main 建临时分支', '修改代码并提交', '等待你审核'] as const

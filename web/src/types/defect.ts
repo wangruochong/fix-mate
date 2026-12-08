@@ -120,10 +120,28 @@ export interface WaitInfo {
   thread: WaitMessage[]
 }
 
+/** 拒绝方案的原因类别(单选、必选)。统计页按它汇总:每一类对应不同的改进方向。 */
+export type RejectCategory = 'wrong_fix' | 'misread' | 'too_broad' | 'side_effect' | 'style' | 'other'
+
+/**
+ * 跳过的原因类别。用户跳过时选前六个之一(单选、必选);后三个是系统自动跳过时用的:
+ * ai_unfixable AI 判断不是改代码能解决的;ask_exhausted 已 @ 满 3 次信息仍不足;timeout 等了 3 天没人回复。
+ */
+export type PassCategory =
+  | 'unclear_requirement'
+  | 'cannot_reproduce'
+  | 'not_code'
+  | 'duplicate_or_fixed'
+  | 'later'
+  | 'other'
+  | 'ai_unfixable'
+  | 'ask_exhausted'
+  | 'timeout'
+
 export type Outcome =
   | { kind: 'accepted'; ota: string; commit: string }
-  | { kind: 'rejected'; keepChanges: boolean; reason?: string }
-  | { kind: 'passed'; auto: boolean; reason: string }
+  | { kind: 'rejected'; category: RejectCategory; keepChanges: boolean; reason?: string }
+  | { kind: 'passed'; auto: boolean; category: PassCategory; reason: string }
 
 /** 接受流程卡在了哪一步。缺陷仍是待审核,用户再点接受会从这一步继续,已完成的步骤不会重做。 */
 export interface AcceptError {

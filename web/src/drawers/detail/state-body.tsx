@@ -7,7 +7,7 @@ import { Stepper } from '@/components/common/stepper'
 import { Tag } from '@/components/common/tag'
 import { Button } from '@/components/ui/button'
 import { ACCEPT_STEP_NAMES } from '@/lib/accept'
-import { continueLabel, STEPS } from '@/lib/defect'
+import { continueLabel, PASS_CATEGORY_LABEL, REJECT_CATEGORY_LABEL, STEPS } from '@/lib/defect'
 import { partialResult } from '@/lib/detail'
 import { MAX_MENTIONS, mentionCount, queuePosition } from '@/lib/work'
 import { clock, timeAgo } from '@/lib/format'
@@ -106,6 +106,7 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
           <CardTitle icon={SkipForward}>
             已跳过
             {defect.outcome?.kind === 'passed' && defect.outcome.auto && <Tag tone="soft">自动跳过</Tag>}
+            {defect.outcome?.kind === 'passed' && <Tag>{PASS_CATEGORY_LABEL[defect.outcome.category]}</Tag>}
           </CardTitle>
           <p className="opacity-90">{defect.outcome?.kind === 'passed' ? defect.outcome.reason : ''}</p>
         </Card>
@@ -115,8 +116,11 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
       const o = defect.outcome?.kind === 'rejected' ? defect.outcome : undefined
       return (
         <Card>
-          <CardTitle icon={X}>已拒绝该方案</CardTitle>
-          <p className="opacity-90">{o?.reason || '未填写原因'}</p>
+          <CardTitle icon={X}>
+            已拒绝该方案
+            {o && <Tag tone="bad">{REJECT_CATEGORY_LABEL[o.category]}</Tag>}
+          </CardTitle>
+          <p className="opacity-90">{o?.reason || '没有补充说明'}</p>
           <div className="mt-3.5 flex flex-wrap gap-2.5">
             <Tag tone={o?.keepChanges ? 'good' : 'gray'}>{o?.keepChanges ? '已保留 AI 修改' : '已丢弃 AI 修改'}</Tag>
           </div>
