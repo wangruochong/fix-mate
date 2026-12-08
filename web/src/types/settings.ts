@@ -35,7 +35,7 @@ export interface AppSettings {
   editorApp: string
   /** 新缺陷到达后自动排队处理(只修到待审核,接受仍由用户确认)。会自动调用 Claude 产生费用 */
   autoProcess: boolean
-  /** 每天最多自动开始处理多少个新缺陷,用完后留在队列里,第二天继续 */
+  /** 每天最多自动开始处理多少个新缺陷,用完后留在队列里,第二天继续。0 表示不限制(默认,发版周一天可能来几十个,以花费上限为主) */
   autoDailyLimit: number
   /** 每天最多花费多少钱(美元);到了上限和个数用完一样,新缺陷留在队列里第二天继续。0 表示不限制。置顶和手动继续的不受限制 */
   autoDailyBudget: number

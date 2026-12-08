@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button'
 import { ACCEPT_STEP_NAMES } from '@/lib/accept'
 import { continueLabel, STEPS } from '@/lib/defect'
 import { partialResult } from '@/lib/detail'
-import { queuePosition } from '@/lib/work'
+import { MAX_MENTIONS, mentionCount, queuePosition } from '@/lib/work'
 import { clock, timeAgo } from '@/lib/format'
 import { cn } from 'cn'
 import type { Defect, WaitInfo } from '@/types/defect'
@@ -213,7 +213,7 @@ function WaitingCard({ wait: w }: { wait: WaitInfo }) {
           ))}
         </ol>
         <Note>
-          已等 {timeAgo(w.askedAt)} · 上次检查评论 {timeAgo(w.lastCheckedAt)} · {deadline.getMonth() + 1} 月 {deadline.getDate()} 日前没有回复,将自动跳过
+          已等 {timeAgo(w.askedAt)} · 已 @ {mentionCount(w)}/{MAX_MENTIONS} 次(提问和催一下合计,满 {MAX_MENTIONS} 次仍不足会自动跳过) · 上次检查评论 {timeAgo(w.lastCheckedAt)} · {deadline.getMonth() + 1} 月 {deadline.getDate()} 日前没有回复,将自动跳过
         </Note>
       </Card>
       <Card>

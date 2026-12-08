@@ -18,8 +18,8 @@ const defaults: AppSettings = {
   diffTool: '',
   editorApp: '',
   autoProcess: true,
-  autoDailyLimit: 10,
-  autoDailyBudget: 10,
+  autoDailyLimit: 0,
+  autoDailyBudget: 20,
   askCreator: true,
   notifyNewDefect: true,
   systemNotify: true,
@@ -69,7 +69,7 @@ export function setupState(): SetupState {
 
 export function saveSettings(next: AppSettings, opts: { jenkinsToken?: string; clearJenkinsToken?: boolean }) {
   if (next.pollSeconds < 1) throw new Error('同步间隔不能少于 1 秒')
-  if (next.autoDailyLimit < 1) throw new Error('每天最多自动处理的个数不能少于 1')
+  if (next.autoDailyLimit < 0) throw new Error('每天最多自动处理的个数不能是负数(0 表示不限制)')
   if (next.autoDailyBudget < 0) throw new Error('每天最多花费不能是负数(0 表示不限制)')
   settings = { ...next }
   engine.setAutoProcess(next.autoProcess)

@@ -1,6 +1,7 @@
 import { isUndone, type Defect, type Fix, type FixConflict, type PauseCause, type PauseReason } from '@/types/defect'
 import type { AppNotification, NotificationKind, ServerEvent, SystemNotifyKind } from '@/types/events'
 import type { DefectList } from '@/types/list'
+import { MAX_MENTIONS, mentionCount } from '@/lib/work'
 import { seedDefects, seedLists, seedPins, type ListRecord } from './seed'
 
 /** AI 每推进一步的间隔。 */
@@ -58,9 +59,10 @@ export class Engine {
   private now: () => number
   private blank: boolean
   private autoOn = true
-  private autoLimit = 10
+  /** 每天最多自动开始处理几个,0 表示不限制(发版周一天可能来几十个,所以默认不限制,以花费上限为主) */
+  private autoLimit = 0
   /** 每天最多花费(美元),0 表示不限制 */
-  private autoBudget = 10
+  private autoBudget = 20
   private autoToday = 0
   /** 今天已花的费用(美元) */
   private costToday = 0
@@ -209,7 +211,7 @@ export class Engine {
   }
 
   setAutoDailyLimit(n: number) {
-    this.autoLimit = Math.max(1, Math.floor(n))
+    this.autoLimit = Math.max(0, Math.floor(n))
     this.tick()
   }
 
@@ -511,7 +513,7 @@ export class Engine {
     return `信息还不够,请补充:${questions.map((q, i) => `${i + 1}. ${q}`).join(' ')}`
   }
 
-  /** 模拟对方在评论区回复。enough=false 表示回复了但信息仍不够,再问一轮;问满 3 轮转为已跳过。 */
+  /** 模拟对方在评论区回复。enough=false 表示回复了但信息仍不够,再问一轮;已经 @ 满 3 次(提问和催一下合计)就转为已跳过。 */
   simulateReply(id: string, enough: boolean) {
     const { d, w } = this.waiting(id)
     const at = this.iso()
@@ -522,10 +524,10 @@ export class Engine {
       d.step = 0
       this.forced.add(id)
       this.notify(`${w.askedName} 已回复,继续处理 ${id}`, d.title, 'new', id, false, 'replied')
-    } else if (w.round >= w.maxRounds) {
+    } else if (mentionCount(w) >= MAX_MENTIONS) {
       d.state = 'passed'
-      d.outcome = { kind: 'passed', auto: true, reason: `已问了 ${w.maxRounds} 轮,信息仍然不足,自动跳过。可以直接联系 ${w.askedName} 后再手动重新处理。` }
-      this.notify(`AI 已跳过 ${id}`, `问满 ${w.maxRounds} 轮仍然信息不足`, 'skip', id)
+      d.outcome = { kind: 'passed', auto: true, reason: `已 @ ${MAX_MENTIONS} 次,信息仍然不足,自动跳过。可以直接联系 ${w.askedName} 后再手动重新处理。` }
+      this.notify(`AI 已跳过 ${id}`, `已 @ ${MAX_MENTIONS} 次仍然信息不足`, 'skip', id)
     } else {
       w.round++
       const questions = ASK_POOL[Math.min(w.round - 1, ASK_POOL.length - 1)]
@@ -557,9 +559,10 @@ export class Engine {
     this.tick()
   }
 
-  /** 催一下:再 @ 一次,不增加轮次;24 小时内只能催一次。 */
+  /** 催一下:再 @ 一次,不增加轮次,但算一次 @(一个缺陷最多 @ 3 次);24 小时内只能催一次。 */
   nudge(id: string) {
     const { w } = this.waiting(id)
+    if (mentionCount(w) >= MAX_MENTIONS) throw new Error(`已 @ 过 ${MAX_MENTIONS} 次,不能再催了`)
     const last = this.nudgedAt.get(id)
     if (last !== undefined && this.now() - last < NUDGE_GAP) throw new Error('24 小时内只能催一次')
     this.nudgedAt.set(id, this.now())
@@ -613,7 +616,7 @@ export class Engine {
     if (d.state === 'paused') return d.pause?.cause === 'preempted' // 被让位的会自动恢复;用户暂停的要手动继续
     if (d.state !== 'queued') return false
     if (this.forced.has(d.id) || this.pinOf(d)) return true
-    return this.autoOn && this.autoToday < this.autoLimit && (this.autoBudget === 0 || this.costToday < this.autoBudget)
+    return this.autoOn && (this.autoLimit === 0 || this.autoToday < this.autoLimit) && (this.autoBudget === 0 || this.costToday < this.autoBudget)
   }
 
   /**

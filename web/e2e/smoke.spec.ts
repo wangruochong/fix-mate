@@ -497,7 +497,7 @@ test('待审核详情的信息顺序:缺陷描述 → AI 怎么理解 → 改了
 
 test('费用:顶部显示今天花了多少钱,详情里显示这个缺陷花了多少钱', async ({ page }, testInfo) => {
   mockOnly(testInfo)
-  await expect(page.getByRole('button', { name: /自动处理已开启 · 今天 \d+\/10 · \$\d+\.\d\d/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /自动处理已开启 · 今天 \d+ 个 · \$\d+\.\d\d\/\$20\.00/ })).toBeVisible()
   await row(page, '登录页点击「忘记密码」无响应').click()
   await expect(page.getByText('花费 $0.42')).toBeVisible()
 })
@@ -580,8 +580,8 @@ test('设置里的「自动处理」:总开关、每天上限、信息不足时 
   await expect(page.getByRole('heading', { name: '自动处理' })).toBeVisible()
   const sw = page.getByRole('switch', { name: '自动处理新缺陷' })
   await expect(sw).toHaveAttribute('aria-checked', 'true')
-  await expect(page.getByLabel(/每天最多自动处理/)).toHaveValue('10')
-  await expect(page.getByLabel(/每天最多花费/)).toHaveValue('10') // 个数和花费任何一个用完,新缺陷就留在队列里
+  await expect(page.getByLabel(/每天最多自动处理/)).toHaveValue('0') // 默认不限制,发版周一天可能来几十个
+  await expect(page.getByLabel(/每天最多花费/)).toHaveValue('20') // 个数和花费任何一个用完,新缺陷就留在队列里
   await page.getByLabel(/每天最多花费/).fill('3')
   await page.getByLabel(/每天最多花费/).blur()
   await expect(page.getByLabel(/每天最多花费/)).toHaveValue('3')

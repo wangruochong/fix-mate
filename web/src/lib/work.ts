@@ -1,5 +1,5 @@
 import { STEPS } from '@/lib/defect'
-import type { Defect } from '@/types/defect'
+import type { Defect, WaitInfo } from '@/types/defect'
 import type { DefectList } from '@/types/list'
 
 /** 缺陷页分组:需要你处理、处理中、等对方回复、已处理。 */
@@ -16,6 +16,12 @@ export interface DefectGroups {
 
 /** 这个缺陷现在是不是在等你:待审核,或转给你的已暂停(给置顶缺陷让位的会自动恢复,不算)。 */
 const waitsForYou = (d: Defect) => d.state === 'review' || (d.state === 'paused' && d.pause?.cause !== 'preempted')
+
+/** 一个缺陷最多 @ 几次(AI 在评论区发的提问和催一下合计)。超过按「信息仍不足」处理:转为已跳过并写明原因。 */
+export const MAX_MENTIONS = 3
+
+/** AI 已经在这个缺陷的评论区 @ 过几次(提问 + 催一下),从对话记录里数出来。 */
+export const mentionCount = (w: Pick<WaitInfo, 'thread'>) => w.thread.filter((m) => m.who === 'ai').length
 
 /** 是不是在处理顺序里:处理中、排队中、给置顶缺陷让位的已暂停。等待补充和转给你的不在,它们不会被轮到。 */
 const inQueue = (d: Defect) => d.state === 'analyzing' || d.state === 'queued' || (d.state === 'paused' && d.pause?.cause === 'preempted')

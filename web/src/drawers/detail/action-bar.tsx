@@ -4,6 +4,7 @@ import { actions } from '@/api/actions'
 import { Button } from '@/components/ui/button'
 import { continueLabel, isFinal, STEPS } from '@/lib/defect'
 import { nextReviewFor } from '@/lib/detail'
+import { MAX_MENTIONS, mentionCount } from '@/lib/work'
 import { useUi } from '@/store/ui'
 import { OpenButton } from './open-button'
 import type { Defect } from '@/types/defect'
@@ -174,7 +175,12 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
             <SkipForward />
             跳过
           </Button>
-          <Button variant="outline" onClick={() => void actions.nudge(id).catch(() => {})}>
+          <Button
+            variant="outline"
+            disabled={!!defect.wait && mentionCount(defect.wait) >= MAX_MENTIONS}
+            title={defect.wait && mentionCount(defect.wait) >= MAX_MENTIONS ? `已 @ 过 ${MAX_MENTIONS} 次,不能再催了` : '再 @ 一次催一下(24 小时内限一次,算一次 @)'}
+            onClick={() => void actions.nudge(id).catch(() => {})}
+          >
             <BellRing />
             催一下
           </Button>

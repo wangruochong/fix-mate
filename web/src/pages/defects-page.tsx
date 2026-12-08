@@ -338,7 +338,7 @@ export function DefectsPage() {
           className={cn('inline-flex h-8 flex-none items-center gap-1.5 rounded-md px-2.5 text-[12.5px] hover:bg-primary-soft', autoOn ? 'bg-subtle text-muted-foreground' : 'bg-warning-soft text-warning')}
         >
           <Zap className="size-3.5" />
-          {autoOn ? `自动处理已开启 · 今天 ${setup?.autoToday ?? 0}/${settings?.autoDailyLimit ?? 10} · ${formatCost(setup?.costToday ?? 0)}${settings?.autoDailyBudget ? `/${formatCost(settings.autoDailyBudget)}` : ''}` : `自动处理已关闭 · 今天已花 ${formatCost(setup?.costToday ?? 0)}`}
+          {autoOn ? `自动处理已开启 · 今天 ${setup?.autoToday ?? 0}${settings?.autoDailyLimit ? `/${settings.autoDailyLimit}` : ''} 个 · ${formatCost(setup?.costToday ?? 0)}${settings?.autoDailyBudget ? `/${formatCost(settings.autoDailyBudget)}` : ''}` : `自动处理已关闭 · 今天已花 ${formatCost(setup?.costToday ?? 0)}`}
         </button>
         <ListFilter lists={lists} defects={defects} current={filter} undone={undone} />
       </div>

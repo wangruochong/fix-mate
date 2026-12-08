@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { Defect } from '@/types/defect'
 import type { ServerEvent } from '@/types/events'
 import type { DefectList } from '@/types/list'
+import { mentionCount } from '@/lib/work'
 import { Engine, engine } from './engine'
 import { handlers } from './handlers'
 
@@ -609,14 +610,14 @@ describe('信息不足时等待补充', () => {
     expect(d(e, id).wait!.round).toBe(2)
     expect(d(e, id).wait!.thread.map((m) => m.who)).toEqual(['ai', 'human', 'ai'])
   })
-  it('问满 3 轮仍然不够,转为已跳过并写明原因', () => {
+  it('已经 @ 满 3 次仍然不够,转为已跳过并写明原因', () => {
     const { e, id } = asked()
     e.simulateReply(id, false)
     e.simulateReply(id, false)
     e.simulateReply(id, false)
     expect(d(e, id).state).toBe('passed')
     expect(d(e, id).outcome).toMatchObject({ kind: 'passed', auto: true })
-    expect((d(e, id).outcome as { reason: string }).reason).toContain('3 轮')
+    expect((d(e, id).outcome as { reason: string }).reason).toContain('3 次')
   })
   it('等了 3 天没人回复,转为已跳过并写明原因', () => {
     const { e, id } = asked()
@@ -641,6 +642,27 @@ describe('信息不足时等待补充', () => {
     expect(d(e, id).wait!.round).toBe(1)
     expect(d(e, id).wait!.thread.filter((m) => m.who === 'ai')).toHaveLength(2)
     expect(() => e.nudge(id)).toThrow('24 小时')
+  })
+  it('催一下也算一次 @:一个缺陷最多 @ 3 次(提问和催一下合计)', () => {
+    let t = Date.parse('2026-12-01T09:00:00Z')
+    const e = new Engine({ random: () => 0.5, blank: true, now: () => t })
+    const nd = e.simulateNewDefect()
+    e.simulateNeedsInfo(nd.id) // 第 1 次
+    e.simulateReply(nd.id, false) // 又问一轮:第 2 次
+    t += 25 * 3600_000
+    e.nudge(nd.id) // 催一下:第 3 次
+    expect(mentionCount(d(e, nd.id).wait!)).toBe(3)
+    t += 25 * 3600_000
+    expect(() => e.nudge(nd.id)).toThrow('不能再催了')
+    e.simulateReply(nd.id, false) // 回复了仍不够,已经 @ 满 3 次,不再问
+    expect(d(e, nd.id).state).toBe('passed')
+    expect((d(e, nd.id).outcome as { reason: string }).reason).toContain('3 次')
+  })
+  it('自动处理的个数上限默认不限制,花费上限默认 $20', () => {
+    const e = blank()
+    expect(e.getAutoStatus()).toMatchObject({ limit: 0, budget: 20 })
+    for (let i = 0; i < 15; i++) e.simulateNewDefect()
+    expect(e.getDefects().filter((x) => x.state === 'analyzing')).toHaveLength(1) // 没有个数限制,但一次只处理一个
   })
   it('用户可以跳过等待中的缺陷(要写原因)', () => {
     const { e, id } = asked()

@@ -167,13 +167,13 @@ function SettingsForm({ setup }: { setup: SetupState }) {
           below={
             saved.autoProcess && (
               <div className="grid grid-cols-2 gap-3">
-                <LabeledField label={`每天最多自动处理(个)· 今天已处理 ${setup.autoToday} 个`}>
-                  <AutoSaveInput className={fieldClass} type="number" min="1" step="1" value={String(saved.autoDailyLimit)} onSave={(v) => saveInline({ autoDailyLimit: num(v) }).then(() => {})} />
+                <LabeledField label={`每天最多自动处理(个,0 表示不限制)· 今天已处理 ${setup.autoToday} 个`}>
+                  <AutoSaveInput className={fieldClass} type="number" min="0" step="1" value={String(saved.autoDailyLimit)} onSave={(v) => saveInline({ autoDailyLimit: num(v) }).then(() => {})} />
                 </LabeledField>
                 <LabeledField label={`每天最多花费(美元,0 表示不限制)· 今天已花 ${formatCost(setup.costToday)}`}>
                   <AutoSaveInput className={fieldClass} type="number" min="0" step="1" value={String(saved.autoDailyBudget)} onSave={(v) => saveInline({ autoDailyBudget: num(v) }).then(() => {})} />
                 </LabeledField>
-                <p className="col-span-2 text-xs text-muted-foreground">个数或花费任何一个用完,新缺陷就留在队列里,第二天继续。你置顶的、手动点继续的缺陷不受这两个限制。单个缺陷的费用上限在下面「改代码」里。</p>
+                <p className="col-span-2 text-xs text-muted-foreground">个数或花费任何一个用完(设为 0 就是不限制),新缺陷就留在队列里,第二天继续。发版周一天可能来几十个,建议主要靠花费上限。你置顶的、手动点继续的缺陷不受这两个限制。单个缺陷的费用上限在下面「改代码」里。</p>
               </div>
             )
           }
