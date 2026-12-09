@@ -17,7 +17,7 @@ class Settings:
     seed: bool = False
     #: 监听地址。只监听本机,不要改成 0.0.0.0
     host: str = "127.0.0.1"
-    port: int = 8000
+    port: int = 8787
     #: 执行器:graph 是真正的 LangGraph 引擎;stub 是定时器模拟(不碰 git,只用于早期演示和测试)
     engine: str = "graph"
     #: 前端构建产物所在目录。存在时由后端直接提供页面,一个进程就能用

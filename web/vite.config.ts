@@ -8,7 +8,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     // 把 /api 转发给后端(演示模式或真实模式都是真后端)
-    proxy: { '/api': process.env.VITE_BACKEND_URL ?? 'http://127.0.0.1:8000' },
+    proxy: { '/api': process.env.VITE_BACKEND_URL ?? 'http://127.0.0.1:8787' },
   },
   resolve: {
     alias: { '@': path.resolve(import.meta.dirname, 'src') },

@@ -12,7 +12,7 @@ React 19 + TypeScript + Vite + Tailwind 4 + shadcn/ui。设计见 `../docs/desig
 ```bash
 npm install
 ./fixmate -d            # 在仓库根目录:演示模式;前端源码有改动时启动会自动重新构建
-npm run dev        # 只起 vite,/api 转发给后端(VITE_BACKEND_URL,默认 http://127.0.0.1:8000),后端要另外启动
+npm run dev        # 只起 vite,/api 转发给后端(VITE_BACKEND_URL,默认 http://127.0.0.1:8787),后端要另外启动
 npm test           # 单元测试(纯逻辑)
 npm run e2e        # 端到端测试(自动启动 vite 和演示模式的后端,需先 npx playwright install chromium)
 npm run build      # 正式构建

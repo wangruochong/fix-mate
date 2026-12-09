@@ -21,7 +21,7 @@ if [ "$usage" = 1 ]; then
   exit 0
 fi
 
-port="${FIXMATE_PORT:-8000}"
+port="${FIXMATE_PORT:-8787}"
 if [ "$demo" = 1 ]; then
   export FIXMATE_ENV=dev
   export FIXMATE_DATA_DIR="${FIXMATE_DATA_DIR:-$HOME/.fixmate-demo}"

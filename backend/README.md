@@ -23,12 +23,12 @@ Jenkins 的 Token 保存在系统钥匙串里,不进业务库,也不会出现在
 **开发模式**(假的飞书和 Jenkins,AI 改代码默认也是假的;自动创建一个沙盒 git 仓库,不碰任何真实项目,所以不需要首次设置):
 
 ```bash
-FIXMATE_ENV=dev uv run fix-mate          # http://127.0.0.1:8000
+FIXMATE_ENV=dev uv run fix-mate          # http://127.0.0.1:8787
 # 另开一个终端启动前端,连这个后端:
 cd ../web && npm run dev
 ```
 
-先在 `web/` 里 `npm run build` 的话,后端会直接提供页面,**一个进程就够了**:打开 http://127.0.0.1:8000。
+先在 `web/` 里 `npm run build` 的话,后端会直接提供页面,**一个进程就够了**:打开 http://127.0.0.1:8787。
 
 **用真正的 Claude Code 在真实项目上试用**(会花钱,每个缺陷有费用上限):不加 `FIXMATE_ENV=dev` 直接启动,按首次启动页的引导完成设置即可。
 
@@ -53,7 +53,7 @@ uv run fix-mate
 | `FIXMATE_SANDBOX` | `1` | 设为 `0` 时开发模式也不用沙盒,可以体验首次设置的流程 |
 | `FIXMATE_POLL_SECONDS` | dev 下 3,否则 60 | 从飞书拉取新缺陷的间隔(秒) |
 | `FIXMATE_SEED` | dev 下为 1 | 数据库为空时是否灌入演示数据 |
-| `FIXMATE_HOST` / `FIXMATE_PORT` | `127.0.0.1` / `8000` | 监听地址。**只监听本机,不要改成 0.0.0.0** |
+| `FIXMATE_HOST` / `FIXMATE_PORT` | `127.0.0.1` / `8787` | 监听地址。**只监听本机,不要改成 0.0.0.0** |
 | `FIXMATE_WEB_DIR` | `../web/dist` | 前端构建产物目录 |
 | `FIXMATE_CLAUDE_MODEL` | 默认模型 | 例如 `haiku`(便宜,适合试用) |
 | `FIXMATE_CLAUDE_ASSESS_BUDGET` / `_FIX_BUDGET` | `0.5` / `3.0` | 判断、改代码各自的费用上限(美元) |

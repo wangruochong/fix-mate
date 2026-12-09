@@ -45,7 +45,7 @@ class DesktopNotifier:
         platform: str | None = None,
         which: Callable[[str], str | None] = shutil.which,
     ):
-        """base_url:本服务的地址(如 http://127.0.0.1:8000),点击通知时用它打开页面。"""
+        """base_url:本服务的地址(如 http://127.0.0.1:8787),点击通知时用它打开页面。"""
         self._base_url = base_url.rstrip("/")
         self._run = runner
         self._platform = platform
