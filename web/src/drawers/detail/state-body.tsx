@@ -27,10 +27,16 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
           {defect.acceptError && (
             <Card tone="warn">
               <CardTitle icon={AlertTriangle}>
-                接受卡在了第 {defect.acceptError.step + 1} 步「{ACCEPT_STEP_NAMES[defect.acceptError.step]}」
+                {defect.acceptError.step < 0
+                  ? '接受前的检查没通过'
+                  : `接受卡在了第 ${defect.acceptError.step + 1} 步「${ACCEPT_STEP_NAMES[defect.acceptError.step]}」`}
               </CardTitle>
               <p className="opacity-90">{defect.acceptError.message}</p>
-              <Note>前面已完成的步骤不会重做。点「重试接受」会从这一步继续。</Note>
+              <Note>
+                {defect.acceptError.step < 0
+                  ? '还没有做任何改动(没有 push、没有打包)。按上面的提示处理好后,点「重试接受」。'
+                  : '前面已完成的步骤不会重做。点「重试接受」会从这一步继续。'}
+              </Note>
             </Card>
           )}
           {defect.needsRecheck && <RecheckCard defect={defect} />}

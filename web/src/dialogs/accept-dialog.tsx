@@ -101,7 +101,7 @@ function AcceptBody({ defect, onClose }: { defect: Defect; onClose: () => void }
       <DialogShell
         open
         onClose={done}
-        title={`接受 ${defect.id} 卡在了第 ${step + 1} 步`}
+        title={step < 0 ? `接受 ${defect.id} 前的检查没通过` : `接受 ${defect.id} 卡在了第 ${step + 1} 步`}
         desc={progress.error}
         footer={
           <>
@@ -117,7 +117,11 @@ function AcceptBody({ defect, onClose }: { defect: Defect; onClose: () => void }
             </StepRow>
           ))}
         </ul>
-        <Note>已完成的步骤不会重做。如果失败的是「打 OTA 包」或「飞书评论」,请先确认它是否已经生效,再重试。</Note>
+        <Note>
+          {step < 0
+            ? '还没有做任何改动(没有 push、没有打包)。按上面的提示处理好后,点「重试接受」。'
+            : '已完成的步骤不会重做。如果失败的是「打 OTA 包」或「飞书评论」,请先确认它是否已经生效,再重试。'}
+        </Note>
       </DialogShell>
     )
   }

@@ -16,7 +16,7 @@ def settings(*projects: JenkinsProject, **kw) -> AppSettings:
     return AppSettings(jenkins_url=BASE, jenkins_user="bot", jenkins_projects=list(projects), **kw)
 
 
-ANDROID = JenkinsProject(key="android", job="android-ota")
+ANDROID = JenkinsProject(key="android", job="android-ota", commit_param="COMMIT")
 IOS = JenkinsProject(key="ios", job="mobile/ios ota", commit_param="GIT_COMMIT")
 
 

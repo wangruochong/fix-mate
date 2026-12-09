@@ -230,7 +230,7 @@ Outcome = Annotated[Accepted | Rejected | Passed, Field(discriminator="kind")]
 class AcceptError(ApiModel):
     """接受流程卡在了哪一步。缺陷仍是「待审核」,用户再点接受会从这一步继续,已完成的步骤不会重做。"""
 
-    #: 失败的步骤,从 0 开始(共 7 步)
+    #: 失败的步骤,从 0 开始(共 7 步);-1 表示接受前的检查没通过(还没做任何改动)
     step: int
     message: str
 

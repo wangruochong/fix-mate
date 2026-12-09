@@ -31,7 +31,7 @@ export function IntegrationRows({ setup, onboarding = false }: { setup: SetupSta
     if (!projectsChanged(rows, saved.jenkinsProjects)) return
     await saveInline({ jenkinsProjects: savableProjects(rows) })
   }
-  const addProject = () => setProjectRows([...projectRows, { key: '', job: '', commitParam: 'COMMIT' }])
+  const addProject = () => setProjectRows([...projectRows, { key: '', job: '', commitParam: '' }])
   const removeProject = (index: number) => void saveProjects(projectRows.filter((_, i) => i !== index))
   const sync = async () => {
     setSyncing(true)

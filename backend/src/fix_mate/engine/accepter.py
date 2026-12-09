@@ -6,7 +6,7 @@ from fix_mate.adapters.git import commit_message
 from fix_mate.domain.models import Defect
 from fix_mate.engine.accept_graph import ACCEPT_STEPS, NODE_NAMES, AcceptNeedsCheck, AcceptNodes, build_accept_graph
 from fix_mate.engine.external import AcceptProgressStore, Feishu, Jenkins, Workspace
-from fix_mate.engine.ports import AcceptFailed, AcceptProgress, AcceptResult
+from fix_mate.engine.ports import PRECHECK_STEP, AcceptFailed, AcceptProgress, AcceptResult
 
 _STEP_OF_NODE = {name: index for index, name in enumerate(NODE_NAMES)}
 _BUILD_STEP = _STEP_OF_NODE["build_ota"]
@@ -45,7 +45,7 @@ class GraphAccepter:
                 self._jenkins.check_project(defect.project)
                 await self._feishu.check_writable(defect.id)
             except Exception as e:
-                raise AcceptFailed(step, str(e)) from e
+                raise AcceptFailed(PRECHECK_STEP, str(e)) from e
 
         try:
             async for event in self._graph.astream(

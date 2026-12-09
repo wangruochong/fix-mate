@@ -23,7 +23,7 @@ class JenkinsProject(ApiModel):
     #: 打 OTA 的 job;放在文件夹里时写 folder/job
     job: str
     #: 触发构建时,提交号用哪个构建参数传。留空表示不传:job 自己拉最新代码,参数用 job 的默认值
-    commit_param: str = "COMMIT"
+    commit_param: str = ""
 
 
 class AppSettings(ApiModel):

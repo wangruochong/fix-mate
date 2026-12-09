@@ -255,7 +255,7 @@ class TestRealFeishuWithoutLogin:
             await _until(_accept_error(client, "BUG-2481"))
             assert repos.origin_main() == origin_before  # 没有 push
             defect = (await client.get("/api/defects/BUG-2481")).json()
-            assert defect["state"] == "review" and defect["acceptError"]["step"] == 0
+            assert defect["state"] == "review" and defect["acceptError"]["step"] == -1
             assert "meegle" in defect["acceptError"]["message"]  # 说明了原因
 
     async def test_manual_sync_explains_the_problem(self, tmp_path, repos):

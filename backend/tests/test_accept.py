@@ -87,7 +87,7 @@ async def test_an_unknown_project_fails_before_anything_is_pushed(acc):
     origin_before = acc.repos.origin_main()
     with pytest.raises(AcceptFailed, match="项目「web」还没有配置") as failed:
         await acc.accept()
-    assert failed.value.step == 0 and acc.repos.origin_main() == origin_before
+    assert failed.value.step == -1 and acc.repos.origin_main() == origin_before
 
 
 @pytest.mark.parametrize("failing", ["fetch", "push", "build_ota", "mark_resolved", "comment"])
