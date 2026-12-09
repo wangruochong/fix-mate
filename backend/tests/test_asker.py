@@ -206,7 +206,7 @@ class TestHandOffToYou:
     async def test_the_comment_cannot_be_posted(self, aw):
         aw.feishu.failures["comment_mentioning"] = RuntimeError("飞书不可用")
         d = await self.handed_off(aw, "在飞书评论区 @ 王梅 失败:飞书不可用")
-        assert "飞书不可用" not in d.pause.note  # 原因在提示里,备注只说怎么办
+        assert "没有 @ 创建人:在飞书评论区 @ 王梅 失败:飞书不可用" in d.pause.note  # 原因也写在备注里,详情里看得到
 
     async def test_you_continue_it_yourself_and_it_is_assessed_again(self, aw):
         aw.settings.ask_creator = False

@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from fix_mate.adapters.feishu import FeishuError, FeishuProject, _build_query, decide_project
+from fix_mate.adapters.feishu import FeishuError, FeishuProject, _build_query, _mention_comment, decide_project
 from fix_mate.adapters.shell import CommandNotFound, CommandResult, CommandTimeout
 
 SPACE = "658a7b2fd64ac0c13e4b6cf8"
@@ -984,6 +984,13 @@ class TestCommentMentioning:
         content = option(fake.args_of("comment add")[0], "--content")
         assert content.count("<!--") == 1 and "别人" in content.split("-->", 1)[1]  # 标记没了,文字还在
 
+    async def test_a_bare_numeric_lark_user_id_gets_the_prefix_the_docs_use(self):
+        """真实飞书的 user search 返回纯数字的 lark_user_id;@ 的 id 必须带前缀,否则飞书报 userKey cross tenant。"""
+        user = {**USER, "lark_user_id": 7366075140104257564}
+        content = _mention_comment(user, "请补充")
+        meta = json.loads(content[content.index("<!-- mention:") + len("<!-- mention:") : content.index(" -->")])
+        assert meta["id"] == "lark_user_id_7366075140104257564"
+
     async def test_without_a_lark_user_id_it_falls_back_to_a_plain_at(self):
         user = {k: v for k, v in USER.items() if k != "lark_user_id"}
         _, fake = await self.post(user=user)
@@ -1086,3 +1093,12 @@ class TestFetchThread:
         )
         found = await feishu(fake).fetch_comments("BUG-7062131562")
         assert [c.content for c in found] == ["有用"]
+
+
+def test_a_failure_reports_only_the_message_not_the_whole_json_with_logid():
+    from fix_mate.adapters.feishu import _explain_failure
+    from fix_mate.adapters.shell import CommandResult
+
+    out = '{"data": null, "error": {"code": "SERVER_CALL_FAILED", "message": "error=ErrCrossTenant,cross tenant"}, "meta": {"logid": "x"}}'
+    text = _explain_failure(CommandResult(1, out, ""))
+    assert text == "飞书操作失败:error=ErrCrossTenant,cross tenant" and "logid" not in text

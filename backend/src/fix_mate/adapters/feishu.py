@@ -550,8 +550,8 @@ def _markup_safe(text: str) -> str:
 
 
 def _mention_comment(user: dict[str, Any], text: str) -> str:
-    """带 @ 的评论内容。**未经真实飞书验证**,格式取自 meegle 技能文档里的富文本 markdown 语法:
-    `@名字<!-- mention:{"id":<lark_user_id>,"cn_name":..,"en_name":..,"email":..,"blockType":"AT_USER_BLOCK"} -->`,
+    """带 @ 的评论内容。格式取自 meegle 技能文档里的富文本 markdown 语法(id 要带 `lark_user_id_` 前缀,见下):
+    `@名字<!-- mention:{"id":"lark_user_id_<数字>","cn_name":..,"en_name":..,"email":..,"blockType":..} -->`,
     名字和注释之间不能有空格。没有 lark_user_id 就退化成普通的 `@名字`(文档说纯 @ 名字也可接受)。
     """
     cn = _markup_safe(str(user.get("name_cn") or user.get("name_en") or "")).strip()
@@ -560,8 +560,12 @@ def _mention_comment(user: dict[str, Any], text: str) -> str:
     lark_id = user.get("lark_user_id")
     if not lark_id:
         return f"{OWN_COMMENT_MARK}\n@{cn} {body}"
+    # `user search` 返回的 lark_user_id 是纯数字,而文档示例里 @ 用的 id 带 `lark_user_id_` 前缀;
+    # 真实环境里直接用纯数字会被飞书拒绝(ErrCrossTenant: userKey cross tenant)
+    raw_id = str(lark_id)
+    mention_id = raw_id if raw_id.startswith("lark_user_id_") else f"lark_user_id_{raw_id}"
     meta = {
-        "id": _markup_safe(str(lark_id)),
+        "id": _markup_safe(mention_id),
         "cn_name": cn,
         "en_name": en,
         "email": _markup_safe(str(user.get("email") or "")),
@@ -803,4 +807,15 @@ def _explain_failure(result: CommandResult) -> str:
         return "meegle 的登录已失效。请在终端重新运行:meegle auth login --host project.feishu.cn"
     if "unreachable" in lower or "timeout" in lower:
         return "连不上飞书。请检查网络后重试。"
-    return f"飞书操作失败:{text[:300] or f'退出码 {result.code}'}"
+    return f"飞书操作失败:{_error_message(text) or text[:300] or f'退出码 {result.code}'}"
+
+
+def _error_message(text: str) -> str:
+    """meegle 失败时输出 `{"error": {"code", "message"}}`:只取里面的说明,别把整段 JSON(含 logid)给用户看。"""
+    try:
+        error = json.loads(text).get("error")
+    except (ValueError, AttributeError):
+        return ""
+    if not isinstance(error, dict):
+        return ""
+    return str(error.get("message") or error.get("code") or "")[:300]

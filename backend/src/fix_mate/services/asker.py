@@ -149,7 +149,8 @@ class Asker:
         return None
 
     def _hand_off(self, defect: Defect, questions: list[str], why: str) -> None:
-        note = "信息不足,需要你自己补充或确认后再继续。AI 想问的:" + " ".join(
+        # 为什么没有 @ 创建人也写进说明里:通知一闪就没了,用户在详情里要能看到原因
+        note = f"信息不足,需要你自己补充或确认后再继续(没有 @ 创建人:{why})。AI 想问的:" + " ".join(
             f"{i}. {q}" for i, q in enumerate(questions, 1)
         )
         self._scheduler.hand_off(defect, "needs_info", note)
