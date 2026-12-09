@@ -295,20 +295,21 @@ class FeishuProject:
         return defects
 
     async def _fill_creators(self, project: str, defects: list[Defect]) -> None:
-        """补上每个缺陷的创建人(userkey 和姓名)。**未经真实飞书验证**:创建人取自 `workitem get` 返回的
-        `work_item_attribute.create_by`。查询结果里没有这一列,所以每个缺陷要多查一次;创建人不会变,查到的缓存起来。
+        """补上每个缺陷的创建人(userkey 和姓名)。创建人取自 `workitem get` 返回的
+        `work_item_attribute.create_by`(真实返回是 `{"key": userkey, "name": 姓名}`,姓名也在里面)。
+        查询结果里没有这一列,所以每个缺陷要多查一次;创建人不会变,查到的缓存起来。
 
         创建人只用来「@ 他」,拿不到不是错误:缺陷照常导入(创建人留空),信息不足时会转给用户处理。
         """
         for defect in defects:
             if defect.id not in self._creators:
                 try:
-                    key = await self._creator_key(project, _feishu_id(defect.id))
+                    found = await self._creator(project, _feishu_id(defect.id))
                 except FeishuError as e:
                     log.warning("读取 %s 的创建人失败:%s", defect.id, e)
                     continue
-                if key:
-                    self._creators[defect.id] = (key, None)
+                if found:
+                    self._creators[defect.id] = found
         missing = {c[0] for c in self._creators.values() if c[1] is None}
         names = await self._user_names(missing) if missing else {}
         for defect_id, (key, name) in list(self._creators.items()):
@@ -318,13 +319,17 @@ class FeishuProject:
             if found := self._creators.get(defect.id):
                 defect.creator_key, defect.creator_name = found[0], found[1]
 
-    async def _creator_key(self, project: str, work_item: str) -> str | None:
-        """创建人的 userkey。**未经真实飞书验证**:`workitem get` 的结果里取 `work_item_attribute.create_by`。"""
+    async def _creator(self, project: str, work_item: str) -> tuple[str, str | None] | None:
+        """创建人的 (userkey, 姓名)。真实飞书的 `create_by` 是 `{"key": ..., "name": ...}`;
+        也兼容直接是 userkey 字符串的情况(姓名之后用 user search 补)。"""
         args = ["workitem", "get", "--work-item-id", work_item, "--project-key", project]
         detail = await self._call([*args, "--fields", '["create_by"]'])
         attribute = detail.get("work_item_attribute") if isinstance(detail, dict) else None
-        key = attribute.get("create_by") if isinstance(attribute, dict) else None
-        return str(key) if key else None
+        raw = attribute.get("create_by") if isinstance(attribute, dict) else None
+        if isinstance(raw, dict):
+            key, name = raw.get("key"), raw.get("name")
+            return (str(key), str(name) if name else None) if key else None
+        return (str(raw), None) if raw else None
 
     async def _query_all(self, project: str, mql: str) -> list[dict[str, Any]]:
         """执行查询并分页取全。首查带总数和 session_id,翻页只传 session_id 和页码(官方用法)。"""

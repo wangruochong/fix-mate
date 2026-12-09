@@ -796,8 +796,10 @@ class TestComment:
 CREATOR = "u7"
 
 
-def creator_detail(key=CREATOR):
-    return {"work_item_attribute": {"create_by": key, "work_item_name": "x"}}
+def creator_detail(key=CREATOR, name=None):
+    """真实飞书的 create_by 是 {"key", "name"}(用真实环境验证过);name 为 None 时模拟只有 userkey 的旧写法。"""
+    create_by = {"key": key, "name": name} if name else key
+    return {"work_item_attribute": {"create_by": create_by, "work_item_name": "x"}}
 
 
 def with_creator(key=CREATOR, **extra):
@@ -830,6 +832,20 @@ class TestCreator:
         assert call[-2:] == ["--format", "json"]
         search = fake.args_of("user search")[0]
         assert search[2:4] == ["--user-keys", CREATOR]
+
+    async def test_the_real_create_by_shape_carries_the_name_so_no_user_search_is_needed(self):
+        fake = FakeMeegle(
+            **{
+                "workitem get": lambda args: (
+                    ok(creator_detail(CREATOR, "张德宁"))
+                    if "create_by" in option(args, "--fields")
+                    else ok(story_detail(["TP1"]))
+                )
+            }
+        )
+        [d] = await feishu(fake).fetch_assigned()
+        assert (d.creator_key, d.creator_name) == (CREATOR, "张德宁")
+        assert fake.args_of("user search") == []
 
     async def test_reporter_is_untouched_and_the_creator_is_a_separate_thing(self):
         [d] = await feishu(with_creator()).fetch_assigned()
