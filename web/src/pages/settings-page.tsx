@@ -1,6 +1,6 @@
-import { Bell, BellRing, Bot, Code2, FolderOpen, GitCompare, MessageCircleQuestion, MessageSquare, Plus, RefreshCw, Rocket, Trash2, User, Zap } from 'lucide-react'
+import { Bell, BellRing, Bot, Code2, FolderOpen, GitCompare, MessageCircleQuestion, User, Zap } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { notify } from '@/lib/toast'
 import { actions } from '@/api/actions'
 import { appIconUrl, type AppKind } from '@/api/client'
@@ -11,26 +11,17 @@ import { requestNotificationPermission } from '@/lib/notify'
 import { Switch } from '@/components/common/switch'
 import { PageContainer, PageHeader } from '@/components/page'
 import { Button } from '@/components/ui/button'
-import { appName, isAppPath, timeAgo } from '@/lib/format'
-import { projectsChanged, savableProjects } from '@/lib/settings'
+import { appName, isAppPath } from '@/lib/format'
 import { useUi } from '@/store/ui'
-import type { AppSettings, JenkinsProject, SetupState } from '@/types/settings'
+import type { AppSettings, SetupState } from '@/types/settings'
 import { AutoSaveInput, useSaveSetting } from './settings/auto-save'
 import { useAppSetting } from './settings/use-app-setting'
 import { ConfirmAppDialog } from './settings/confirm-app-dialog'
-import { CheckRow, fieldClass, Section, SectionTitle, SettingRow, StatusTag } from './settings/parts'
+import { CheckRow, fieldClass, LabeledField, Section, SectionTitle, SettingRow } from './settings/parts'
+import { IntegrationRows } from './settings/integrations'
 import { ProjectSection } from './settings/project-section'
 
 const selectClass = `${fieldClass} rounded-md border border-input`
-
-function LabeledField({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <label className="flex flex-col gap-1.5 text-xs text-muted-foreground">
-      {label}
-      {children}
-    </label>
-  )
-}
 
 /**
  * 一个「用哪个应用」设置的「已选值」(外部 diff 工具、代码编辑器共用):一个和输入框同类外观的容器,
@@ -103,7 +94,6 @@ export function SettingsPage() {
 }
 
 function SettingsForm({ setup }: { setup: SetupState }) {
-  const [syncing, setSyncing] = useState(false)
   const save = useSaveSetting(setup) // 弹窗式提示失败原因(下拉、按钮、开关没有地方就地显示)
   const saveInline = useSaveSetting(setup, { quiet: true }) // 输入框自己就地显示原因,不再弹一遍
   const saved = setup.settings
@@ -111,31 +101,9 @@ function SettingsForm({ setup }: { setup: SetupState }) {
   // 保存失败时原因已经由 actions 弹出提示,输入框自己也会标红并保留用户输入的值
   const num = (value: string) => (value === '' || Number.isNaN(Number(value)) ? 0 : Number(value))
 
-  // Jenkins 项目:新增的空行只留在页面上,标识和 job 都填了才一起保存(后端要求每个项目都有这两项)
-  const [projectRows, setProjectRows] = useState<JenkinsProject[]>(saved.jenkinsProjects)
-  useEffect(() => setProjectRows(saved.jenkinsProjects), [saved.jenkinsProjects])
-  const saveProjects = async (rows: JenkinsProject[]) => {
-    setProjectRows(rows)
-    if (!projectsChanged(rows, saved.jenkinsProjects)) return
-    await saveInline({ jenkinsProjects: savableProjects(rows) })
-  }
-  const addProject = () => setProjectRows([...projectRows, { key: '', job: '', commitParam: 'COMMIT' }])
-  const removeProject = (index: number) => void saveProjects(projectRows.filter((_, i) => i !== index))
-
   // 「用哪个应用」的两个设置(外部 diff 工具、代码编辑器)用同一套选择、确认、保存逻辑
   const diffTool = useAppSetting('diff', 'diffTool', save)
   const editor = useAppSetting('editor', 'editorApp', save)
-  const sync = async () => {
-    setSyncing(true)
-    try {
-      const { added } = await actions.syncNow()
-      notify.success(added ? `同步到 ${added} 个新缺陷` : '已是最新,没有新缺陷')
-    } catch {
-      // 失败原因已经由 actions 弹出提示
-    } finally {
-      setSyncing(false)
-    }
-  }
   const toggle = (patch: Partial<AppSettings>) => void save(patch).catch(() => {})
   // 打开系统通知时请求浏览器授权;被拒绝或不支持时说清楚怎么办(开关仍然保存,授权后马上生效)
   const askPermission = async () => {
@@ -145,7 +113,7 @@ function SettingsForm({ setup }: { setup: SetupState }) {
   }
 
   const dev = setup.mode === 'dev'
-  const { checks, sync: syncStatus } = setup
+  const { checks } = setup
 
   return (
     <PageContainer className="max-w-[760px]">
@@ -235,7 +203,7 @@ function SettingsForm({ setup }: { setup: SetupState }) {
               path={saved.diffTool}
               picking={diffTool.picking}
               onPick={() => void diffTool.pick()}
-              onClear={() => void diffTool.use('')}
+              onClear={() => void diffTool.apply('')}
             />
           }
         />
@@ -250,7 +218,7 @@ function SettingsForm({ setup }: { setup: SetupState }) {
               path={saved.editorApp}
               picking={editor.picking}
               onPick={() => void editor.pick()}
-              onClear={() => void editor.use('')}
+              onClear={() => void editor.apply('')}
             />
           }
         />
@@ -258,89 +226,7 @@ function SettingsForm({ setup }: { setup: SetupState }) {
 
       <SectionTitle>飞书和 Jenkins</SectionTitle>
       <Section>
-        <SettingRow
-          icon={MessageSquare}
-          title="飞书"
-          desc={
-            syncStatus.connected
-              ? syncStatus.lastError
-                ? `上次同步失败:${syncStatus.lastError}`
-                : syncStatus.lastSyncAt
-                  ? `上次同步:${timeAgo(syncStatus.lastSyncAt)}`
-                  : '还没有同步过'
-              : checks.feishu.status === 'failed'
-                ? checks.feishu.detail
-                : '拉取分配给你的缺陷、回写状态与评论。通过飞书项目的官方命令行 meegle 登录,FixMate 不保存你的令牌。'
-          }
-          tone={syncStatus.lastError || checks.feishu.status === 'failed' ? 'bad' : undefined}
-          below={
-            <div className="flex flex-wrap gap-3">
-              <LabeledField label="飞书空间(名称或 key)">
-                <AutoSaveInput className={`${fieldClass} w-56`} value={saved.feishuSpace} onSave={(v) => saveInline({ feishuSpace: v }).then(() => {})} placeholder="TP项目管理" />
-              </LabeledField>
-              <LabeledField label="同步间隔(秒)">
-                <AutoSaveInput className={`${fieldClass} w-40`} type="number" min="1" value={String(saved.pollSeconds)} onSave={(v) => saveInline({ pollSeconds: num(v) }).then(() => {})} />
-              </LabeledField>
-            </div>
-          }
-        >
-          <StatusTag status={checks.feishu.status} />
-          <Button size="sm" variant="outline" disabled={!syncStatus.connected || syncing} onClick={() => void sync()}>
-            {syncing ? <Spinner className="size-3.5" /> : <RefreshCw />}
-            立即同步
-          </Button>
-        </SettingRow>
-        <SettingRow
-          icon={Rocket}
-          title="Jenkins 打包"
-          desc={
-            checks.jenkins.status === 'ok' || checks.jenkins.status === 'failed'
-              ? checks.jenkins.detail
-              : '接受方案并 push 后,触发对应项目的 job 打 OTA,用构建的显示名作为版本号。不同项目可以用不同的 job。'
-          }
-          tone={checks.jenkins.status === 'failed' ? 'bad' : undefined}
-          below={
-            <div className="grid grid-cols-2 gap-3">
-              <LabeledField label="Jenkins 地址">
-                <AutoSaveInput className={fieldClass} value={saved.jenkinsUrl} onSave={(v) => saveInline({ jenkinsUrl: v }).then(() => {})} placeholder="https://jenkins.example.com" />
-              </LabeledField>
-              <LabeledField label="用户名(可选,不需要登录就留空)">
-                <AutoSaveInput className={fieldClass} value={saved.jenkinsUser} onSave={(v) => saveInline({ jenkinsUser: v }).then(() => {})} />
-              </LabeledField>
-              <LabeledField label={setup.hasJenkinsToken ? 'API Token(已保存到系统钥匙串,填新的会替换)' : 'API Token(可选,会保存到系统钥匙串)'}>
-                <AutoSaveInput className={fieldClass} type="password" value="" clearOnSave onSave={(v) => saveInline({}, { jenkinsToken: v }).then(() => {})} placeholder={setup.hasJenkinsToken ? '••••••••' : ''} autoComplete="off" />
-              </LabeledField>
-              {setup.hasJenkinsToken && (
-                <div>
-                  <Button size="sm" variant="ghost" onClick={() => void save({}, { clearJenkinsToken: true }).catch(() => {})}>
-                    删除已保存的 Token
-                  </Button>
-                </div>
-              )}
-              <div className="col-span-2 flex flex-col gap-2">
-                <span className="text-xs text-muted-foreground">项目与 job(项目标识要和飞书里的项目名一致,可以和 job 名不同;提交号参数留空表示不传,由 job 自己拉最新代码;只配置一个项目时,没有标明项目的缺陷用它)</span>
-                {projectRows.map((p, i) => (
-                  <div key={i} className="grid grid-cols-[1fr_1.4fr_1fr_auto] items-center gap-2">
-                    <AutoSaveInput className={fieldClass} value={p.key} onSave={(v) => saveProjects(projectRows.map((r, j) => (j === i ? { ...r, key: v } : r)))} placeholder="项目标识" aria-label="项目标识" />
-                    <AutoSaveInput className={fieldClass} value={p.job} onSave={(v) => saveProjects(projectRows.map((r, j) => (j === i ? { ...r, job: v } : r)))} placeholder="Job 名称,如 android-ota" aria-label="Job 名称" />
-                    <AutoSaveInput className={fieldClass} value={p.commitParam} onSave={(v) => saveProjects(projectRows.map((r, j) => (j === i ? { ...r, commitParam: v } : r)))} placeholder="提交号参数(可选)" aria-label="提交号参数" />
-                    <Button size="icon" variant="ghost" aria-label="删除这个项目" onClick={() => removeProject(i)}>
-                      <Trash2 />
-                    </Button>
-                  </div>
-                ))}
-                <div>
-                  <Button size="sm" variant="outline" onClick={addProject}>
-                    <Plus />
-                    添加项目
-                  </Button>
-                </div>
-              </div>
-            </div>
-          }
-        >
-          <StatusTag status={checks.jenkins.status} />
-        </SettingRow>
+        <IntegrationRows setup={setup} />
       </Section>
 
       <SectionTitle>通知</SectionTitle>
@@ -371,6 +257,15 @@ function SettingsForm({ setup }: { setup: SetupState }) {
 }
 
 /** 首次启动页:把必要的环境检查列成清单,全部通过才能开始使用。 */
+/** 「开始使用」还不能点时,说清楚还缺什么。 */
+function missingText(setup: SetupState) {
+  const missing: string[] = []
+  if (setup.checks.git.status !== 'ok') missing.push('Git 身份')
+  if (setup.settings.fixer === 'claude' && setup.checks.claude.status !== 'ok') missing.push('Claude Code 登录')
+  if (setup.workspace.status !== 'ready') missing.push('项目(填写项目根目录并点「保存并准备」)')
+  return missing.length ? `还需要:${missing.join('、')}` : '正在检查,请稍候'
+}
+
 export function OnboardPage() {
   const setup = useSetup().data
   const go = useUi((s) => s.go)
@@ -391,15 +286,13 @@ export function OnboardPage() {
         <CheckRow icon={User} title="1. Git 身份" check={checks.git} onRecheck={() => actions.runCheck('git')} />
         {needClaude && <CheckRow icon={Bot} title="2. Claude Code" check={checks.claude} onRecheck={() => actions.runCheck('claude')} />}
         <ProjectSection setup={setup} />
-        <SettingRow icon={MessageSquare} title="飞书和 Jenkins" desc="还没有接入,可以先使用。接入前能让 AI 修复并审核,暂时不能接受方案。">
-          <StatusTag status="not_connected" />
-        </SettingRow>
+        <IntegrationRows setup={setup} onboarding />
       </Section>
       <div className="text-center">
         <Button size="lg" disabled={!setup.ready} onClick={() => go('work')}>
           开始使用
         </Button>
-        {!setup.ready && <p className="mt-2 text-xs text-muted-foreground">需要先通过上面的检查</p>}
+        {!setup.ready && <p className="mt-2 text-xs text-muted-foreground">{missingText(setup)}</p>}
       </div>
     </PageContainer>
   )

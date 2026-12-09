@@ -17,7 +17,7 @@ export function useAppSetting(
   const [picking, setPicking] = useState(false)
   const [pending, setPending] = useState<string | null>(null)
 
-  const use = async (path: string) => {
+  const apply = async (path: string) => {
     try {
       await save({ [field]: path })
     } catch {
@@ -29,7 +29,7 @@ export function useAppSetting(
     try {
       const { path, known } = await actions.pickApp(kind)
       if (!path) return
-      if (known) await use(path)
+      if (known) await apply(path)
       else setPending(path) // 不认识的应用:问一句,确认了才保存
     } catch {
       // 失败原因已经由 actions 弹出提示
@@ -41,11 +41,11 @@ export function useAppSetting(
     picking,
     pending,
     pick,
-    use,
+    apply,
     confirm: () => {
       const path = pending
       setPending(null)
-      if (path) void use(path)
+      if (path) void apply(path)
     },
     cancel: () => setPending(null),
   }

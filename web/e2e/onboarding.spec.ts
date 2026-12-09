@@ -38,6 +38,18 @@ test('从零开始:检查、准备专属仓库、开始使用、保存设置、�
   await expect(page.getByRole('button', { name: '开始使用' })).toBeDisabled()
   await expect(page.locator('nav')).toHaveCount(0) // 没有侧边栏,也没有请求缺陷和清单
 
+  await expect(page.getByText(/还需要:.*项目/)).toBeVisible() // 灰着的按钮说明还缺什么
+
+  // 1b. 飞书和 Jenkins 在引导页就能填,不用先开始使用;填完立即保存
+  await page.getByLabel('飞书空间(名称或 key)').fill('TP项目管理测试')
+  await page.getByLabel('飞书空间(名称或 key)').blur()
+  await expect(page.getByLabel('已保存', { exact: true })).toBeVisible()
+  await page.getByPlaceholder('https://jenkins.example.com').fill('https://onboard.example.com')
+  await page.getByPlaceholder('https://jenkins.example.com').blur()
+  await page.reload()
+  await expect(page.getByPlaceholder('https://jenkins.example.com')).toHaveValue('https://onboard.example.com')
+  await expect(page.getByLabel('飞书空间(名称或 key)')).toHaveValue('TP项目管理测试')
+
   // 2. 填项目根目录和主分支,保存并准备专属仓库(在后台进行,完成后显示「已就绪」)
   await page.getByLabel('项目根目录').fill(project)
   await page.getByLabel('主分支').fill('main')
