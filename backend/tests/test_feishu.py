@@ -613,7 +613,8 @@ def users(**names):
     """假的 user search:{userkey: 姓名}。按请求里的 key 返回对应的人,查不到的不返回。"""
 
     def respond(args):
-        asked = [a for a in args[args.index("--user-keys") + 1 :] if not a.startswith("-")]
+        # 和真实的 meegle 一样:多个 key 必须用逗号连成一个参数,写成多个参数只会查第一个
+        asked = args[args.index("--user-keys") + 1].split(",")
         return ok([{"user_key": k, "name_cn": names[k]} for k in asked if k in names])
 
     return respond

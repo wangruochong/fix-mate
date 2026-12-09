@@ -432,7 +432,8 @@ class FeishuProject:
         keys = sorted(user_keys)
         for start in range(0, len(keys), 20):  # 飞书一次最多查 20 个
             try:
-                data = await self._call(["user", "search", "--user-keys", *keys[start : start + 20]])
+                # 多个 key 要用逗号连成一个参数:分开写成多个参数时,真实的 meegle 只查第一个(用真实环境验证过)
+                data = await self._call(["user", "search", "--user-keys", ",".join(keys[start : start + 20])])
             except FeishuError:
                 continue
             for u in data if isinstance(data, list) else _items(data):
