@@ -414,3 +414,32 @@ class TestAuthorOnEveryFixMateCommit:
         (prepared.path / "a.txt").write_text("line1\nFIXED\nline3\n")
         done = await repos.workspace.finish("BUG-1", "fix: BUG-1")
         assert self.who(repos.clone, done.commit).startswith("FixMate|FixMate|")  # 夹具的身份,没有被覆盖
+
+
+class TestCheckoutForAssess:
+    """判断用的目录:取远端最新,停在主分支最新提交上(游离 HEAD),不碰主工作区。"""
+
+    @staticmethod
+    def with_assess(repos):
+        from fix_mate.adapters.git import GitWorkspace
+
+        assess = repos.clone.parent / "assess"
+        return GitWorkspace(repos.clone, repos.clone.parent / "worktrees", env=IDENTITY, assess_dir=assess), assess
+
+    async def test_it_fetches_and_shows_the_latest_remote_main_even_if_the_main_checkout_is_behind(self, repos):
+        workspace, assess = self.with_assess(repos)
+        repos.colleague_commit("new.txt", "新内容\n", "同事的新提交")  # 远端前进了,专属仓库的主工作区还没动
+        path = await workspace.checkout_for_assess()
+        assert path == assess and (assess / "new.txt").read_text() == "新内容\n"
+        assert not (repos.clone / "new.txt").exists()  # 主工作区没被改动
+        assert run(assess, "rev-parse", "HEAD") == repos.origin_main()
+
+    async def test_the_second_call_moves_the_same_directory_forward(self, repos):
+        workspace, assess = self.with_assess(repos)
+        await workspace.checkout_for_assess()
+        repos.colleague_commit("again.txt", "x\n", "又一个提交")
+        assert await workspace.checkout_for_assess() == assess
+        assert (assess / "again.txt").exists()
+
+    async def test_without_a_directory_it_reads_the_main_checkout(self, repos):
+        assert await repos.workspace.checkout_for_assess() == repos.clone

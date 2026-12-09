@@ -83,10 +83,28 @@ class TestNodesReportCost:
             raise CodeFixerError("boom", cost=0.3)
 
     def nodes(self, fixer, spent):
+        class Ws:
+            async def checkout_for_assess(self):
+                return None
+
         return FixNodes(
-            fixer=fixer, workspace=None, sessions=None, load_defect=lambda _: make_defect("A"),  # type: ignore[arg-type]
+            fixer=fixer, workspace=Ws(), sessions=None, load_defect=lambda _: make_defect("A"),  # type: ignore[arg-type]
             repo_dir=None, pause=asyncio.Event(), on_cost=spent.append,
         )  # fmt: skip
+
+    async def test_assess_falls_back_to_the_main_checkout_and_says_so_when_the_latest_code_cannot_be_fetched(self):
+        from fix_mate.adapters.git import GitError
+
+        class Offline:
+            async def checkout_for_assess(self):
+                raise GitError("网络不通")
+
+        nodes = FixNodes(
+            fixer=FakeCodeFixer(delay=0), workspace=Offline(), sessions=None, load_defect=lambda _: make_defect("A"),  # type: ignore[arg-type]
+            repo_dir=None, pause=asyncio.Event(), on_cost=[].append,
+        )  # fmt: skip
+        result = await nodes.assess({"defect_id": "A"})
+        assert "没能取到远端最新代码(网络不通)" in result["judge"]
 
     async def test_assess_reports_its_cost(self):
         spent: list[float] = []

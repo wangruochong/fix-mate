@@ -46,6 +46,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from pydantic import TypeAdapter
 
+from fix_mate.adapters.git import GitError
 from fix_mate.domain.models import Defect, DefectComment, RichSegment, RichText
 from fix_mate.engine.external import Assessment, CodeFixer, CodeFixerError, FixReport, SessionStore, Workspace
 
@@ -123,7 +124,7 @@ class FixNodes:
         self._workspace = workspace
         self._sessions = sessions
         self._load_defect = load_defect
-        self._repo_dir = repo_dir
+        self._repo_dir = repo_dir  # 取不到最新代码时的后备:主工作区
         self._pause = pause
 
     async def _comments(self, defect_id: str) -> tuple[list[DefectComment], str | None]:
@@ -166,7 +167,13 @@ class FixNodes:
         self._stop_if_pause_requested()
         defect = self._load_defect(state["defect_id"])
         comments, warning = await self._comments(defect.id)
-        verdict = await self._billed(self._fixer.assess(defect, self._repo_dir, comments))
+        repo_dir = self._repo_dir
+        try:
+            repo_dir = await self._workspace.checkout_for_assess()  # 在最新的主分支代码上判断
+        except GitError as e:  # 取不到最新(比如断网):用上次同步的代码,并说清楚,不能悄悄用旧的
+            stale = f"没能取到远端最新代码({e}),这次是基于上次同步的代码判断的"
+            warning = f"{warning};{stale}" if warning else stale
+        verdict = await self._billed(self._fixer.assess(defect, repo_dir, comments))
         judge = f"{verdict.reason}\n\n(注意:{warning}。)" if warning else verdict.reason
         return {
             "verdict": verdict.verdict,

@@ -72,7 +72,10 @@ class GitWorkspace:
         env: dict[str, str] | None = None,
         author: str | None = None,
         review_dir: Path | None = None,
+        assess_dir: Path | None = None,
     ):
+        #: AI 判断缺陷时读代码的目录(独立的 worktree)。不给就直接读主工作区(测试用)
+        self._assess_dir = assess_dir
         #: 给用户「去审核」用的专门目录:一个独立的 worktree,和 repo、worktrees 平级。不给就不能去审核
         self._review_dir = review_dir
         #: 接受时提交的作者名(同时是提交者)。邮箱沿用 git 配置里用户自己的,所以提交仍归在用户账号名下
@@ -168,6 +171,26 @@ class GitWorkspace:
                 self._review_dir.parent.mkdir(parents=True, exist_ok=True)
                 await self._git("worktree", "add", "--detach", "--force", str(self._review_dir), commit)
             return self._review_dir
+
+    async def checkout_for_assess(self) -> Path:
+        """让判断用的目录停在远端主分支的最新提交上(先取最新),返回这个目录。
+
+        为什么不直接读主工作区:它只在「准备仓库」和接受时才前进,判断时往往已经落后远端好几个提交,
+        AI 会在过期的代码上判断;而接受流程可能正在那里操作(放进 main、还没推送),不能为了追最新去重置它。
+        用独立的 worktree + 游离 HEAD,和审核目录同理,不占分支、不碰别的目录。没有配置时读主工作区。
+        """
+        if self._assess_dir is None:
+            return self._repo
+        async with self._lock:
+            await self._fetch_main()
+            commit = await self._rev(f"{self._remote}/{self._main}")
+            if (self._assess_dir / ".git").exists():
+                await self._git("checkout", "-f", "--detach", commit, cwd=self._assess_dir)
+            else:
+                await self._git("worktree", "prune")
+                self._assess_dir.parent.mkdir(parents=True, exist_ok=True)
+                await self._git("worktree", "add", "--detach", "--force", str(self._assess_dir), commit)
+            return self._assess_dir
 
     # ---------------------------------------------------------------- 接受阶段(在专用克隆的主工作区)
 

@@ -121,6 +121,9 @@ class Workspace(Protocol):
     async def prepare(self, defect_id: str) -> PreparedBranch:
         """创建工作目录和分支;分支已存在(暂停后恢复)就从它重建目录,并同步最新 main。"""
 
+    async def checkout_for_assess(self) -> Path:
+        """取远端最新,让判断用的只读目录停在主分支的最新提交上,返回这个目录。"""
+
     async def save_progress(self, defect_id: str) -> None:
         """暂停前调用:把未提交的修改存成临时提交,删除工作目录,分支保留。"""
 

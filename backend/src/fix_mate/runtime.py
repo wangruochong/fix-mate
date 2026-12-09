@@ -357,7 +357,12 @@ class Runtime:
         # 开发沙盒用固定的身份,不取本机的 git 配置
         author = None if self.setup.uses_sandbox() else fixmate_author(await self._git_user_name())
         workspace = GitWorkspace(
-            repo_dir, paths.worktrees, main_branch=settings.main_branch, author=author, review_dir=paths.review
+            repo_dir,
+            paths.worktrees,
+            main_branch=settings.main_branch,
+            author=author,
+            review_dir=paths.review,
+            assess_dir=paths.assess,
         )  # 修复和接受共用
 
         self._reviewer = ReviewOpener(workspace, self.setup.settings)  # 审核时跳转到外部 git 客户端
