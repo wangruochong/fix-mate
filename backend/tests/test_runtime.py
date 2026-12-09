@@ -535,3 +535,30 @@ class TestCheckpointsAreResetWithTheDatabase:
             assert "stale_progress" not in tables and "checkpoints" in tables  # 旧的删了,重新建了新的检查点库
             assert (await client.get("/api/defects")).json() == []  # 业务数据也是清空的
             assert client.runtime._repo.take_checkpoint_reset() is False  # 标记已经用掉,下次启动不会再删
+
+
+class TestHoldsWork:
+    """换项目或主分支前,只有在专属仓库里有会丢的修改的缺陷才拦。"""
+
+    def _defect(self, state, **kw):
+        from fix_mate.domain.models import Defect
+
+        return Defect(id="BUG-1", title="t", type="Bug", priority="Major", requirement="r", version="v", reporter="x",
+                      created_at="2026-01-01T00:00:00Z", description="d", state=state, **kw)  # fmt: skip
+
+    def test_review_and_analyzing_hold_work(self):
+        from fix_mate.runtime import _holds_work
+
+        assert _holds_work(self._defect("review")) and _holds_work(self._defect("analyzing"))
+
+    def test_a_defect_that_only_asked_for_info_or_failed_early_holds_nothing(self):
+        from fix_mate.runtime import _holds_work
+
+        assert not _holds_work(self._defect("waiting_reply"))
+        assert not _holds_work(self._defect("paused"))  # 判断阶段就停了:没有步骤、没有修复
+        assert not _holds_work(self._defect("queued")) and not _holds_work(self._defect("accepted"))
+
+    def test_a_defect_paused_halfway_holds_work(self):
+        from fix_mate.runtime import _holds_work
+
+        assert _holds_work(self._defect("paused", step=2))

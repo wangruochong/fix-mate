@@ -70,7 +70,7 @@ export const actions = {
     return call<SetupState>('/settings', 'PUT', { settings, ...rest }, quiet)
   },
   /** 重新准备专属工作仓库(失败后重试,或想重新整理时)。在后台进行,进度通过状态里的 workspace 看 */
-  prepareWorkspace: () => call<SetupState>('/setup/workspace/prepare'),
+  prepareWorkspace: (opts: { quiet?: boolean } = {}) => call<SetupState>('/setup/workspace/prepare', 'POST', undefined, opts.quiet),
   runCheck: (name: 'git' | 'claude') => call<CheckResult>('/setup/check', 'POST', { name }),
   syncNow: () => call<{ added: number }>('/sync'),
 

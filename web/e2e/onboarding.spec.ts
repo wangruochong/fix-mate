@@ -59,6 +59,13 @@ test('从零开始:检查、准备专属仓库、开始使用、保存设置、�
   await expect(page.getByText(/project · main · 已是最新 · 工作区干净/)).toBeVisible()
   await expect(page.getByLabel('工作仓库状态').getByText(/projects\/project-[0-9a-f]{8}\/repo/)).toBeVisible() // 专属仓库路径由系统决定,只读显示
 
+  // 2b. 只有一个按钮:没改动时是「重新准备」,改了目录或分支就变成「保存并准备」
+  await expect(page.getByRole('button', { name: '重新准备' })).toBeVisible()
+  await page.getByLabel('主分支').fill('other')
+  await expect(page.getByRole('button', { name: '保存并准备' })).toBeVisible()
+  await page.getByLabel('主分支').fill('main')
+  await expect(page.getByRole('button', { name: '重新准备' })).toBeVisible()
+
   // 3. 开始使用:进入主界面。全新的数据库没有缺陷
   await page.getByRole('button', { name: '开始使用' }).click()
   await expect(page.getByText('没有待处理的缺陷')).toBeVisible()

@@ -75,6 +75,16 @@ _SCHEDULING_FIELDS = {"auto_process", "auto_daily_limit", "auto_daily_budget"}
 _IN_FLIGHT_STATES = ("analyzing", "waiting_reply", "paused", "review")
 
 
+def _holds_work(defect: Defect) -> bool:
+    """这个缺陷在专属仓库里是不是有会丢的工作(改了一半的代码、待审核的修复)。
+    只做完判断、在等补充信息或转给你的缺陷(没有步骤、没有修复)没有,换项目或主分支不会让它们丢东西。"""
+    if defect.state not in _IN_FLIGHT_STATES:
+        return False
+    if defect.state in ("analyzing", "review"):
+        return True
+    return defect.step is not None or defect.fix is not None
+
+
 class ServiceNotReady(DomainError):
     """引擎还没有运行:首次设置没有完成,或者正在应用新的设置。"""
 
@@ -480,9 +490,10 @@ class Runtime:
     def _guard_in_flight(self, action: str) -> None:
         if self.engine is None:
             return  # 引擎没有在运行过(比如首次设置),没有什么会失联
-        busy = [d for d in self._repo.all_defects() if d.state in _IN_FLIGHT_STATES]
+        busy = [d for d in self._repo.all_defects() if _holds_work(d)]
         if busy:
             raise DomainError(
-                f"还有 {len(busy)} 个缺陷在处理中、已暂停或待审核。"
+                f"还有 {len(busy)} 个缺陷在专属仓库里有进行中的修改({'、'.join(d.id for d in busy[:5])}"
+                f"{' 等' if len(busy) > 5 else ''}:处理中、待审核,或暂停在半路)。"
                 f"请先处理完它们再{action},否则它们在工作仓库里的修改会找不到。"
             )

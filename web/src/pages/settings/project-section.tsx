@@ -44,30 +44,26 @@ export function ProjectSection({ setup }: { setup: SetupState }) {
   const { settings, workspace } = setup
   const [projectDir, setProjectDir] = useState(settings.projectDir)
   const [branch, setBranch] = useState(settings.mainBranch)
-  const [saving, setSaving] = useState(false)
-  const [retrying, setRetrying] = useState(false)
+  const [busy, setBusy] = useState(false)
+  // 失败原因就地显示在输入框下面,不只靠一闪而过的弹窗(原因常常是「还有缺陷在处理中,不能换项目」这类要看清楚的话)
+  const [error, setError] = useState('')
 
   const preparing = workspace.status === 'initializing'
   const tag = WORKSPACE_TAG[workspace.status]
 
-  const save = async () => {
-    setSaving(true)
+  // 只有一个按钮:改了项目目录或主分支就是「保存并准备」,没改就是「重新准备」(重新取最新、整理干净,失败后重试也用它)
+  const edited = projectDir.trim() !== settings.projectDir || branch.trim() !== settings.mainBranch
+
+  const run = async () => {
+    setBusy(true)
+    setError('')
     try {
-      await actions.saveSettings({ ...settings, projectDir: projectDir.trim(), mainBranch: branch.trim() })
-    } catch {
-      // 失败原因已经由 actions 弹出提示
+      if (edited) await actions.saveSettings({ ...settings, projectDir: projectDir.trim(), mainBranch: branch.trim() }, { quiet: true })
+      else await actions.prepareWorkspace({ quiet: true })
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '操作失败')
     } finally {
-      setSaving(false)
-    }
-  }
-  const retry = async () => {
-    setRetrying(true)
-    try {
-      await actions.prepareWorkspace()
-    } catch {
-      // 失败原因已经由 actions 弹出提示
-    } finally {
-      setRetrying(false)
+      setBusy(false)
     }
   }
 
@@ -87,16 +83,21 @@ export function ProjectSection({ setup }: { setup: SetupState }) {
             <Input
               className={fieldClass}
               value={projectDir}
-              onChange={(e) => setProjectDir(e.target.value)}
+              onChange={(e) => (setProjectDir(e.target.value), setError(''))}
               placeholder="项目根目录,如 ~/work/mbo-android"
               aria-label="项目根目录"
             />
-            <Input className={fieldClass} value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="主分支" aria-label="主分支" />
-            <Button disabled={saving || preparing || !projectDir.trim() || !branch.trim()} onClick={() => void save()}>
-              {(saving || preparing) && <Spinner className="size-3.5" />}
-              保存并准备
+            <Input className={fieldClass} value={branch} onChange={(e) => (setBranch(e.target.value), setError(''))} placeholder="主分支" aria-label="主分支" />
+            <Button disabled={busy || preparing || !projectDir.trim() || !branch.trim()} onClick={() => void run()}>
+              {(busy || preparing) && <Spinner className="size-3.5" />}
+              {edited ? '保存并准备' : '重新准备'}
             </Button>
           </div>
+          {error && (
+            <span role="alert" className="text-xs text-danger">
+              {error}
+            </span>
+          )}
 
           <div className="flex flex-col gap-2 rounded-md bg-panel-2 px-3 py-2.5" aria-label="工作仓库状态">
             <div className="flex items-center gap-2.5">
@@ -105,12 +106,6 @@ export function ProjectSection({ setup }: { setup: SetupState }) {
               <span className={workspace.status === 'failed' ? 'min-w-0 flex-1 text-xs text-danger' : 'min-w-0 flex-1 text-xs text-muted-foreground'}>
                 {workspace.detail}
               </span>
-              {(workspace.status === 'failed' || workspace.status === 'ready') && (
-                <Button size="sm" variant="outline" disabled={retrying} onClick={() => void retry()}>
-                  {retrying && <Spinner className="size-3.5" />}
-                  重新准备
-                </Button>
-              )}
             </div>
             {workspace.repoPath && (
               <dl className="grid grid-cols-[72px_1fr] gap-x-2 gap-y-1 font-mono text-xs text-muted-foreground">
