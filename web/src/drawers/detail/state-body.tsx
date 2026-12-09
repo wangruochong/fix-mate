@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button'
 import { ACCEPT_STEP_NAMES } from '@/lib/accept'
 import { continueLabel, PASS_CATEGORY_LABEL, REJECT_CATEGORY_LABEL, STEPS } from '@/lib/defect'
 import { partialResult } from '@/lib/detail'
-import { MAX_MENTIONS, mentionCount, queuePosition } from '@/lib/work'
+import { MAX_QUESTIONS, queuePosition, questionCount } from '@/lib/work'
 import { clock, timeAgo } from '@/lib/format'
 import { cn } from 'cn'
 import { useAccepting } from '@/lib/use-accepting'
@@ -240,7 +240,7 @@ function WaitingCard({ wait: w }: { wait: WaitInfo }) {
           ))}
         </ol>
         <Note>
-          已等 {timeAgo(w.askedAt)} · 已 @ {mentionCount(w)}/{MAX_MENTIONS} 次(提问和催一下合计,满 {MAX_MENTIONS} 次仍不足会自动跳过) · 上次检查评论 {timeAgo(w.lastCheckedAt)} · {deadline.getMonth() + 1} 月 {deadline.getDate()} 日前没有回复,将自动跳过
+          已等 {timeAgo(w.askedAt)} · 已提问 {questionCount(w)}/{MAX_QUESTIONS} 次(催一下不占次数,问满后仍不足会转给你处理) · 上次检查评论 {timeAgo(w.lastCheckedAt)} · {deadline.getMonth() + 1} 月 {deadline.getDate()} 日前一直没有回复,将自动跳过
         </Note>
       </Card>
       <Card>

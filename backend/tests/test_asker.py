@@ -12,7 +12,7 @@ from fix_mate.adapters.fakes import ENOUGH_REPLY, INSUFFICIENT_REPLY, FakeFeishu
 from fix_mate.domain.models import ToastEvent
 from fix_mate.engine.ports import Failed, Fixed, NeedsInfo
 from fix_mate.engine.stub import StubExecutor
-from fix_mate.services.asker import MAX_MENTIONS, Asker, ask_text, mention_count
+from fix_mate.services.asker import MAX_QUESTIONS, Asker, ask_text, mention_count, question_count
 from fix_mate.services.errors import DomainError
 from fix_mate.services.notifier import Notifier
 from fix_mate.services.scheduler import Scheduler
@@ -313,32 +313,45 @@ class TestReply:
         toast = next(t for t in drain_toasts(queue) if t.kind == "ask")
         assert (toast.title, toast.body) == ("已再次 @ 王梅 · 第 2 轮", "BUG-1 还需要补充信息")
 
-    async def test_the_third_mention_still_insufficient_skips_it(self, aw):
+    async def test_the_third_question_still_insufficient_hands_it_to_you_because_they_have_been_replying(self, aw):
         await asked(aw, NeedsInfo(Q1), NeedsInfo(Q2), NeedsInfo(Q3), NeedsInfo(["还不清楚"]))
         reply(aw)
-        await check(aw)  # 第 2 次
+        await check(aw)  # 第 2 次提问
         reply(aw)
-        await check(aw)  # 第 3 次
+        await check(aw)  # 第 3 次提问
         d = aw.defect("BUG-1")
-        assert d.state == "waiting_reply" and mention_count(d) == MAX_MENTIONS == 3 and d.wait.round == 3
+        assert d.state == "waiting_reply" and question_count(d) == MAX_QUESTIONS == 3 and d.wait.round == 3
 
         reply(aw)
-        await check(aw)  # 回复了仍然不够,已经 @ 满 3 次,不再问
+        await check(aw)  # 回复了仍然不够,已经问满 3 次,不再问:对方一直在回复,所以转给你,不是自动跳过
         d = aw.defect("BUG-1")
-        assert d.state == "passed"
-        assert d.outcome.auto is True and d.outcome.category == "ask_exhausted"
-        assert d.outcome.reason == "已 @ 3 次,信息仍然不足,自动跳过。可以直接联系 王梅 后再手动重新处理。"
-        assert len(aw.feishu.mentions) == 3  # 没有发出第 4 次 @
-        assert events(aw, "resolved")[0].data == {"outcome": "passed", "category": "ask_exhausted"}
-        assert "BUG-1" not in aw.repo.forced_ids()
-        assert any(n.title == "AI 已跳过 BUG-1" and n.body == "已 @ 3 次仍然信息不足" for n in aw.notifications())
+        assert d.state == "paused" and (d.pause.cause, d.pause.reason) == ("user", "needs_info")
+        assert "对方也回复了" in d.pause.note
+        assert len(aw.feishu.mentions) == 3  # 没有发出第 4 次提问
+        assert d.outcome is None and [e.kind for e in aw.repo.all_events() if e.kind == "resolved"] == []
+        assert any(n.title == "BUG-1 信息不足,请你来补充" for n in aw.notifications())
 
-    async def test_a_nudge_counts_as_a_mention_so_a_second_round_may_be_the_last(self, aw):
-        await asked(aw, NeedsInfo(Q1), NeedsInfo(Q2))
-        await aw.commands.nudge("BUG-1")  # 第 2 次
+    async def test_questions_without_any_reply_are_skipped_not_handed_over(self, aw):
+        """防御:问满了却一条回复都没有(正常到不了),按没人理会处理,自动跳过。"""
+        from fix_mate.domain.models import WaitMessage
+
+        await asked(aw, NeedsInfo(Q1))
+        d = aw.defect("BUG-1")
+        d.wait.thread = [WaitMessage(who="ai", name="FixMate", at=aw.clock.now(), text="问") for _ in range(3)]
+        aw.repo.save_defect(d)
+        await aw.asker.on_needs_info(aw.repo.get_defect("BUG-1"), ["还不清楚"])
+        assert aw.defect("BUG-1").outcome.category == "ask_exhausted"
+
+    async def test_a_nudge_does_not_use_up_a_question_round(self, aw):
+        await asked(aw, NeedsInfo(Q1), NeedsInfo(Q2), NeedsInfo(Q3))
+        await aw.commands.nudge("BUG-1")
+        assert mention_count(aw.defect("BUG-1")) == 2 and question_count(aw.defect("BUG-1")) == 1
         reply(aw, text=INSUFFICIENT_REPLY)
-        await check(aw)  # 再问一轮:第 3 次
-        assert mention_count(aw.defect("BUG-1")) == 3 and aw.defect("BUG-1").state == "waiting_reply"
+        await check(aw)  # 第 2 次提问
+        reply(aw, text=INSUFFICIENT_REPLY)
+        await check(aw)  # 第 3 次提问:催一下没有占掉它
+        d = aw.defect("BUG-1")
+        assert question_count(d) == 3 and d.state == "waiting_reply" and mention_count(d) == 4
 
 
 class TestNudge:
@@ -376,15 +389,12 @@ class TestNudge:
         await asked(aw, NeedsInfo(Q1))
         await aw.commands.nudge("BUG-1")  # 刚提完问就可以催(提问不算催一下)
 
-    async def test_never_more_than_three_mentions_in_total(self, aw):
+    async def test_nudges_are_only_limited_by_the_24_hour_gap_not_by_a_total(self, aw):
         await asked(aw, NeedsInfo(Q1))
-        await aw.commands.nudge("BUG-1")
-        aw.clock.advance(hours=25)
-        await aw.commands.nudge("BUG-1")
-        aw.clock.advance(hours=25)
-        with pytest.raises(DomainError, match="已 @ 过 3 次,不能再催了"):
+        for _ in range(4):
             await aw.commands.nudge("BUG-1")
-        assert len(aw.feishu.mentions) == 3
+            aw.clock.advance(hours=25)
+        assert question_count(aw.defect("BUG-1")) == 1 and len(aw.feishu.mentions) == 5
 
     async def test_a_failure_to_post_is_reported_and_changes_nothing(self, aw):
         await asked(aw, NeedsInfo(Q1))

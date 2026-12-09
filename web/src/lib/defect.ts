@@ -49,7 +49,7 @@ export const PASS_CATEGORIES: { key: PassCategory; label: string }[] = [
 export const PASS_CATEGORY_LABEL: Record<PassCategory, string> = {
   ...Object.fromEntries(PASS_CATEGORIES.map((c) => [c.key, c.label])),
   ai_unfixable: 'AI 判断不是改代码能解决的',
-  ask_exhausted: '已 @ 满 3 次信息仍不足',
+  ask_exhausted: '问满 3 次仍不足,且一直没回复',
   timeout: '等了 3 天没人回复',
 } as Record<PassCategory, string>
 

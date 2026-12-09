@@ -503,12 +503,13 @@ async def test_nudging_mentions_the_creator_again_but_only_once_a_day(client):
     assert again.status_code == 400 and again.json() == {"message": "24 小时内只能催一次"}
 
 
-async def test_the_third_mention_is_the_last_one(client):
-    # BUG-2488 已经问了两次
+async def test_a_nudge_never_uses_up_a_question_round_only_the_24_hour_gap_limits_it(client):
+    # BUG-2488 已经问了两次;催一下不占提问次数,所以一天之后还能再催
     assert (await client.post("/api/defects/BUG-2488/nudge")).status_code == 200
-    client.app.state.runtime._clock.advance_days(1)
     r = await client.post("/api/defects/BUG-2488/nudge")
-    assert r.status_code == 400 and r.json() == {"message": "已 @ 过 3 次,不能再催了"}
+    assert r.status_code == 400 and r.json() == {"message": "24 小时内只能催一次"}
+    client.app.state.runtime._clock.advance_days(1)
+    assert (await client.post("/api/defects/BUG-2488/nudge")).status_code == 200
 
 
 async def test_not_waiting_any_more_requeues_it_and_it_is_assessed_again(client):

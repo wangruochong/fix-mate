@@ -5,11 +5,12 @@ AI 判断描述太不清楚时,不跳过也不瞎改,而是在飞书评论区 @ 
     AI 判断信息不足 ──▶ ask ──▶ waiting_reply(不占 AI,不在处理顺序里)
                                     │ 轮询发现对方回复(check_waiting)
                                     ├──▶ 重新排队、强制处理(不受额度限制),重新判断,评论区已经带着回复
-                                    │       └─ 还是不够:再问一轮;已经 @ 满 3 次就自动跳过(ask_exhausted)
+                                    │       └─ 还是不够:再问一轮;问满 3 次:回复过就转给你,没回复过才自动跳过
                                     └ 等满 3 天没人回复 ──▶ 自动跳过(timeout)
 
 规则(和前端假后端 `web/src/mock/engine.ts` 一致):
-- 一个缺陷最多 @ 3 次,提问和「催一下」合计,数 `wait.thread` 里 AI 说的话;
+- 一个缺陷最多向创建人提问 3 次(`question_count`,数 `wait.thread` 里 AI 的提问,
+  不含 `nudge=True` 的催一下);催一下不占次数,只受 24 小时一次的限制;
 - 催一下 24 小时内只能一次;最多等 3 天;
 - 创建人就是你自己、设置里关了「@ 创建人」、或者不知道创建人是谁:不 @,转给你处理(暂停,原因 needs_info)。
 
@@ -34,10 +35,9 @@ from fix_mate.store.repository import Repository
 
 log = logging.getLogger(__name__)
 
-#: 一个缺陷最多 @ 几次(提问 + 催一下)
-MAX_MENTIONS = 3
-#: 最多问几轮(每一轮至少 @ 一次,所以不会比 @ 次数多)
-MAX_ROUNDS = 3
+#: 一个缺陷最多向创建人提问几次(每次提问都是一轮)。催一下不占次数,只受「24 小时一次」限制
+MAX_QUESTIONS = 3
+MAX_ROUNDS = MAX_QUESTIONS
 WAIT_DAYS = 3
 #: 催一下的最小间隔
 NUDGE_GAP = timedelta(hours=24)
@@ -49,8 +49,17 @@ _HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 
 
 def mention_count(defect: Defect) -> int:
-    """AI 已经在这个缺陷的评论区 @ 过几次(提问 + 催一下),从对话记录里数出来。"""
+    """AI 已经在这个缺陷的评论区 @ 过几次(提问 + 催一下),从对话记录里数出来。只用于统计。"""
     return sum(1 for m in defect.wait.thread if m.who == "ai") if defect.wait else 0
+
+
+def question_count(defect: Defect) -> int:
+    """AI 已经向创建人提问过几次(不含催一下)。到 MAX_QUESTIONS 就不再问了。"""
+    return sum(1 for m in defect.wait.thread if m.who == "ai" and not m.nudge) if defect.wait else 0
+
+
+def has_replies(defect: Defect) -> bool:
+    return bool(defect.wait and any(m.who == "human" for m in defect.wait.thread))
 
 
 def ask_text(questions: list[str]) -> str:
@@ -82,19 +91,23 @@ class Asker:
     async def on_needs_info(self, defect: Defect, questions: list[str], repro: Repro | None = None) -> None:
         """AI 判断信息不足,刚结束这次处理(执行器里没有任务了)。(持锁)
 
-        已经 @ 满 3 次 → 自动跳过;不该或不能 @(创建人是自己、关了开关、不知道创建人、发评论失败)→ 转给你;
+        已经问满 3 次:对方回复过(积极配合,只是 AI 还觉得不够)→ 转给你;一次都没回复 → 自动跳过。
+        不该或不能 @(创建人是自己、关了开关、不知道创建人、发评论失败)→ 转给你;
         否则 @ 创建人提问并进入等待。
         """
         defect.step = None
         self._recorder.assessed(defect.id, None)  # 信息不足时没有「能不能修」的结论
         questions = sanitize_questions(questions) or [GENERIC_QUESTION]  # 清洗过一次,这里再保险
-        if mention_count(defect) >= MAX_MENTIONS:
+        if question_count(defect) >= MAX_QUESTIONS:
             name = defect.wait.asked_name if defect.wait else (defect.creator_name or "创建人")
+            if has_replies(defect):  # 对方一直在回复,不能当成没人理而直接跳过:交给你来补充或判断
+                self._hand_off(defect, questions, f"已向 {name} 提问 {MAX_QUESTIONS} 次,对方也回复了,但信息仍然不够")
+                return
             self._auto_skip(
                 defect,
                 "ask_exhausted",
-                f"已 @ {MAX_MENTIONS} 次,信息仍然不足,自动跳过。可以直接联系 {name} 后再手动重新处理。",
-                f"已 @ {MAX_MENTIONS} 次仍然信息不足",
+                f"已提问 {MAX_QUESTIONS} 次,信息仍然不足,自动跳过。可以直接联系 {name} 后再手动重新处理。",
+                f"已提问 {MAX_QUESTIONS} 次仍然信息不足",
             )
             return
         why = await self._why_not_ask(defect)
@@ -181,8 +194,6 @@ class Asker:
         assert wait is not None
         if not defect.creator_key:
             raise DomainError("不知道创建人是谁,没法再 @ 他")
-        if mention_count(defect) >= MAX_MENTIONS:
-            raise DomainError(f"已 @ 过 {MAX_MENTIONS} 次,不能再催了")
         now = self._clock.now()
         if self._recorder.last_nudge(defect_id, now - NUDGE_GAP) is not None:
             raise DomainError("24 小时内只能催一次")
@@ -190,7 +201,9 @@ class Asker:
             await self._feishu.comment_mentioning(defect_id, NUDGE_TEXT, defect.creator_key)
         except Exception as e:
             raise DomainError(f"在飞书评论区 @ {wait.asked_name} 失败:{e}") from e
-        wait.thread.append(WaitMessage(who="ai", name=AI_NAME, at=now, text=f"@{wait.asked_name} {NUDGE_TEXT}"))
+        wait.thread.append(
+            WaitMessage(who="ai", name=AI_NAME, at=now, text=f"@{wait.asked_name} {NUDGE_TEXT}", nudge=True)
+        )
         self._repo.save_defect(defect)
         self._recorder.asked(defect_id, mention_count(defect), nudge=True)
         self._notifier.notify(f"已再 @ {wait.asked_name} 催一下", defect_id, "ask", defect_id, quiet=True)

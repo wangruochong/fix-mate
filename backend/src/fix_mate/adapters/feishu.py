@@ -131,6 +131,7 @@ class FeishuProject:
         self._me: str | None = None
         #: 缺陷 -> (创建人 userkey, 姓名)。创建人不会变,查到一次就不再查
         self._creators: dict[str, tuple[str, str | None]] = {}
+        self._created: dict[str, datetime] = {}
 
     # ------------------------------------------------------------ 调用 meegle
 
@@ -309,7 +310,9 @@ class FeishuProject:
                     log.warning("读取 %s 的创建人失败:%s", defect.id, e)
                     continue
                 if found:
-                    self._creators[defect.id] = found
+                    self._creators[defect.id] = found[:2]
+                    if found[2]:
+                        self._created[defect.id] = found[2]
         missing = {c[0] for c in self._creators.values() if c[1] is None}
         names = await self._user_names(missing) if missing else {}
         for defect_id, (key, name) in list(self._creators.items()):
@@ -318,18 +321,21 @@ class FeishuProject:
         for defect in defects:
             if found := self._creators.get(defect.id):
                 defect.creator_key, defect.creator_name = found[0], found[1]
+            if created := self._created.get(defect.id):
+                defect.created_at = created  # 「提出时间」只到天,显示成「10 小时前」不准;用精确的创建时间
 
-    async def _creator(self, project: str, work_item: str) -> tuple[str, str | None] | None:
-        """创建人的 (userkey, 姓名)。真实飞书的 `create_by` 是 `{"key": ..., "name": ...}`;
+    async def _creator(self, project: str, work_item: str) -> tuple[str, str | None, datetime | None] | None:
+        """创建人的 (userkey, 姓名, 精确的创建时间)。真实飞书的 `create_by` 是 `{"key": ..., "name": ...}`;
         也兼容直接是 userkey 字符串的情况(姓名之后用 user search 补)。"""
         args = ["workitem", "get", "--work-item-id", work_item, "--project-key", project]
         detail = await self._call([*args, "--fields", '["create_by"]'])
         attribute = detail.get("work_item_attribute") if isinstance(detail, dict) else None
         raw = attribute.get("create_by") if isinstance(attribute, dict) else None
+        created = _created_time(attribute.get("create_time") if isinstance(attribute, dict) else None)
         if isinstance(raw, dict):
             key, name = raw.get("key"), raw.get("name")
-            return (str(key), str(name) if name else None) if key else None
-        return (str(raw), None) if raw else None
+            return (str(key), str(name) if name else None, created) if key else None
+        return (str(raw), None, created) if raw else None
 
     async def _query_all(self, project: str, mql: str) -> list[dict[str, Any]]:
         """执行查询并分页取全。首查带总数和 session_id,翻页只传 session_id 和页码(官方用法)。"""
@@ -727,6 +733,15 @@ def _single(value: Any) -> str | None:
     labels = [_label(v) for v in value] if isinstance(value, list) else [_label(value)]
     labels = [x for x in labels if x]
     return labels[0] if len(labels) == 1 else None
+
+
+def _created_time(value: Any) -> datetime | None:
+    """`work_item_attribute.create_time`(如 2026-12-09T18:13:21+08:00,带时区)。解析不了就没有。"""
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo else None
 
 
 def _date(value: Any) -> datetime:

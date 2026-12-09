@@ -834,6 +834,24 @@ class TestCreator:
         search = fake.args_of("user search")[0]
         assert search[2:4] == ["--user-keys", CREATOR]
 
+    async def test_the_exact_create_time_replaces_the_day_only_raised_date(self):
+        """「提出时间」只到天,界面会显示成「10 小时前」;创建时间(带时区)是精确的。"""
+        detail = {
+            "work_item_attribute": {
+                "create_by": {"key": CREATOR, "name": "张德宁"},
+                "create_time": "2026-12-09T18:13:21+08:00",
+            }
+        }
+        fake = FakeMeegle(
+            **{
+                "workitem get": lambda args: (
+                    ok(detail) if "create_by" in option(args, "--fields") else ok(story_detail(["TP1"]))
+                )
+            }
+        )
+        [d] = await feishu(fake).fetch_assigned()
+        assert d.created_at.isoformat() == "2026-12-09T18:13:21+08:00"
+
     async def test_the_real_create_by_shape_carries_the_name_so_no_user_search_is_needed(self):
         fake = FakeMeegle(
             **{

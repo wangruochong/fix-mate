@@ -99,6 +99,8 @@ export interface WaitMessage {
   name: string
   at: string
   text: string
+  /** 这条是「催一下」,不是提问(催一下不占提问次数) */
+  nudge: boolean
 }
 
 /** 等待补充的信息。AI 判断信息不足时,在评论区 @ 创建人请他补充,并监听回复;可能要来回多轮。 */
@@ -125,7 +127,7 @@ export type RejectCategory = 'wrong_fix' | 'misread' | 'too_broad' | 'side_effec
 
 /**
  * 跳过的原因类别。用户跳过时选前六个之一(单选、必选);后三个是系统自动跳过时用的:
- * ai_unfixable AI 判断不是改代码能解决的;ask_exhausted 已 @ 满 3 次信息仍不足;timeout 等了 3 天没人回复。
+ * ai_unfixable AI 判断不是改代码能解决的;ask_exhausted 问满 3 次仍不足且对方一直没回复(对方回复过的会转给你,不会自动跳过);timeout 等了 3 天没人回复。
  */
 export type PassCategory =
   | 'unclear_requirement'

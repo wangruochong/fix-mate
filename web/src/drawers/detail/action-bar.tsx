@@ -7,7 +7,6 @@ import { continueLabel, isFinal, STEPS } from '@/lib/defect'
 import { nextReviewFor } from '@/lib/detail'
 import { notify } from '@/lib/toast'
 import { useAccepting } from '@/lib/use-accepting'
-import { MAX_MENTIONS, mentionCount } from '@/lib/work'
 import { useUi } from '@/store/ui'
 import { OpenButton } from './open-button'
 import type { Defect } from '@/types/defect'
@@ -217,8 +216,7 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
           </Button>
           <Button
             variant="outline"
-            disabled={!!defect.wait && mentionCount(defect.wait) >= MAX_MENTIONS}
-            title={defect.wait && mentionCount(defect.wait) >= MAX_MENTIONS ? `已 @ 过 ${MAX_MENTIONS} 次,不能再催了` : '再 @ 一次催一下(24 小时内限一次,算一次 @)'}
+            title="再 @ 一次催一下(24 小时内限一次,不占提问次数)"
             onClick={() => void actions.nudge(id).catch(() => {})}
           >
             <BellRing />

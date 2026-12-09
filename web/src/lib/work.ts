@@ -17,11 +17,11 @@ export interface DefectGroups {
 /** 这个缺陷现在是不是在等你:待审核,或转给你的已暂停(给置顶缺陷让位的会自动恢复,不算)。 */
 const waitsForYou = (d: Defect) => d.state === 'review' || (d.state === 'paused' && d.pause?.cause !== 'preempted')
 
-/** 一个缺陷最多 @ 几次(AI 在评论区发的提问和催一下合计)。超过按「信息仍不足」处理:转为已跳过并写明原因。 */
-export const MAX_MENTIONS = 3
+/** 一个缺陷最多向创建人提问几次。催一下不占次数。问满后仍不足:对方回复过就转给你,一次都没回复才自动跳过。 */
+export const MAX_QUESTIONS = 3
 
-/** AI 已经在这个缺陷的评论区 @ 过几次(提问 + 催一下),从对话记录里数出来。 */
-export const mentionCount = (w: Pick<WaitInfo, 'thread'>) => w.thread.filter((m) => m.who === 'ai').length
+/** AI 已经向创建人提问过几次(不含催一下),从对话记录里数出来。 */
+export const questionCount = (w: Pick<WaitInfo, 'thread'>) => w.thread.filter((m) => m.who === 'ai' && !m.nudge).length
 
 /** 是不是在处理顺序里:处理中、排队中、给置顶缺陷让位的已暂停。等待补充和转给你的不在,它们不会被轮到。 */
 const inQueue = (d: Defect) => d.state === 'analyzing' || d.state === 'queued' || (d.state === 'paused' && d.pause?.cause === 'preempted')

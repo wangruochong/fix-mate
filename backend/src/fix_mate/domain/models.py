@@ -152,6 +152,8 @@ class WaitMessage(ApiModel):
     name: str
     at: datetime
     text: str
+    #: 这条是「催一下」,不是提问(催一下不占提问次数)
+    nudge: bool = False
 
 
 class WaitInfo(ApiModel):
@@ -175,7 +177,8 @@ class WaitInfo(ApiModel):
 
 RejectCategory = Literal["wrong_fix", "misread", "too_broad", "side_effect", "style", "other"]
 #: 跳过的原因类别。前六个是用户跳过时选的;后三个是系统自动跳过时用的:
-#: ai_unfixable AI 判断不是改代码能解决的;ask_exhausted 已 @ 满 3 次信息仍不足;timeout 等了 3 天没人回复
+#: ai_unfixable AI 判断不是改代码能解决的;timeout 等了 3 天没人回复;
+#: ask_exhausted 问满 3 次仍不足且对方一直没回复(回复过的转给用户)
 PassCategory = Literal[
     "unclear_requirement",
     "cannot_reproduce",
