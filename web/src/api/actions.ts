@@ -2,7 +2,7 @@ import { notify } from '@/lib/toast'
 import type { AppKind } from './client'
 import type { PassCategory, RejectCategory } from '@/types/defect'
 import type { AppSettings, CheckResult, SetupState } from '@/types/settings'
-import { api } from './client'
+import { api, upload } from './client'
 import { queryClient } from './queryClient'
 
 /** 发出请求并刷新数据;失败时弹出错误提示(quiet 时不弹,由调用方自己就地显示原因)。 */
@@ -48,7 +48,18 @@ export const actions = {
   accept: (id: string, prefix = '') => call(`/defects/${id}/accept`, 'POST', { prefix }),
   reject: (id: string, input: { keepChanges: boolean; category: RejectCategory; reason?: string }) => call(`/defects/${id}/reject`, 'POST', input),
   pass: (id: string, input: { category: PassCategory; reason?: string }) => call(`/defects/${id}/pass`, 'POST', input),
+  /** 重新评估:保留 AI 会话、分支、费用和补充,只丢弃已有结论,回到待处理队列 */
   reprocess: (id: string) => call(`/defects/${id}/reprocess`, 'POST'),
+  /** 添加补充信息(文字加图片)。错误由添加框就地显示,所以不弹提示 */
+  addNote: async (defectId: string, text: string, files: File[]) => {
+    const form = new FormData()
+    form.append('text', text)
+    for (const f of files) form.append('images', f)
+    const res = await upload(`/defects/${defectId}/notes`, form)
+    void queryClient.invalidateQueries()
+    return res
+  },
+  deleteNote: (defectId: string, noteId: string) => call(`/defects/${defectId}/notes/${noteId}`, 'DELETE'),
   /** 等待补充时:不等了,用现有信息重新判断 */
   continueWaiting: (id: string) => call(`/defects/${id}/continue`, 'POST'),
   /** 等待补充时:再 @ 一次催一下(24 小时内限一次,不增加轮次) */

@@ -13,6 +13,7 @@ import { ActionBar } from './detail/action-bar'
 import { ReviewNav } from './detail/review-nav'
 import { useReviewShortcuts } from './detail/use-review-shortcuts'
 import { ListBox } from './detail/list-box'
+import { NotesSection } from './detail/notes-section'
 import { StateBody } from './detail/state-body'
 
 /** 缺陷详情:占半屏的右侧侧栏,头部、可滚动主体和底部操作栏三段。 */
@@ -84,6 +85,8 @@ export function DetailDrawer() {
                 </CardTitle>
                 <p className="opacity-90">{defect.description}</p>
               </Card>
+
+              <NotesSection defect={defect} />
 
               <StateBody defect={defect} defects={defects} />
 

@@ -8,7 +8,7 @@ export type DrawerState =
   | null
 
 export type DialogState =
-  | { kind: 'accept' | 'reject' | 'pass'; defectId: string }
+  | { kind: 'accept' | 'reject' | 'pass' | 'reprocess'; defectId: string }
   | { kind: 'deleteList'; listId: string }
   | null
 

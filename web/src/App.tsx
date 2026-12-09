@@ -5,6 +5,7 @@ import { Toaster } from '@/components/ui/sonner'
 import { AcceptDialog } from '@/dialogs/accept-dialog'
 import { DeleteListDialog } from '@/dialogs/delete-list-dialog'
 import { PassDialog } from '@/dialogs/pass-dialog'
+import { ReprocessDialog } from '@/dialogs/reprocess-dialog'
 import { RejectDialog } from '@/dialogs/reject-dialog'
 import { DetailDrawer } from '@/drawers/detail-drawer'
 import { ListEditor } from '@/drawers/list-editor'
@@ -69,6 +70,7 @@ function Workspace() {
       <AcceptDialog />
       <RejectDialog />
       <PassDialog />
+      <ReprocessDialog />
       <DeleteListDialog />
       <Toaster />
       {demo && <DebugPanel />}

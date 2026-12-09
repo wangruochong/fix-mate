@@ -825,3 +825,138 @@ test('300 条缺陷:搜索和编辑清单仍然流畅', async ({ page }) => {
   await expect(page.getByRole('button', { name: /保存清单 · 31\d 条/ })).toBeVisible()
   expect(Date.now() - start, '全选 300+ 条应在 2 秒内完成').toBeLessThan(2000)
 })
+
+// ---- 补充信息与重新评估 ----
+
+const noteBox = (page: Page) => page.getByRole('textbox', { name: '补充信息' })
+const addButton = (page: Page) => page.getByRole('button', { name: '添加', exact: true })
+const pngFile = (name = 'shot.png') => ({ name, mimeType: 'image/png', buffer: ICON_PNG })
+
+test('补充信息:添加一条文字,出现在列表里,输入框清空', async ({ page }) => {
+  await row(page, '登录页点击「忘记密码」无响应').click()
+  await expect(addButton(page)).toBeDisabled() // 什么都没填
+  await noteBox(page).fill('复现时需要先退出登录\n再点忘记密码')
+  await addButton(page).click()
+  await expect(page.getByText('复现时需要先退出登录')).toBeVisible()
+  await expect(page.getByText('还没参考')).toBeVisible()
+  await expect(noteBox(page)).toHaveValue('')
+  await expect(page.getByText('点「重新评估」后才会用上这条补充')).toBeVisible() // 待审核时的提示
+})
+
+test('补充信息:⌘/Ctrl+Enter 提交', async ({ page }) => {
+  await row(page, '登录页点击「忘记密码」无响应').click()
+  await noteBox(page).fill('快捷键提交')
+  await noteBox(page).press('ControlOrMeta+Enter')
+  await expect(page.getByText('快捷键提交')).toBeVisible()
+})
+
+test('补充信息:选择图片添加,缩略图能加载(不是 404),点击放大,Esc 只关预览', async ({ page }) => {
+  await row(page, '登录页点击「忘记密码」无响应').click()
+  await page.getByTestId('note-file-input').setInputFiles(pngFile())
+  await expect(page.getByRole('img', { name: 'shot.png' })).toBeVisible() // 待添加的缩略图
+  const image = page.waitForResponse((r) => r.url().includes('/notes/') && r.url().includes('/images/'))
+  await addButton(page).click()
+  expect((await image).status()).toBe(200)
+  const thumb = page.getByRole('button', { name: /^放大图片/ })
+  await expect(thumb).toBeVisible()
+  await thumb.click()
+  const preview = page.getByRole('dialog', { name: '图片预览' })
+  await expect(preview).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(preview).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: '登录页点击「忘记密码」无响应' })).toBeVisible() // 详情还开着
+})
+
+test('补充信息:粘贴截图进入待添加列表,可以移除;粘贴文字不受影响', async ({ page }) => {
+  await row(page, '登录页点击「忘记密码」无响应').click()
+  await noteBox(page).evaluate((el, b64) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
+    const dt = new DataTransfer()
+    dt.items.add(new File([bytes], 'image.png', { type: 'image/png' }))
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+  }, ICON_PNG.toString('base64'))
+  const pending = page.getByRole('img', { name: /^截图 \d\d:\d\d:\d\d\.png$/ })
+  await expect(pending).toBeVisible()
+  await page.getByRole('button', { name: /^移除 截图/ }).click()
+  await expect(pending).toHaveCount(0)
+  // 只有文字的粘贴不被拦下(默认行为没被取消)
+  const prevented = await noteBox(page).evaluate((el) => {
+    const dt = new DataTransfer()
+    dt.setData('text/plain', 'abc')
+    const ev = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })
+    el.dispatchEvent(ev)
+    return ev.defaultPrevented
+  })
+  expect(prevented).toBe(false)
+})
+
+test('补充信息:不支持的文件给出原因,不加入', async ({ page }) => {
+  await row(page, '登录页点击「忘记密码」无响应').click()
+  await page.getByTestId('note-file-input').setInputFiles({ name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('hi') })
+  await expect(page.getByRole('alert')).toContainText('a.txt')
+  await expect(addButton(page)).toBeDisabled()
+})
+
+test('补充信息:可以删除', async ({ page }) => {
+  await row(page, '登录页点击「忘记密码」无响应').click()
+  await noteBox(page).fill('要删掉的补充')
+  await addButton(page).click()
+  await expect(page.getByText('要删掉的补充')).toBeVisible()
+  await page.getByRole('button', { name: '删除这条补充' }).click()
+  await expect(page.getByText('要删掉的补充')).toHaveCount(0)
+})
+
+test('补充信息:已接受的缺陷只读,没有输入框和删除按钮', async ({ page }) => {
+  await page.getByRole('combobox', { name: '搜索缺陷' }).fill('BUG-2455') // 已处理组默认折叠,从搜索进
+  await page.getByRole('option', { name: /BUG-2455/ }).click()
+  await page.locator('#row-BUG-2455').click()
+  await expect(page.getByText('只保存在本机')).toBeVisible()
+  await expect(noteBox(page)).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '重新评估' })).toHaveCount(0)
+})
+
+/**
+ * 重新评估要从飞书重读最新内容,而演示数据里的缺陷不在假飞书里(会被拒绝),
+ * 所以这里让假飞书来一条新缺陷,同步进来并立即处理,等它出方案进入待审核。
+ */
+async function newFeishuDefectInReview(page: Page) {
+  const defect = await page.evaluate(async () => {
+    const post = (path: string) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+    const d = (await (await post('/api/dev/feishu-new-defect')).json()) as { id: string; title: string }
+    await post('/api/sync')
+    await post(`/api/defects/${d.id}/process-now`)
+    return d
+  })
+  await expect(row(page, defect.title)).toContainText('待审核', { timeout: 30_000 })
+  await row(page, defect.title).click()
+  await expect(page.getByRole('button', { name: '接受并发布' })).toBeVisible()
+  return defect
+}
+
+test('重新评估:待审核时先确认;取消什么都不变,确认后缺陷回到队列,补充保留', async ({ page }) => {
+  await newFeishuDefectInReview(page)
+  await noteBox(page).fill('保留我')
+  await addButton(page).click()
+  await expect(page.getByText('保留我')).toBeVisible()
+  await page.getByRole('button', { name: '重新评估' }).click()
+  await expect(page.getByRole('button', { name: '确认重新评估' })).toBeVisible()
+  await page.getByRole('button', { name: '取消' }).click()
+  await expect(page.getByRole('button', { name: '接受并发布' })).toBeVisible() // 取消后什么都没变
+  await page.getByRole('button', { name: '重新评估' }).click()
+  await page.getByRole('button', { name: '确认重新评估' }).click()
+  await expect(page.getByText('已加入待处理队列')).toBeVisible()
+  await expect(page.getByRole('button', { name: '接受并发布' })).toHaveCount(0) // 不再是待审核(回到队列或处理中)
+  await expect(page.getByText('保留我')).toBeVisible()
+})
+
+test('重新评估:已跳过的缺陷直接重新评估,不弹确认框', async ({ page }) => {
+  await newFeishuDefectInReview(page)
+  await page.getByRole('button', { name: '跳过', exact: true }).click()
+  await page.getByRole('radio', { name: '稍后处理' }).click()
+  await page.getByRole('button', { name: '确认跳过' }).click()
+  await expect(page.getByText('已跳过').first()).toBeVisible()
+  await page.getByRole('button', { name: '重新评估' }).click()
+  await expect(page.getByRole('button', { name: '确认重新评估' })).toHaveCount(0)
+  await expect(page.getByText('已加入待处理队列')).toBeVisible()
+  await expect(page.getByText('已有的探索会保留')).toHaveCount(0) // 终态底部栏的提示消失:不再是已跳过
+})

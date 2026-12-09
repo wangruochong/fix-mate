@@ -30,3 +30,17 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   }
   return (await res.json()) as T
 }
+
+/** 上传文件(multipart)。不能设 Content-Type:浏览器要自己带上分隔符(boundary)。 */
+export async function upload<T>(path: string, form: FormData): Promise<T> {
+  const res = await fetch(`${BASE_URL}/api${path}`, { method: 'POST', body: form })
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as { message?: string } | null
+    throw new ApiError(res.status, body?.message ?? `请求失败(${res.status})`)
+  }
+  return (await res.json()) as T
+}
+
+/** 补充信息里的图片地址 */
+export const noteImageUrl = (defectId: string, noteId: string, name: string) =>
+  `${BASE_URL}/api/defects/${defectId}/notes/${noteId}/images/${encodeURIComponent(name)}`
