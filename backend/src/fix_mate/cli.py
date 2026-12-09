@@ -8,7 +8,9 @@ from fix_mate.config import Settings
 def main() -> None:
     settings = Settings.from_env()
     where = "前端页面由本服务提供" if settings.web_root else "没有找到前端构建产物(先在 web/ 里运行 npm run build)"
-    print(f"FixMate 启动中:http://{settings.host}:{settings.port}  ({where})", flush=True)
+    mode = "演示模式:假数据,不碰飞书、Jenkins 和 Claude" if settings.dev else "真实模式"
+    print(f"FixMate 启动中({mode}):http://{settings.host}:{settings.port}  ({where})", flush=True)
+    print(f"数据目录:{settings.data_dir}", flush=True)
     uvicorn.run(
         "fix_mate.api.app:create_app",
         factory=True,

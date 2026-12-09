@@ -1,7 +1,7 @@
 import { BarChart3, Bell, Bug, Settings, type LucideIcon } from 'lucide-react'
 import { cn } from 'cn'
 import { actions } from '@/api/actions'
-import { useAppData, useNotifications } from '@/api/queries'
+import { useAppData, useNotifications, useSetup } from '@/api/queries'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { NOTIFICATION_STYLE } from '@/lib/toast'
 import { timeAgo } from '@/lib/format'
@@ -75,6 +75,7 @@ export function Rail() {
   const view = useUi((s) => s.view)
   const go = useUi((s) => s.go)
   const { defects } = useAppData()
+  const demo = useSetup().data?.mode === 'dev'
   const tab = (v: View, label: string, icon: LucideIcon, count?: number) => (
     <Tab label={label} icon={icon} active={view === v} count={count} onClick={() => go(v)} />
   )
@@ -83,6 +84,14 @@ export function Rail() {
       <div className="mb-[18px] grid size-[38px] place-items-center rounded-xl bg-gradient-to-br from-[#7a7af0] to-[#4b4bc8] text-[19px] font-extrabold text-white shadow-[0_6px_16px_rgb(91_91_214/0.35)]">
         F
       </div>
+      {demo && (
+        <span
+          title="演示模式:假的飞书、Jenkins 和改代码,数据存在独立的目录里,不会碰真实的系统"
+          className="-mt-3 mb-2 rounded-full bg-warning-soft px-2 py-0.5 text-[10.5px] font-semibold text-warning"
+        >
+          演示
+        </span>
+      )}
       {tab('work', '缺陷', Bug, needsYouCount(defects))}
       {tab('stats', '统计', BarChart3)}
       <div className="my-2 h-px w-[34px] bg-border" />

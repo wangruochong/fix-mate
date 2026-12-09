@@ -22,6 +22,7 @@ const PAGES = { work: DefectsPage, stats: StatsPage, settings: SettingsPage, onb
 function Workspace() {
   const view = useUi((s) => s.view)
   const { isPending, isError, error } = useAppData()
+  const demo = useSetup().data?.mode === 'dev'
   const Page = PAGES[view]
 
   // 地址里带 ?defect=BUG-xxxx 时(外部链接、通知)直接打开那个缺陷的详情,然后把参数去掉,刷新不会反复弹出
@@ -70,7 +71,7 @@ function Workspace() {
       <PassDialog />
       <DeleteListDialog />
       <Toaster />
-      {import.meta.env.DEV && <DebugPanel />}
+      {demo && <DebugPanel />}
     </div>
   )
 }

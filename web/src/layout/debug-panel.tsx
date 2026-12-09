@@ -1,7 +1,7 @@
 import { actions } from "@/api/actions";
 import { useUi } from "@/store/ui";
 
-/** 开发调试面板,只在开发模式显示(假接口和开发模式的后端都提供 /api/dev/*),正式版不会出现。 */
+/** 调试面板,只在演示模式显示(演示模式的后端提供 /api/dev/*),真实模式不会出现。 */
 export function DebugPanel() {
   const go = useUi((s) => s.go);
   const btn =

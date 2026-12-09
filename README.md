@@ -9,21 +9,19 @@ web/             前端:React + TypeScript + Vite + shadcn/ui,见 web/README.md
 backend/         后端和 AI 引擎:Python + FastAPI + LangGraph + Claude Code,见 backend/README.md
 ```
 
-## 快速体验
+## 启动
 
-**只看界面**(不需要后端,数据是浏览器里的假数据):
-
-```bash
-cd web && npm install && npm run dev
-```
-
-**完整的一套**(真实的后端、真实的 AI 引擎和 git 沙盒仓库,只有「改代码」和飞书、Jenkins 是假的,开发模式):
+一个命令,两种模式:
 
 ```bash
-cd web && npm install && npm run build         # 构建前端
-cd ../backend && uv sync
-FIXMATE_ENV=dev uv run fix-mate                # 打开 http://127.0.0.1:8000
+./fixmate            # 真实模式:真实的飞书、Jenkins、git 和 Claude(会花钱、会真的评论和打包)
+./fixmate --demo     # 演示模式:假的飞书、Jenkins 和改代码,带演示数据,不碰真实的系统
+./fixmate --hmr      # 改前端界面时加上:另外起 vite 热更新,打开 http://localhost:5173
 ```
+
+- 打开 http://127.0.0.1:8000(第一次会自动安装前端依赖并构建,前端源码有改动时也会自动重新构建)。
+- 带 `--demo` 就是演示模式,不带就是真实模式。演示模式的页面左侧有「演示」标签和左下角的调试面板,真实模式没有。
+- 演示模式的数据放在独立的 `~/.fixmate-demo`(可以随时删掉),真实数据在 `~/.fixmate`,两者不会混在一起。
 
 ## 现状
 

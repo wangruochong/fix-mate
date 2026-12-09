@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# FixMate 启动命令。
+#   ./fixmate           真实模式:真实的飞书、Jenkins、git 和 Claude
+#   ./fixmate --demo    演示模式:假的飞书、Jenkins 和改代码,带演示数据,用独立的数据目录,不会碰真实的系统
+#   ./fixmate --hmr     改前端界面时用:另外起 vite(热更新),打开 http://localhost:5173
+# --demo 和 --hmr 可以一起用。真实模式的数据在 ~/.fixmate,演示模式的数据在 ~/.fixmate-demo(可以随时删掉)。
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+demo=0 hmr=0
+for arg in "$@"; do
+  case "$arg" in
+    --demo) demo=1 ;;
+    --hmr) hmr=1 ;;
+    -h|--help) sed -n '2,6p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "不认识的选项:$arg(可用:--demo、--hmr)" >&2; exit 2 ;;
+  esac
+done
+
+port="${FIXMATE_PORT:-8000}"
+if [ "$demo" = 1 ]; then
+  export FIXMATE_ENV=dev
+  export FIXMATE_DATA_DIR="${FIXMATE_DATA_DIR:-$HOME/.fixmate-demo}"
+fi
+
+web="$root/web"
+if [ ! -d "$web/node_modules" ]; then
+  (cd "$web" && npm install)
+fi
+
+vite_pid=""
+if [ "$hmr" = 1 ]; then
+  (cd "$web" && VITE_BACKEND_URL="http://127.0.0.1:$port" npm run dev -- --port 5173 --strictPort) &
+  vite_pid=$!
+  trap '[ -n "$vite_pid" ] && kill "$vite_pid" 2>/dev/null || true' EXIT
+else
+  # 前端产物不存在或比源码旧时重新构建
+  dist="$web/dist/index.html"
+  if [ ! -f "$dist" ] || [ -n "$(find "$web/src" "$web/index.html" "$web/package.json" -newer "$dist" -print -quit)" ]; then
+    (cd "$web" && npm run build)
+  fi
+fi
+
+cd "$root/backend"
+uv run fix-mate
