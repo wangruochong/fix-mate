@@ -405,7 +405,13 @@ AI 在后台处理,价值要靠「方案就绪了」触达用户,所以**用户�
 
 **接受流程联调的做法**:不想影响真实主分支和真实 Jenkins,所以用测试分支做「主分支」,并用启动开关 `FIXMATE_FAKE_JENKINS=1` 只把 Jenkins 换成假的(不打真包,版本号 `999001` 起,一眼能看出是假的);飞书、git、Claude Code 仍是真实的。测试缺陷是在飞书新建的真实缺陷,对应的代码错误提交在测试分支上。联调完要把这条缺陷关掉或标成 CLOSED,免得被误认为真实修复。
 
-**阶段 C(判断与等待补充)已完成,以下几处「未经真实飞书验证」,最后集成时必须核对**(都在 `adapters/feishu.py`,代码和单测是按文档和技能说明写的,没有在真实飞书上跑过):
+**真实飞书验证进度(2026-12-09)**:
+- ✅ **创建人字段**:`create_by` 是 `{"key","name"}` 对象(原来按字符串处理有 bug,已修)。
+- ✅ **评论时间时区**:评论列表里的时间是本地时间(与 FixMate 记录的 UTC 时间对得上)。
+- ✅ **@ 创建人的评论**(BUG-7204424855,创建人李辰):评论发出并在飞书里渲染成蓝色的真 @,缺陷进入「等对方回复」(3 天截止、第 1 轮)。**关键:@ 的 id 必须是 `lark_user_id_<数字>`**,`user search` 返回的纯数字会被飞书拒绝(`ErrCrossTenant: userKey cross tenant`),发不出去时 FixMate 的兜底是转给你自己,且原因现在写进详情的备注里。飞书读回评论时会把 mention 元数据里的 `blockId`、`type` 等字段补上,不影响我们按首行 `【FixMate】` 识别自己的评论。
+- ⏳ 还没验证:对方(李辰)是否收到 @ 通知;对方回复后读回、判断信息是否够、继续处理;催一下;3 天超时。
+
+**阶段 C(判断与等待补充)已完成,以下几处最初「未经真实飞书验证」(上面已验证的除外)**(都在 `adapters/feishu.py`,代码和单测是按文档和技能说明写的,没有在真实飞书上跑过):
 1. `FeishuProject._creator_key`:`meegle workitem get --work-item-id <id> --project-key <key> --fields '["create_by"]' --format json`——`--fields` 传 `create_by` 是否有效,结果是否在 `work_item_attribute.create_by`(userkey)。取不到时创建人为空,缺陷会转给用户处理。
 2. `_fill_creators`:每个缺陷一次 `workitem get`(进程内缓存,重启后会为所有待处理缺陷各补查一次),姓名走 `user search --user-keys`。
 3. `comment_mentioning`/`_mention_comment`:`comment add --content "【FixMate】\n@名字<!-- mention:{…} --> 正文"`——`user search` 返回里是否有 `lark_user_id`、`name_cn`、`name_en`、`email`;`comment add` 的返回里是否有评论 id;没有 `lark_user_id` 时退化为纯 `@名字`(不一定能真的通知到人,要验证)。
