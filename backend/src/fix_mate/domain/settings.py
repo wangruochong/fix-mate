@@ -140,6 +140,8 @@ class WorkspaceState(ApiModel):
     repo_path: str = ""
     #: 每个缺陷的临时工作目录存放在哪里(系统决定,只读显示)
     worktrees_path: str = ""
+    #: 已就绪但值得留意的事,比如主分支最后一次提交很久以前(很可能填错了分支)。没有就是空
+    warning: str = ""
 
 
 class SetupState(ApiModel):

@@ -71,6 +71,8 @@ export interface WorkspaceState {
   detail: string
   repoPath: string
   worktreesPath: string
+  /** 已就绪但值得留意的事(比如主分支很久没提交,可能填错了分支)。没有就是空字符串 */
+  warning: string
 }
 
 /** 从飞书同步缺陷的状态 */

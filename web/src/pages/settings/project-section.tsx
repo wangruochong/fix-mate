@@ -1,4 +1,4 @@
-import { FolderOpen, Info } from 'lucide-react'
+import { FolderOpen, Info, TriangleAlert } from 'lucide-react'
 import { useState } from 'react'
 import { actions } from '@/api/actions'
 import { Spinner } from '@/components/common/feedback'
@@ -119,6 +119,12 @@ export function ProjectSection({ setup }: { setup: SetupState }) {
                 <dt>工作目录</dt>
                 <dd className="truncate">{workspace.worktreesPath}</dd>
               </dl>
+            )}
+            {workspace.warning && (
+              <div role="alert" className="flex items-start gap-2 rounded-md bg-warning-soft px-3 py-2 text-xs text-warning">
+                <TriangleAlert className="mt-px size-3.5 shrink-0" />
+                <span>{workspace.warning}</span>
+              </div>
             )}
             {preparing && <span className="text-xs text-muted-foreground">大仓库第一次准备可能需要几分钟。用的是你自己的 Git 凭据(SSH 密钥或凭据助手)。</span>}
           </div>

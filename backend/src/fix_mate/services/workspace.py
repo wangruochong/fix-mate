@@ -25,6 +25,7 @@ import re
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fix_mate.adapters.git import main_refspec
@@ -37,6 +38,8 @@ log = logging.getLogger(__name__)
 CLONE_TIMEOUT_SECONDS = 900
 #: 取远端更新最长等多久
 FETCH_TIMEOUT_SECONDS = 600
+#: 主分支最后一次提交超过这么多天,就提醒用户确认分支名(远端常有名字相近的老分支)
+STALE_BRANCH_DAYS = 90
 
 
 class WorkspaceError(Exception):
@@ -118,7 +121,7 @@ class WorkspaceManager:
                 return self._state
             self._set("initializing", "正在检查项目…")
             try:
-                paths, detail = await self._prepare(
+                paths, detail, warning = await self._prepare(
                     Path(str(project_dir)).expanduser(), main_branch, allow_reset, local_identity
                 )
             except WorkspaceError as e:
@@ -129,22 +132,23 @@ class WorkspaceManager:
                 self._set("failed", "没有找到 git。请先安装 git。")
             else:
                 self._paths = paths
-                self._set("ready", detail)
+                self._set("ready", detail, warning)
             return self._state
 
-    def _set(self, status: WorkspaceStatus, detail: str) -> None:
+    def _set(self, status: WorkspaceStatus, detail: str, warning: str = "") -> None:
         paths = self._paths
         self._state = WorkspaceState(
             status=status,
             detail=detail,
             repo_path=str(paths.repo) if paths else "",
             worktrees_path=str(paths.worktrees) if paths else "",
+            warning=warning,
         )
         self._on_change()
 
     async def _prepare(
         self, project_dir: Path, main_branch: str, allow_reset: bool, local_identity: tuple[str, str] | None
-    ) -> tuple[WorkspacePaths, str]:
+    ) -> tuple[WorkspacePaths, str, str]:
         source, origin_url = await self._inspect_project(project_dir)
         paths = paths_for(self._data_dir, source.name, origin_url)
         self._paths = paths  # 失败时界面也能显示它会用的位置
@@ -169,10 +173,41 @@ class WorkspaceManager:
         await self._fetch(paths.repo, main_branch)
         if not (await run(["git", "rev-parse", "--verify", f"origin/{main_branch}"], cwd=paths.repo)).ok:
             raise WorkspaceError(f"远端没有分支「{main_branch}」。请检查主分支名。")
+        last_commit, warning = await self._describe_branch(paths.repo, main_branch)
         if allow_reset:
             await self._normalize(paths.repo, main_branch)
-            return paths, f"{source.name} · {main_branch} · 已是最新 · 工作区干净"
-        return paths, f"{source.name} · {main_branch} · 已取最新(有没做完的接受流程,暂不整理)"
+            return paths, f"{source.name} · {main_branch} · 已是最新 · 工作区干净 · {last_commit}", warning
+        return paths, f"{source.name} · {main_branch} · 已取最新(有没做完的接受流程,暂不整理) · {last_commit}", warning
+
+    async def _describe_branch(self, repo: Path, branch: str) -> tuple[str, str]:
+        """主分支的最后一次提交(日期、作者),以及它是不是太久没动了。
+        填错分支名而没报错的情形:远端有 beta 和 tripeaks/beta 两个分支,前者是几年前的老分支。"""
+        result = await run(["git", "log", "-1", "--format=%cs%x00%an", f"origin/{branch}"], cwd=repo)
+        date_text, _, author = result.out.strip().partition("\0")
+        try:
+            age = (datetime.now(UTC).date() - datetime.strptime(date_text, "%Y-%m-%d").date()).days
+        except ValueError:
+            return "最后提交时间未知", ""
+        description = f"最后提交 {date_text}({author})"
+        if age <= STALE_BRANCH_DAYS:
+            return description, ""
+        similar = await self._similar_branches(repo, branch)
+        hint = f"远端还有名字相近的分支:{'、'.join(similar)}。" if similar else ""
+        return description, (
+            f"分支「{branch}」最后一次提交是 {date_text},已经 {age} 天没有更新,"
+            f"AI 会在这份旧代码上判断和修复。请确认主分支名没有填错。{hint}"
+        )
+
+    async def _similar_branches(self, repo: Path, branch: str) -> list[str]:
+        """远端上以「/分支名」结尾的其它分支(如 beta → tripeaks/beta),最多 5 个。只在提醒时才问一次远端。"""
+        try:
+            result = await run(["git", "ls-remote", "--heads", "origin"], cwd=repo, timeout=60)
+        except CommandTimeout:
+            return []  # 只是个提示,问不到就不提相近的分支
+        if not result.ok:
+            return []
+        names = [line.split("\trefs/heads/", 1)[1] for line in result.out.splitlines() if "\trefs/heads/" in line]
+        return [n for n in names if n.endswith(f"/{branch}")][:5]
 
     # ------------------------------------------------------------ 第 1 步:检查用户的项目(只读)
 

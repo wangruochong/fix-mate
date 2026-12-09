@@ -73,6 +73,38 @@ class TestPathRules:
         assert normalize_remote(" git@h:a/b.git ") == "git@h:a/b" and normalize_remote("https://h/x//") == "https://h/x"
 
 
+def push_branch(repos, branch: str, date: str | None) -> None:
+    """在 origin 上建一个分支(基于 main 的内容),提交日期可以指定(模拟很久以前的老分支)。"""
+    env = {"GIT_AUTHOR_DATE": date, "GIT_COMMITTER_DATE": date} if date else {}
+    run(repos.colleague, "checkout", "-B", branch)
+    (repos.colleague / "old.txt").write_text(branch)
+    run(repos.colleague, "add", "-A")
+    import os
+    import subprocess
+
+    subprocess.run(
+        ["git", "commit", "-m", "old"], cwd=repos.colleague, check=True, capture_output=True,
+        env={**os.environ, "GIT_AUTHOR_NAME": "旧人", "GIT_AUTHOR_EMAIL": "o@x", "GIT_COMMITTER_NAME": "旧人",
+             "GIT_COMMITTER_EMAIL": "o@x", **env},
+    )  # fmt: skip
+    run(repos.colleague, "push", "origin", branch)
+    run(repos.colleague, "checkout", "main")
+
+
+class TestBranchFreshness:
+    async def test_the_last_commit_is_shown_and_a_fresh_branch_has_no_warning(self, repos, data_dir):
+        state = await make_manager(data_dir).prepare(repos.clone, "main")
+        assert "最后提交" in state.detail and state.warning == ""
+
+    async def test_a_long_untouched_branch_warns_and_names_the_similar_branches(self, repos, data_dir):
+        push_branch(repos, "beta", "2022-11-26T16:00:00+0800")  # 老分支
+        push_branch(repos, "team/beta", None)  # 真正在用的
+        state = await make_manager(data_dir).prepare(repos.clone, "beta")
+        assert state.status == "ready"  # 不拦截,只提醒
+        assert "最后提交 2022-11-26(旧人)" in state.detail
+        assert "2022-11-26" in state.warning and "没有更新" in state.warning and "team/beta" in state.warning
+
+
 class TestFirstTimePreparation:
     async def test_copies_the_project_and_leaves_a_clean_up_to_date_repo_on_main(self, repos, data_dir):
         manager = make_manager(data_dir)
