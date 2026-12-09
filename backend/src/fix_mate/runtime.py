@@ -39,6 +39,7 @@ from fix_mate.engine.runner import GraphRunner
 from fix_mate.engine.stub import PlaceholderRechecker, StubExecutor
 from fix_mate.seed import seed_creators
 from fix_mate.services.asker import Asker
+from fix_mate.services.attachments import AttachmentStore
 from fix_mate.services.commands import Commands
 from fix_mate.services.devtools import DevTools
 from fix_mate.services.errors import DomainError
@@ -315,6 +316,7 @@ class Runtime:
             self._reviewer,
             asker,
             staleness,
+            AttachmentStore(self._startup.data_dir / "attachments"),
         )
         await scheduler.start()
         await commands.recover_accepts()

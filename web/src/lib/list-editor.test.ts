@@ -22,6 +22,7 @@ const mk = (id: string, o: Partial<Defect> = {}): Defect => ({
   createdAt: '',
   description: '',
   state: 'queued',
+  notes: [],
   ...o,
 })
 

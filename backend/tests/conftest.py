@@ -25,7 +25,9 @@ def by_id(*defects: Defect) -> dict[str, Defect]:
 
 import asyncio  # noqa: E402
 import random  # noqa: E402
+import tempfile  # noqa: E402
 from dataclasses import dataclass  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 import pytest  # noqa: E402
 
@@ -36,6 +38,7 @@ from fix_mate.domain.settings import AppSettings  # noqa: E402
 from fix_mate.engine.stub import StubExecutor  # noqa: E402
 from fix_mate.seed import seed_defects, seed_lists, seed_pins  # noqa: E402
 from fix_mate.services.asker import Asker  # noqa: E402
+from fix_mate.services.attachments import AttachmentStore  # noqa: E402
 from fix_mate.services.commands import Commands  # noqa: E402
 from fix_mate.services.events import EventBus  # noqa: E402
 from fix_mate.services.notifier import Notifier  # noqa: E402
@@ -99,7 +102,9 @@ class World:
         return self.repo.notifications()
 
 
-async def build_world(*, seed: bool, runner: StubExecutor | None = None, feishu: FakeFeishu | None = None):
+async def build_world(
+    *, seed: bool, runner: StubExecutor | None = None, feishu: FakeFeishu | None = None, attachments_dir=None
+):
     repo = Repository(open_database(":memory:"))
     if seed:
         with repo.transaction():
@@ -128,7 +133,8 @@ async def build_world(*, seed: bool, runner: StubExecutor | None = None, feishu:
         tick_seconds=None,  # 定时醒来在测试里手动触发(`scheduler.tick()`),不要在后台悄悄跑
     )
     asker = Asker(repo, scheduler, feishu, notifier, bus, clock) if feishu else None
-    commands = Commands(repo, scheduler, executor, executor, bus, notifier, clock, asker=asker)
+    store = AttachmentStore(attachments_dir or Path(tempfile.mkdtemp(prefix="fixmate-att-")))
+    commands = Commands(repo, scheduler, executor, executor, bus, notifier, clock, asker=asker, attachments=store)
     w = World(repo, executor, scheduler, commands, bus, events, clock, settings, asker, feishu)
     await scheduler.start()
     await w.settle()

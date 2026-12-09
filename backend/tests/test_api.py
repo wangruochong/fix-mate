@@ -653,3 +653,103 @@ async def test_continue_and_nudge_without_feishu_say_so(tmp_path):
         for action in ("continue", "nudge"):
             r = await c.post(f"/api/defects/BUG-2486/{action}")
             assert r.status_code == 400 and r.json() == {"message": "飞书还没有接入,没有等待补充的缺陷。"}
+
+
+# ---------------------------------------------------------------- 补充信息
+
+
+def png_file(name="a.png", data=None):
+    from tests.png_samples import PNG
+
+    return ("images", (name, PNG if data is None else data, "image/png"))
+
+
+async def test_add_text_note_and_it_appears_on_the_defect(client):
+    r = await client.post("/api/defects/BUG-2469/notes", data={"text": "补充一点"})
+    assert r.status_code == 200
+    note = r.json()
+    assert note["text"] == "补充一点" and note["images"] == [] and note["used"] is False
+    defect = (await client.get("/api/defects/BUG-2469")).json()
+    assert [n["id"] for n in defect["notes"]] == [note["id"]]
+    assert (await client.get("/api/defects/BUG-2455")).json()["notes"] == []
+
+
+async def test_upload_image_and_serve_it_back_with_safe_headers(client):
+    from tests.png_samples import PNG
+
+    r = await client.post("/api/defects/BUG-2469/notes", data={"text": "截图"}, files=[png_file(), png_file("b.png")])
+    note = r.json()
+    assert [i["name"] for i in note["images"]] == [f"{note['id']}-1.png", f"{note['id']}-2.png"]
+    got = await client.get(f"/api/defects/BUG-2469/notes/{note['id']}/images/{note['images'][0]['name']}")
+    assert got.status_code == 200 and got.content == PNG
+    assert got.headers["content-type"] == "image/png"
+    assert got.headers["x-content-type-options"] == "nosniff" and got.headers["cache-control"] == "no-cache"
+
+
+async def test_image_only_note_is_fine(client):
+    r = await client.post("/api/defects/BUG-2469/notes", files=[png_file()])
+    assert r.status_code == 200 and r.json()["text"] == ""
+
+
+async def test_client_content_type_and_filename_are_ignored(client):
+    from tests.png_samples import JPEG
+
+    r = await client.post("/api/defects/BUG-2469/notes", files=[("images", ("../../evil.svg", JPEG, "image/svg+xml"))])
+    name = r.json()["images"][0]["name"]
+    assert name.endswith(".jpg") and "evil" not in name
+    got = await client.get(f"/api/defects/BUG-2469/notes/{r.json()['id']}/images/{name}")
+    assert got.headers["content-type"] == "image/jpeg"
+
+
+async def test_non_image_file_is_rejected_with_a_chinese_message(client):
+    r = await client.post("/api/defects/BUG-2469/notes", files=[("images", ("x.png", b"<html>hi</html>", "image/png"))])
+    assert r.status_code == 422 and "不是支持的图片" in r.json()["message"]
+    assert (await client.get("/api/defects/BUG-2469")).json()["notes"] == []
+
+
+async def test_empty_note_is_rejected(client):
+    r = await client.post("/api/defects/BUG-2469/notes", data={"text": "  "})
+    assert r.status_code == 422 and r.json()["message"] == "请填写文字或添加图片"
+
+
+async def test_too_many_images_is_rejected(client):
+    r = await client.post("/api/defects/BUG-2469/notes", files=[png_file(f"{n}.png") for n in range(6)])
+    assert r.status_code == 422 and "最多 5 张" in r.json()["message"]
+
+
+async def test_oversized_image_is_rejected(client):
+    from tests.png_samples import PNG
+
+    big = PNG + b"0" * (5 * 1024 * 1024)
+    r = await client.post("/api/defects/BUG-2469/notes", files=[png_file("big.png", big)])
+    assert r.status_code == 422 and "5MB" in r.json()["message"]
+
+
+async def test_oversized_request_is_413(client):
+    r = await client.post(
+        "/api/defects/BUG-2469/notes",
+        content=b"0" * (27 * 1024 * 1024),
+        headers={"content-type": "multipart/form-data; boundary=x"},
+    )
+    assert r.status_code == 413 and "太大" in r.json()["message"]
+
+
+async def test_accepted_defect_rejects_notes(client):
+    r = await client.post("/api/defects/BUG-2455/notes", data={"text": "x"})
+    assert r.status_code == 400 and "已接受" in r.json()["message"]
+
+
+async def test_unknown_defect_note_and_image_are_404(client):
+    assert (await client.post("/api/defects/NOPE-1/notes", data={"text": "x"})).status_code == 404
+    assert (await client.delete("/api/defects/BUG-2469/notes/abc")).status_code == 404
+    assert (await client.get("/api/defects/BUG-2469/notes/0123456789ab/images/0123456789ab-1.png")).status_code == 404
+    r = await client.get("/api/defects/BUG-2469/notes/..%2f/images/x.png")
+    assert r.status_code == 404
+
+
+async def test_delete_note_removes_it_and_its_image(client):
+    note = (await client.post("/api/defects/BUG-2469/notes", data={"text": "x"}, files=[png_file()])).json()
+    url = f"/api/defects/BUG-2469/notes/{note['id']}"
+    assert (await client.delete(url)).status_code == 200
+    assert (await client.get("/api/defects/BUG-2469")).json()["notes"] == []
+    assert (await client.get(f"{url}/images/{note['images'][0]['name']}")).status_code == 404

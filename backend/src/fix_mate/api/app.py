@@ -14,12 +14,13 @@ from fastapi.staticfiles import StaticFiles
 
 from fix_mate.adapters.secrets import SecretStore
 from fix_mate.api import routes
-from fix_mate.api.security import LocalOnlyMiddleware
+from fix_mate.api.security import BodyLimitMiddleware, LocalOnlyMiddleware
 from fix_mate.clock import Clock, OffsetClock
 from fix_mate.config import Settings
 from fix_mate.engine.ports import Accepter, Rechecker, Runner
 from fix_mate.runtime import Overrides, Runtime
 from fix_mate.seed import apply_seed
+from fix_mate.services.attachments import MAX_REQUEST_BYTES
 from fix_mate.services.errors import DomainError
 from fix_mate.services.events import EventBus
 from fix_mate.store.db import open_database
@@ -61,6 +62,7 @@ def create_app(
             conn.close()
 
     app = FastAPI(title="FixMate", lifespan=lifespan)
+    app.add_middleware(BodyLimitMiddleware, max_bytes=MAX_REQUEST_BYTES + 1024 * 1024)  # 留 1MB 给文字和分隔符
     app.add_middleware(LocalOnlyMiddleware)
     app.include_router(routes.router)
     app.include_router(routes.setup_router)

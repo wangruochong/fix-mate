@@ -4,7 +4,7 @@ import { continueLabel, searchDefects, stateLabel } from './defect'
 
 const d = (id: string, title: string): Defect => ({
   id, title, type: 'Bug', priority: 'Major', requirement: 'r', version: 'v', reporter: 'x',
-  createdAt: '2026-11-01T00:00:00Z', description: '', state: 'queued',
+  createdAt: '2026-11-01T00:00:00Z', description: '', state: 'queued', notes: [],
 })
 const ds = [d('BUG-2481', '登录页点击「忘记密码」无响应'), d('BUG-2462', '登录失败时提示信息不准确'), d('SUG-1120', '希望设置页支持深色模式手动切换')]
 

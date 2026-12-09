@@ -8,16 +8,18 @@ import asyncio
 import json
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from fix_mate.adapters.review import app_icon_png, is_known_app, pick_app
 from fix_mate.domain.models import ApiModel, RejectCategory, UserPassCategory
 from fix_mate.domain.settings import AppSettings, CheckResult, SetupState
 from fix_mate.runtime import Runtime
+from fix_mate.services.attachments import MAX_IMAGE_BYTES, MAX_REQUEST_BYTES, media_type_of
 from fix_mate.services.commands import Commands
 from fix_mate.services.devtools import DevTools
+from fix_mate.services.errors import InvalidInput
 from fix_mate.services.events import EventBus
 
 
@@ -270,6 +272,55 @@ async def open_editor(defect_id: str, commands: CommandsDep):
 async def reprocess(defect_id: str, commands: CommandsDep):
     await commands.reprocess(defect_id)
     return OK
+
+
+# ---------------------------------------------------------------- 补充信息
+
+
+async def _read_upload(file: UploadFile, budget: int) -> bytes:
+    """分块读一张上传的图片,超过单张上限或整个请求剩余额度就立刻停止,不把超大文件读进内存。"""
+    data = bytearray()
+    while chunk := await file.read(64 * 1024):
+        data += chunk
+        if len(data) > MAX_IMAGE_BYTES:
+            raise InvalidInput(f"图片不能超过 {MAX_IMAGE_BYTES // 1024 // 1024}MB")
+        if len(data) > budget:
+            raise InvalidInput(f"一次上传的图片总共不能超过 {MAX_REQUEST_BYTES // 1024 // 1024}MB")
+    return bytes(data)
+
+
+@router.post("/defects/{defect_id}/notes")
+async def add_note(
+    defect_id: str,
+    commands: CommandsDep,
+    text: Annotated[str, Form()] = "",
+    images: Annotated[list[UploadFile] | None, File()] = None,
+):
+    """给缺陷加一条补充信息:文字和图片(multipart),至少要有一样。"""
+    budget = MAX_REQUEST_BYTES
+    blobs: list[bytes] = []
+    for file in images or []:
+        blobs.append(await _read_upload(file, budget))
+        budget -= len(blobs[-1])
+    note = await commands.add_note(defect_id, text, blobs)
+    return note.to_json()
+
+
+@router.delete("/defects/{defect_id}/notes/{note_id}")
+async def delete_note(defect_id: str, note_id: str, commands: CommandsDep):
+    await commands.delete_note(defect_id, note_id)
+    return OK
+
+
+@router.get("/defects/{defect_id}/notes/{note_id}/images/{name}")
+async def note_image(defect_id: str, note_id: str, name: str, commands: CommandsDep):
+    """补充里的图片。类型按文件扩展名(保存时按文件头认出来的)给,不让浏览器自己猜。"""
+    path = commands.note_image_path(defect_id, note_id, name)
+    return FileResponse(
+        path,
+        media_type=media_type_of(path.name),
+        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-cache"},
+    )
 
 
 # ---------------------------------------------------------------- 事件流

@@ -83,6 +83,8 @@ INTERFACES = [
     ("defect.ts", "WaitInfo", m.WaitInfo),
     ("defect.ts", "WaitMessage", m.WaitMessage),
     ("defect.ts", "AcceptError", m.AcceptError),
+    ("defect.ts", "DefectNote", m.DefectNote),
+    ("defect.ts", "NoteImage", m.NoteImage),
     ("list.ts", "DefectList", m.DefectList),
     ("events.ts", "AppNotification", m.AppNotification),
     ("settings.ts", "AppSettings", AppSettings),

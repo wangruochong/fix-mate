@@ -43,3 +43,59 @@ class LocalOnlyMiddleware:
             return False
         origin = headers.get("origin")
         return origin is None or (urlparse(origin).hostname or "") in LOCAL_HOSTS
+
+
+class BodyTooLarge(Exception):
+    pass
+
+
+class BodyLimitMiddleware:
+    """请求体上限。声明的长度超限直接 413;没声明长度(分块传输)的,读到超限就中断。"""
+
+    def __init__(self, app, max_bytes: int):
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = {k.decode().lower(): v.decode() for k, v in scope["headers"]}
+        declared = headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > self.max_bytes:
+            await self._reject(send)
+            return
+        seen = 0
+        started = False
+
+        async def counting_receive():
+            nonlocal seen
+            message = await receive()
+            if message["type"] == "http.request":
+                seen += len(message.get("body", b""))
+                if seen > self.max_bytes:
+                    raise BodyTooLarge
+            return message
+
+        async def tracking_send(message):
+            nonlocal started
+            started = started or message["type"] == "http.response.start"
+            await send(message)
+
+        try:
+            await self.app(scope, counting_receive, tracking_send)
+        except BodyTooLarge:
+            if not started:
+                await self._reject(send)
+
+    def _reject(self, send):
+        mb = self.max_bytes // 1024 // 1024
+        body = json.dumps({"message": f"上传内容太大,一次最多 {mb}MB"}, ensure_ascii=False).encode()
+        return self._send_json(send, 413, body)
+
+    @staticmethod
+    async def _send_json(send, status: int, body: bytes) -> None:
+        await send(
+            {"type": "http.response.start", "status": status, "headers": [(b"content-type", b"application/json")]}
+        )
+        await send({"type": "http.response.body", "body": body})

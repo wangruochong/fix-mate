@@ -5,7 +5,7 @@ import { nextReviewFor, partialResult } from './detail'
 
 const defect = (id: string, state: Defect['state']): Defect => ({
   id, title: id, type: 'Bug', priority: 'Major', requirement: 'r', version: 'v', reporter: 'x',
-  createdAt: new Date().toISOString(), description: '', state,
+  createdAt: new Date().toISOString(), description: '', state, notes: [],
 })
 const list = (id: string, defectIds: string[]): DefectList => ({
   id, name: `清单${id}`, createdAt: new Date().toISOString(), defectIds,

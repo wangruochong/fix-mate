@@ -235,6 +235,22 @@ class AcceptError(ApiModel):
     message: str
 
 
+class NoteImage(ApiModel):
+    #: 文件名,由系统生成:`<补充编号>-<序号>.<扩展名>`
+    name: str
+
+
+class DefectNote(ApiModel):
+    """处理人给缺陷补充的信息(文字加图片),只存在本地,不发飞书。"""
+
+    id: str
+    text: str
+    images: list[NoteImage] = []
+    created_at: datetime
+    #: 已被某次 AI 运行带入
+    used: bool = False
+
+
 class Defect(ApiModel):
     id: str
     title: str
@@ -275,6 +291,8 @@ class Defect(ApiModel):
     accept_error: AcceptError | None = None
     #: accepted / rejected / passed 时的处理结果
     outcome: Outcome | None = None
+    #: 处理人补充的信息,按添加先后。旧数据里没有这个字段,读出来是空
+    notes: list[DefectNote] = []
 
     @property
     def is_undone(self) -> bool:

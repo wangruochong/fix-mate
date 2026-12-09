@@ -150,6 +150,21 @@ export interface AcceptError {
   message: string
 }
 
+export interface NoteImage {
+  /** 文件名,由后端生成 */
+  name: string
+}
+
+/** 处理人补充的信息(文字加图片),只存在本地,不发飞书。 */
+export interface DefectNote {
+  id: string
+  text: string
+  images: NoteImage[]
+  createdAt: string
+  /** 已被某次 AI 运行带入 */
+  used: boolean
+}
+
 export interface Defect {
   id: string
   title: string
@@ -193,6 +208,8 @@ export interface Defect {
   acceptError?: AcceptError
   /** accepted / rejected / passed 时的处理结果 */
   outcome?: Outcome
+  /** 处理人补充的信息,按添加先后 */
+  notes: DefectNote[]
 }
 
 /** AI 视角下「未处理完」的状态。 */

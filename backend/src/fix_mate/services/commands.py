@@ -15,6 +15,8 @@ import asyncio
 import contextlib
 import logging
 import re
+import uuid
+from pathlib import Path
 from typing import Literal
 
 from fix_mate.adapters.review import ReviewOpener
@@ -28,7 +30,9 @@ from fix_mate.domain.models import (
     AppNotification,
     Defect,
     DefectList,
+    DefectNote,
     ListRecord,
+    NoteImage,
     PassCategory,
     Passed,
     RejectCategory,
@@ -40,6 +44,7 @@ from fix_mate.engine.external import Feishu
 from fix_mate.engine.ports import Accepter, AcceptFailed, Rechecker
 from fix_mate.seed import apply_seed
 from fix_mate.services.asker import Asker
+from fix_mate.services.attachments import AttachmentStore, validate_note
 from fix_mate.services.errors import DomainError, InvalidInput, NotFound
 from fix_mate.services.events import EventBus
 from fix_mate.services.notifier import Notifier
@@ -72,7 +77,10 @@ class Commands:
         reviewer: ReviewOpener | None = None,
         asker: Asker | None = None,
         staleness: Staleness | None = None,
+        attachments: AttachmentStore | None = None,
     ):
+        #: 补充信息的图片文件。没有(部分测试)时不能添加补充
+        self._attachments = attachments
         #: 方案可能过期的重算。没有(早期演示、测试)时不重算
         self._staleness = staleness
         #: 信息不足时 @ 创建人并等待。没有(没接飞书)时「继续处理」「催一下」不可用
@@ -251,6 +259,60 @@ class Commands:
         """重新决策一次。设置里的额度或开关改了、时钟变了之后调用,让新的额度马上生效。"""
         async with self._scheduler.lock:
             await self._scheduler.reconcile()
+
+    # ---------------------------------------------------------------- 补充信息
+
+    async def add_note(self, defect_id: str, text: str, images: list[bytes]) -> DefectNote:
+        """给缺陷加一条补充(文字和/或图片)。除已接受外的状态都可以;只记录,不影响缺陷的处理流程。"""
+        store = self._need_attachments()
+        async with self._scheduler.lock:
+            defect = self._get_defect(defect_id)
+            self._check_notes_editable(defect)
+            validate_note(text, images, len(defect.notes))
+            note_id = uuid.uuid4().hex[:12]
+            names = store.save(defect_id, note_id, images)
+            note = DefectNote(
+                id=note_id, text=text.strip(), images=[NoteImage(name=n) for n in names], created_at=self._clock()
+            )
+            defect.notes.append(note)
+            try:
+                self._repo.save_defect(defect)
+            except BaseException:
+                store.delete_note(defect_id, note_id)  # 没存成,图片不留孤儿文件
+                raise
+            self._bus.changed()
+            return note
+
+    async def delete_note(self, defect_id: str, note_id: str) -> None:
+        """删除一条补充和它的图片。补充不能编辑,写错了删掉重加。"""
+        store = self._need_attachments()
+        async with self._scheduler.lock:
+            defect = self._get_defect(defect_id)
+            self._check_notes_editable(defect)
+            if not any(n.id == note_id for n in defect.notes):
+                raise NotFound("这条补充不存在")
+            defect.notes = [n for n in defect.notes if n.id != note_id]
+            self._repo.save_defect(defect)
+            store.delete_note(defect_id, note_id)
+            self._bus.changed()
+
+    def note_image_path(self, defect_id: str, note_id: str, name: str) -> Path:
+        """补充里一张图片的文件路径。缺陷、补充或图片不存在都是 404。"""
+        defect = self._get_defect(defect_id)
+        note = next((n for n in defect.notes if n.id == note_id), None)
+        if note is None or name not in {i.name for i in note.images}:
+            raise NotFound("图片不存在")
+        return self._need_attachments().path_for(defect_id, note_id, name)
+
+    def _need_attachments(self) -> AttachmentStore:
+        if self._attachments is None:
+            raise DomainError("补充信息暂时不可用")
+        return self._attachments
+
+    @staticmethod
+    def _check_notes_editable(defect: Defect) -> None:
+        if defect.state == "accepted":
+            raise DomainError("已接受的缺陷不能再添加或删除补充信息")
 
     # ---------------------------------------------------------------- 清单(只是分组)
 

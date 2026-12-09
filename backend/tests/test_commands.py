@@ -943,3 +943,78 @@ class TestAcceptFailure:
         d = world.defect("BUG-2481")
         assert d.state == "review" and d.accept_error.step == 4
         assert "无法确认" in d.accept_error.message
+
+
+class TestNotes:
+    async def test_add_text_and_image_note_is_saved_and_published(self, world):
+        from tests.png_samples import PNG
+
+        note = await world.commands.add_note("BUG-2469", " 复现步骤:先登录 ", [PNG])
+        d = world.defect("BUG-2469")
+        assert [n.id for n in d.notes] == [note.id] and d.notes[0].text == "复现步骤:先登录"
+        assert d.notes[0].images[0].name == f"{note.id}-1.png" and d.notes[0].used is False
+        assert world.commands.note_image_path("BUG-2469", note.id, d.notes[0].images[0].name).read_bytes() == PNG
+
+    @pytest.mark.parametrize(
+        "defect_id",
+        ["BUG-2469", "BUG-2476", "BUG-2486", "TST-0933", "BUG-2481", "BUG-2450", "SUG-1103"],
+        ids=["queued", "analyzing", "waiting_reply", "paused", "review", "rejected", "passed"],
+    )
+    async def test_notes_can_be_added_and_deleted_in_every_state_but_accepted(self, world, defect_id):
+        before = world.defect(defect_id)
+        note = await world.commands.add_note(defect_id, "补充", [])
+        after = world.defect(defect_id)
+        assert after.state == before.state and after.step == before.step  # 只记录,不影响处理
+        await world.commands.delete_note(defect_id, note.id)
+        assert world.defect(defect_id).notes == []
+
+    async def test_accepted_defect_refuses_notes(self, world):
+        with pytest.raises(DomainError, match="已接受的缺陷不能再添加"):
+            await world.commands.add_note("BUG-2455", "补充", [])
+
+    async def test_note_added_before_accept_cannot_be_deleted_after(self, world):
+        note = await world.commands.add_note("BUG-2481", "x", [])
+        d = world.repo.get_defect("BUG-2481")
+        d.state = "accepted"
+        world.repo.save_defect(d)
+        with pytest.raises(DomainError, match="已接受"):
+            await world.commands.delete_note("BUG-2481", note.id)
+
+    async def test_delete_removes_image_files_and_unknown_note_is_404(self, world):
+        from tests.png_samples import PNG
+
+        note = await world.commands.add_note("BUG-2469", "", [PNG, PNG])
+        store = world.commands._attachments
+        assert len(store.paths("BUG-2469", note.id)) == 2
+        await world.commands.delete_note("BUG-2469", note.id)
+        assert store.paths("BUG-2469", note.id) == []
+        with pytest.raises(NotFound):
+            await world.commands.delete_note("BUG-2469", note.id)
+        with pytest.raises(NotFound):
+            await world.commands.add_note("NOPE-1", "x", [])
+
+    async def test_limits_are_enforced_and_leave_nothing_behind(self, world):
+        from fix_mate.services.errors import InvalidInput
+        from tests.png_samples import PNG
+
+        with pytest.raises(InvalidInput):
+            await world.commands.add_note("BUG-2469", "", [])
+        with pytest.raises(InvalidInput):
+            await world.commands.add_note("BUG-2469", "", [PNG, b"not an image"])
+        with pytest.raises(InvalidInput):
+            await world.commands.add_note("BUG-2469", "", [PNG] * 6)
+        assert world.defect("BUG-2469").notes == []
+        for _ in range(30):
+            await world.commands.add_note("BUG-2469", "x", [])
+        with pytest.raises(InvalidInput, match="最多 30 条"):
+            await world.commands.add_note("BUG-2469", "x", [])
+        assert len(world.defect("BUG-2469").notes) == 30
+
+    async def test_old_stored_defect_without_notes_loads_empty(self, world):
+        import json
+
+        data = world.defect("BUG-2469").to_json()
+        data.pop("notes")
+        from fix_mate.domain.models import Defect
+
+        assert Defect.model_validate(json.loads(json.dumps(data))).notes == []

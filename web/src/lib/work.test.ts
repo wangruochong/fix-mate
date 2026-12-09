@@ -5,7 +5,7 @@ import { groupDefects, listPinInfo, needsYouCount, queuePosition, rowExtra, wait
 
 const d = (id: string, state: Defect['state'], extra: Partial<Defect> = {}): Defect => ({
   id, title: id, type: 'Bug', priority: 'Major', requirement: 'r', version: 'v', reporter: 'x',
-  createdAt: '2026-11-01T00:00:00Z', description: '', state, ...extra,
+  createdAt: '2026-11-01T00:00:00Z', description: '', state, notes: [], ...extra,
 })
 
 describe('缺陷页辅助', () => {
