@@ -6,12 +6,12 @@ React 19 + TypeScript + Vite + Tailwind 4 + shadcn/ui。设计见 `../docs/desig
 
 前端只连真实的 Python 后端,有两种模式(都在仓库根目录用 `./fixmate` 启动,见根目录 `README.md`):
 
-- **演示模式** `./fixmate --demo`:后端用开发模式(`FIXMATE_ENV=dev`),飞书、Jenkins、改代码都是假的,带演示数据;数据放在独立的 `~/.fixmate-demo`,可以随时删掉。
+- **演示模式** `./fixmate -d`(`--demo`):后端用开发模式(`FIXMATE_ENV=dev`),飞书、Jenkins、改代码都是假的,带演示数据;数据放在独立的 `~/.fixmate-demo`,可以随时删掉。
 - **真实模式** `./fixmate`:真实的飞书、Jenkins、git 和 Claude。
 
 ```bash
 npm install
-./fixmate --demo --hmr   # 在仓库根目录:演示模式 + vite 热更新,打开 http://localhost:5173
+./fixmate -dr           # 在仓库根目录:演示模式 + vite 热更新,打开 http://localhost:5173
 npm run dev        # 只起 vite,/api 转发给后端(VITE_BACKEND_URL,默认 http://127.0.0.1:8000),后端要另外启动
 npm test           # 单元测试(纯逻辑)
 npm run e2e        # 端到端测试(自动启动 vite 和演示模式的后端,需先 npx playwright install chromium)
