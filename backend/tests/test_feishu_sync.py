@@ -419,3 +419,14 @@ class TestReopened:
         await sync(sw)
         [r] = [r for r in fold_events(sw.repo.all_events()) if r.id == "BUG-1"]
         assert r.arrived_at == int(NOW.timestamp() * 1000) and r.resolved_at is None
+
+
+async def test_forgetting_changes_also_forgets_what_was_resolved(tmp_path):
+    """演示数据重置后又会灌入同样编号的缺陷:它们在假飞书上不能还是「已解决」,否则会被当成已不在待处理里。"""
+    from fix_mate.adapters.fakes import FakeFeishu
+
+    feishu = FakeFeishu()
+    await feishu.mark_resolved("BUG-1")
+    assert (await feishu.fetch_status("BUG-1")).active is False
+    feishu.forget_changes()
+    assert (await feishu.fetch_status("BUG-1")).active is True

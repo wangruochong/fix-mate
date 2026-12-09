@@ -277,7 +277,9 @@ class FakeFeishu:
         self.gone.pop(defect.id, None)
 
     def forget_changes(self) -> None:
-        """清掉飞书上的各种变化(已不在、被改、重新打开),回到「什么都没发生」。"""
+        """清掉飞书上的各种变化(已不在、被改、重新打开、被 FixMate 解决过),回到「什么都没发生」。
+        演示数据重置后又会灌入同样编号的缺陷,它们在飞书上必须是还没解决的。"""
+        self.resolved.clear()
         self.gone.clear()
         self.edits.clear()
         self.listed.clear()

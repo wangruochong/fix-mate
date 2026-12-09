@@ -986,3 +986,26 @@ test('接受中的缺陷:转到后台后列表和详情都有「接受中」标�
   await page.getByRole('button', { name: '完成' }).click()
   await expect(page.getByText('接受中')).toHaveCount(0) // 已接受,标识消失(已处理组默认折叠,所以不看那一行)
 })
+
+test('飞书上改了缺陷内容:同步到本地并标出「飞书内容有更新」,不自动重新评估', async ({ page }) => {
+  await page.evaluate(() =>
+    fetch('/api/dev/feishu-edit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'BUG-2481', description: '飞书上新改的描述' }) }),
+  )
+  const target = row(page, '登录页点击「忘记密码」无响应')
+  await expect(target).toContainText('飞书内容有更新', { timeout: 20_000 })
+  await expect(target).toContainText('待审核') // 状态不变,没有被自动重新评估
+  await target.click()
+  await expect(page.getByText('飞书上的内容有更新')).toBeVisible()
+  await expect(page.getByText('飞书上新改的描述')).toBeVisible()
+})
+
+test('缺陷在飞书上已不在你的待处理里:自动跳过并说明原因', async ({ page }) => {
+  await row(page, '登录页点击「忘记密码」无响应').click()
+  await expect(page.getByRole('button', { name: '接受并发布' })).toBeVisible()
+  await page.evaluate(() =>
+    fetch('/api/dev/feishu-gone', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'BUG-2481', reason: '已被 张三 解决' }) }),
+  )
+  await expect(page.getByText('飞书里这条缺陷已不在你的待处理里')).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByText('已被 张三 解决').first()).toBeVisible()
+  await expect(page.getByRole('button', { name: '接受并发布' })).toHaveCount(0)
+})

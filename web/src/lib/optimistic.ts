@@ -19,4 +19,5 @@ export const REEVALUATE_PATCH: DefectPatch = {
   needsRecheck: undefined,
   cached: undefined,
   acceptError: undefined,
+  sourceChanged: undefined,
 }
