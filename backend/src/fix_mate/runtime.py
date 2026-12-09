@@ -411,6 +411,10 @@ class Runtime:
             raise ServiceNotReady("请先完成首次设置(或者设置正在应用中,请稍后重试)。")
         return self.engine.commands
 
+    @property
+    def is_dev(self) -> bool:
+        return self._startup.dev
+
     def dev_tools(self) -> DevTools:
         """开发调试操作(仅开发模式)。"""
         self.commands()  # 引擎没有运行就是 503

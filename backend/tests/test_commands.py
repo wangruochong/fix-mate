@@ -647,6 +647,16 @@ class TestReview:
         out = world.defect("BUG-2481").outcome
         assert (out.category, out.reason) == ("not_code", "不是代码问题")
 
+    async def test_a_defect_handed_to_you_can_be_passed_directly(self, world):
+        assert world.defect("TST-0933").state == "paused"
+        await world.commands.pass_("TST-0933", "not_code", "不用修了")
+        d = world.defect("TST-0933")
+        assert (d.state, d.pause, d.outcome.kind) == ("passed", None, "passed")
+
+    async def test_a_preempted_or_queued_defect_cannot_be_passed(self, world):
+        with pytest.raises(DomainError):
+            await world.commands.pass_("BUG-2469", "later")  # 排队中
+
     @pytest.mark.parametrize("category", ["ai_unfixable", "ask_exhausted", "timeout", "nope"])
     async def test_pass_refuses_categories_only_the_system_uses(self, world, category):
         with pytest.raises(DomainError, match="原因类别"):

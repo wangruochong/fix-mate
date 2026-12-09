@@ -5,7 +5,6 @@ import './index.css'
 import App from './App.tsx'
 import { connectEvents } from './api/events'
 import { queryClient } from './api/queryClient'
-import { USE_MOCK } from './config'
 
 /** 界面主题跟随系统的深浅色设置。 */
 function followSystemTheme() {
@@ -17,11 +16,6 @@ function followSystemTheme() {
 
 async function bootstrap() {
   followSystemTheme()
-  // import.meta.env.DEV 写在这里,正式构建时整段连同假数据一起被去掉
-  if (import.meta.env.DEV && USE_MOCK) {
-    const { startMocking } = await import('./mock/browser')
-    await startMocking()
-  }
   connectEvents()
   createRoot(document.getElementById('root')!).render(
     <StrictMode>

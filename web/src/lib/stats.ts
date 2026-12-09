@@ -41,7 +41,7 @@ const OUTCOME_LABEL: Record<StatOutcome, string> = {
 const ratio = (n: number, d: number) => (d === 0 ? null : n / d)
 
 /**
- * 从原始记录汇总出统计页的数据。这是前端假后端用的实现,**真实后端按同样的口径汇总**(`backend/src/fix_mate/services/stats.py`,两边共用 `stats-cases.json` 保证一致):
+ * 从原始记录汇总出统计页的数据。后端按同样的口径汇总,与这里保持一致(`backend/src/fix_mate/services/stats.py`,两边共用 `stats-cases.json` 保证一致):
  * 范围按缺陷到达的时间;版本筛选只影响数字,不影响可选的版本列表。
  */
 export function computeStats(records: StatRecord[], opts: { range: StatsRange; version?: string; now: number; tzOffsetMinutes?: number }): Stats {

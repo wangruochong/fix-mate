@@ -74,7 +74,7 @@ export const actions = {
   runCheck: (name: 'git' | 'claude') => call<CheckResult>('/setup/check', 'POST', { name }),
   syncNow: () => call<{ added: number }>('/sync'),
 
-  /** 开发调试,只在假接口下可用 */
+  /** 开发调试,只在演示模式(开发模式的后端)下可用 */
   dev: {
     newDefect: () => call('/dev/new-defect'),
     bulk: (count: number) => call('/dev/bulk', 'POST', { count }),

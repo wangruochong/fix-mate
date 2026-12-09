@@ -97,6 +97,11 @@ class FailStepInput(BaseModel):
     step: int | None = None
 
 
+class DevPickAppInput(BaseModel):
+    path: str | None
+    known: bool = False
+
+
 class DevTargetInput(BaseModel):
     """调试操作的目标缺陷。不填就取第一个符合条件的(正在处理的、等待补充的)。"""
 
@@ -326,12 +331,15 @@ class PickAppInput(ApiModel):
 
 
 @setup_router.post("/setup/pick-app")
-async def pick_app_route(body: PickAppInput | None = None):
+async def pick_app_route(runtime: RuntimeDep, body: PickAppInput | None = None):
     """弹出系统的选择窗口让用户选一个应用(用于设置「外部 diff 工具」和「代码编辑器」)。
 
     返回 .app 路径和 known(是不是已知适合这个用途的工具,不是的话前端会问用户一句,但不拦截);取消返回 path 为 null。
     """
     kind = body.kind if body else "diff"
+    if runtime.is_dev:  # 开发(演示)模式不弹系统窗口,返回固定的假应用;端到端测试可用 /api/dev/pick-app 改结果
+        path, known = runtime.dev_fakes.pick_app(kind)
+        return {"path": path, "known": known}
     path = await pick_app(kind)
     return {"path": path, "known": is_known_app(path, kind) if path else False}
 
@@ -427,9 +435,17 @@ async def dev_timeout(dev: DevDep, body: DevTargetInput | None = None):
     return OK
 
 
+@dev_router.post("/pick-app")
+async def dev_pick_app(body: DevPickAppInput, runtime: RuntimeDep):
+    """设定之后「选择应用」返回的结果(path 为 null 表示用户取消),一直有效直到重置。用来测未知应用的提示。"""
+    runtime.dev_fakes.pick_result = (body.path, body.known and body.path is not None)
+    return OK
+
+
 @dev_router.post("/reset")
 async def dev_reset(commands: CommandsDep, runtime: RuntimeDep):
     await commands.reset()
+    runtime.dev_fakes.pick_result = None
     runtime.dev_fakes.forget_comments()  # 假飞书里旧的回复不能带到重新灌入的演示数据里
     return OK
 

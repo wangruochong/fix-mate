@@ -234,7 +234,20 @@ async def test_open_review_reports_when_the_mode_does_not_support_it(client):
     assert (await client.post("/api/defects/NOPE-1/open-review")).status_code in (400, 404)
 
 
-async def test_pick_app_returns_the_chosen_path_or_null_when_cancelled(client, monkeypatch):
+@pytest.fixture
+async def real_client(tmp_path):
+    """非开发模式的客户端:「选择应用」走真实的选择器(测试里被替换掉)。"""
+    app = create_app(Settings(data_dir=tmp_path, dev=False, seed=False), runner=StubExecutor(interval=None))
+    transport = httpx.ASGITransport(app=app)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(transport=transport, base_url="http://localhost") as c,
+    ):
+        yield c
+
+
+async def test_pick_app_returns_the_chosen_path_or_null_when_cancelled(real_client, monkeypatch):
+    client = real_client
     chosen = {"value": "/Applications/Fork.app"}
 
     async def fake_pick(kind="diff"):
@@ -272,7 +285,8 @@ async def test_open_editor_reports_when_the_mode_does_not_support_it(client):
     assert (await client.post("/api/defects/NOPE-1/open-editor")).status_code in (400, 404)
 
 
-async def test_pick_app_takes_a_kind_and_rejects_anything_else(client, monkeypatch, tmp_path):
+async def test_pick_app_takes_a_kind_and_rejects_anything_else(real_client, monkeypatch, tmp_path):
+    client = real_client
     import plistlib
 
     app = tmp_path / "Visual Studio Code.app"
@@ -290,6 +304,33 @@ async def test_pick_app_takes_a_kind_and_rejects_anything_else(client, monkeypat
     assert asked == ["editor", "diff"]
     bad = await client.post("/api/setup/pick-app", json={"kind": 'x" & do shell script "evil'})
     assert bad.status_code == 422 and asked == ["editor", "diff"]  # 不认识的 kind 在校验时就拒绝,不会走到选择器
+
+
+async def test_dev_pick_app_returns_a_fixed_fake_app_without_a_dialog(client, monkeypatch):
+    async def boom(kind="diff"):
+        raise AssertionError("开发模式不该弹系统窗口")
+
+    monkeypatch.setattr(routes, "pick_app", boom)
+    assert (await client.post("/api/setup/pick-app")).json() == {"path": "/Applications/Fork.app", "known": True}
+    editor = await client.post("/api/setup/pick-app", json={"kind": "editor"})
+    assert editor.json() == {"path": "/Applications/Visual Studio Code.app", "known": True}
+
+
+async def test_dev_pick_app_sets_the_next_results_until_reset(client):
+    unknown = {"path": "/Applications/Calculator.app", "known": False}
+    assert (await client.post("/api/dev/pick-app", json=unknown)).json() == {"ok": True}
+    for _ in range(2):  # 一直有效,不是只管一次
+        assert (await client.post("/api/setup/pick-app")).json() == unknown
+    await client.post("/api/dev/pick-app", json={"path": None, "known": True})  # 取消:path 为空时 known 一定是 false
+    assert (await client.post("/api/setup/pick-app")).json() == {"path": None, "known": False}
+    await client.post("/api/dev/reset")
+    assert (await client.post("/api/setup/pick-app")).json()["path"] == "/Applications/Fork.app"
+
+
+async def test_dev_mode_saves_the_fake_picked_app_even_if_it_is_not_installed(client):
+    settings = (await client.get("/api/setup")).json()["settings"]
+    settings["diffTool"] = "/Applications/NoSuchApp.app"
+    assert (await client.put("/api/settings", json={"settings": settings})).status_code == 200
 
 
 async def test_app_icon_is_chosen_by_a_whitelisted_which_not_by_a_path(client, monkeypatch, tmp_path):
@@ -509,7 +550,14 @@ async def test_dev_needs_info_on_a_chosen_defect_uses_the_next_question_set_each
     assert d["wait"]["round"] == 2 and d["wait"]["questions"][0].startswith("谢谢,还差一点")
 
 
-async def test_dev_needs_info_hands_off_when_the_creator_is_unknown(client):
+async def test_dev_needs_info_hands_off_when_the_creator_is_unknown(client, monkeypatch):
+    import random
+
+    from fix_mate import dev_data
+
+    original = dev_data.fake_defects
+    # 批量生成的类型和状态是随机的(类型决定编号前缀);固定种子,让生成的是排队中的 BUG-5000
+    monkeypatch.setattr(dev_data, "fake_defects", lambda n: original(n, rng=random.Random(2)))
     await client.post("/api/dev/bulk", json={"count": 1})  # 批量生成的缺陷没有创建人
     bulk = next(d for d in (await client.get("/api/defects")).json() if d["id"] == "BUG-5000")
     assert "creatorKey" not in bulk

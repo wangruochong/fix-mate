@@ -82,7 +82,7 @@ async def check_claude() -> CheckResult:
 # ---------------------------------------------------------------- 校验
 
 
-def _validate_app_setting(value: str, label: str) -> None:
+def _validate_app_setting(value: str, label: str, *, check_exists: bool = True) -> None:
     """「用哪个应用打开审核目录」这类设置的校验(外部 diff 工具、代码编辑器共用,规则必须一样)。
 
     值会作为参数交给 `open -a`:以 - 开头会被当成选项;不可打印字符(换行、控制符)没有合法的应用名会用到。
@@ -93,11 +93,12 @@ def _validate_app_setting(value: str, label: str) -> None:
         return
     if len(value) > 200 or value.startswith("-") or not value.isprintable():
         raise DomainError(f"{label}填写不合法:应用名不能以 - 开头,也不能含换行或控制字符")
-    if value.startswith(("/", "~")) and not Path(value).expanduser().is_dir():
+    if check_exists and value.startswith(("/", "~")) and not Path(value).expanduser().is_dir():
         raise DomainError(f"找不到这个应用:{value}")
 
 
-def validate_settings(s: AppSettings) -> None:
+def validate_settings(s: AppSettings, *, check_app_paths: bool = True) -> None:
+    """check_app_paths:开发(演示)模式的假选择器返回的应用不一定装在这台机器上,那时不检查路径是否存在。"""
     if not _BRANCH.fullmatch(s.main_branch):
         raise DomainError("主分支名不合法")
     if s.claude_assess_budget <= 0 or s.claude_fix_budget <= 0:
@@ -112,8 +113,8 @@ def validate_settings(s: AppSettings) -> None:
         raise DomainError("每天最多花费不能是负数(0 表示不限制)")
     if s.jenkins_url and not s.jenkins_url.startswith(("http://", "https://")):
         raise DomainError("Jenkins 地址要以 http:// 或 https:// 开头")
-    _validate_app_setting(s.diff_tool, "外部 diff 工具")
-    _validate_app_setting(s.editor_app, "代码编辑器")
+    _validate_app_setting(s.diff_tool, "外部 diff 工具", check_exists=check_app_paths)
+    _validate_app_setting(s.editor_app, "代码编辑器", check_exists=check_app_paths)
     keys = [p.key for p in s.jenkins_projects]
     if any(not p.key or not p.job for p in s.jenkins_projects):
         raise DomainError("每个 Jenkins 项目都要填写项目标识和 job 名称")
@@ -254,7 +255,7 @@ class SetupService:
             )
             for p in new.jenkins_projects
         ]
-        validate_settings(new)
+        validate_settings(new, check_app_paths=not self._startup.dev)
         self._repo.save_app_settings(new)
         if clear_jenkins_token:
             self._secrets.delete(JENKINS_TOKEN)

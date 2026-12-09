@@ -25,7 +25,7 @@ Jenkins 的 Token 保存在系统钥匙串里,不进业务库,也不会出现在
 ```bash
 FIXMATE_ENV=dev uv run fix-mate          # http://127.0.0.1:8000
 # 另开一个终端启动前端,连这个后端:
-cd ../web && VITE_USE_MOCK=false npm run dev
+cd ../web && npm run dev
 ```
 
 先在 `web/` 里 `npm run build` 的话,后端会直接提供页面,**一个进程就够了**:打开 http://127.0.0.1:8000。
@@ -97,7 +97,7 @@ src/fix_mate/
 - 真实的 Claude Code 集成测试默认跳过:
   `FIXMATE_RUN_CLAUDE_TESTS=1 FIXMATE_CLAUDE_MODEL=haiku uv run pytest tests/test_claude_integration.py -s`
   (花费很小,每个测试有费用上限)。
-- 前后端联调:`cd ../web && npm run e2e`,同一套浏览器测试会分别对假接口和真实后端各跑一遍。
+- 前后端联调:`cd ../web && npm run e2e`,浏览器测试连演示模式的后端(开发模式,临时数据目录)。
 
 ## 还没做的
 

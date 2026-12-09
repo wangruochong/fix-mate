@@ -267,6 +267,14 @@ class DevFakes:
         self._jenkins = jenkins
         self._feishu = feishu
         self._incoming = 0
+        #: 下一次「选择应用」要返回的结果(路径,是否已知);None 表示用默认的假应用。一直有效直到重置
+        self.pick_result: tuple[str | None, bool] | None = None
+
+    def pick_app(self, kind: str) -> tuple[str | None, bool]:
+        """开发模式的「选择应用」:不弹系统窗口,返回设定的结果,没设定就返回一个固定的已知应用。"""
+        if self.pick_result is not None:
+            return self.pick_result
+        return ("/Applications/Visual Studio Code.app" if kind == "editor" else "/Applications/Fork.app", True)
 
     def feishu_new_defect(self) -> Defect:
         """假装飞书上来了一条分配给你的新缺陷:放进假飞书的收件箱,等轮询器去拉取。"""

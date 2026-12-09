@@ -19,7 +19,6 @@
     "class-variance-authority": "^0.7.1",
     "cn": "^0.4.0",
     "lucide-react": "^1.76.0",
-    "msw": "^2.15.0",
     "next-themes": "^0.4.6",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -40,10 +39,5 @@
     "typescript": "~7.0.2",
     "vite": "^8.3.6",
     "vitest": "^4.1.12"
-  },
-  "msw": {
-    "workerDirectory": [
-      "public"
-    ]
   }
 }

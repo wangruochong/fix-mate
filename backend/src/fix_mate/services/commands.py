@@ -329,7 +329,11 @@ class Commands:
             raise DomainError("请选择跳过的原因类别")
         reason = (reason or "").strip() or label  # 没写原因就用类别的显示名,和前端的假后端一致
         async with self._scheduler.lock:
-            defect = self._get_review_defect(defect_id)
+            defect = self._get_defect(defect_id)
+            handed_to_user = defect.state == "paused" and defect.pause is not None and defect.pause.cause == "user"
+            if not handed_to_user:  # 转给用户的缺陷(出错、信息不足)也可以直接跳过,不用等到待审核
+                defect = self._get_review_defect(defect_id)
+            defect.pause = None
             defect.state = "passed"
             defect.outcome = Passed(auto=False, category=category, reason=reason)
             self._repo.save_defect(defect)
