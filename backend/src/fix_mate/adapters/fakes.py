@@ -256,6 +256,7 @@ class FakeFeishu:
 class FakeJenkins:
     def __init__(self, *, delay: float = 0.0, version: str = "3.8.0.{n}", first: int = 2401):
         self._delay = delay
+        self.default_delay = delay
         #: 版本号的格式,{n} 是版本序号,第一次打包是 first。联调时用一眼能看出是假的号(如 999{n:03d},从 1 起)
         self._version = version
         self._first = first
@@ -302,6 +303,10 @@ class DevFakes:
     def forget_comments(self) -> None:
         """重置演示数据时:假飞书里记着的评论(FixMate 发的、别人回复的)一并清掉,免得对不上新的演示数据。"""
         self._feishu.forget_comments()
+
+    def set_jenkins_delay(self, seconds: float | None) -> None:
+        """让假 Jenkins 打包要多久(秒),用来看「接受中」的界面;None 恢复默认。"""
+        self._jenkins._delay = self._jenkins.default_delay if seconds is None else seconds
 
     def fail_step(self, step: int | None) -> None:
         """让接受流程的第 step 步(0 起,只支持 4、5、6)失败;传 None 恢复正常。"""

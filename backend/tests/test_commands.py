@@ -1,5 +1,6 @@
 """用户操作的行为测试。用例对应前端 `web/src/mock/mock.test.ts`,同一份行为在后端要同样成立。"""
 
+import asyncio
 from datetime import timedelta
 from typing import ClassVar
 
@@ -579,6 +580,35 @@ class TestReview:
         await world.commands.accept("BUG-2481")
         await world.wait_until(lambda: world.defect("BUG-2481").state == "accepted")
         assert world.executor.main_rev == 1
+
+    async def test_a_defect_that_is_being_accepted_says_so_until_the_flow_ends(self, world):
+        """页面刷新后也要能看出哪个缺陷在接受中:读取时按内存里的接受状态算出 accepting。"""
+        from fix_mate.engine.ports import AcceptResult
+
+        release = asyncio.Event()
+
+        class Accepter:
+            async def accept(self, defect, on_progress, prefix=""):
+                on_progress(3, None)
+                await release.wait()
+                return AcceptResult(ota="3.8.0.9999", commit="abc1234")
+
+            async def forget(self, defect_id):
+                pass
+
+            def unavailable_reason(self):
+                return None
+
+        world.commands._accepter = Accepter()
+        assert world.commands.defect("BUG-2481").accepting is None
+        await world.commands.accept("BUG-2481")
+        await asyncio.sleep(0)
+        info = world.commands.defect("BUG-2481").accepting
+        assert info is not None and info.ota is None
+        assert world.commands.defect("BUG-2476").accepting is None  # 别的缺陷不受影响
+        release.set()
+        await world.wait_until(lambda: world.defect("BUG-2481").state == "accepted")
+        assert world.commands.defect("BUG-2481").accepting is None
 
     async def test_the_progress_events_are_published(self, world):
         from fix_mate.engine.ports import AcceptResult

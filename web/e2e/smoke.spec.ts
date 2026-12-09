@@ -960,3 +960,29 @@ test('重新评估:已跳过的缺陷直接重新评估,不弹确认框', async 
   await expect(page.getByText('已加入待处理队列')).toBeVisible()
   await expect(page.getByText('已有的探索会保留')).toHaveCount(0) // 终态底部栏的提示消失:不再是已跳过
 })
+
+test('接受中的缺陷:转到后台后列表和详情都有「接受中」标识,刷新页面也在,能随时回到进度', async ({ page }) => {
+  const defect = await newFeishuDefectInReview(page)
+  await page.evaluate(() =>
+    fetch('/api/dev/jenkins-delay', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ seconds: 8 }) }),
+  )
+  await page.getByRole('button', { name: '接受并发布' }).click()
+  await page.getByRole('button', { name: '确认接受' }).click()
+  await page.getByRole('button', { name: '转到后台' }).click()
+
+  // 详情里:接受中的卡片,底部按钮变成「查看接受进度」
+  await expect(page.getByText('正在接受并发布')).toBeVisible()
+  await expect(page.getByRole('button', { name: '查看接受进度' })).toBeVisible()
+  // 列表里:状态标签是「接受中」
+  await page.keyboard.press('Escape')
+  await expect(row(page, defect.title)).toContainText('接受中')
+
+  // 刷新页面后(界面里的实时进度没了)也还能看出来,并且能回到进度
+  await page.reload()
+  await expect(row(page, defect.title)).toContainText('接受中')
+  await row(page, defect.title).click()
+  await page.getByRole('button', { name: '查看接受进度' }).click()
+  await expect(page.getByRole('heading', { name: '已接受并发布' })).toBeVisible({ timeout: 30_000 })
+  await page.getByRole('button', { name: '完成' }).click()
+  await expect(page.getByText('接受中')).toHaveCount(0) // 已接受,标识消失(已处理组默认折叠,所以不看那一行)
+})

@@ -12,6 +12,8 @@ import { partialResult } from '@/lib/detail'
 import { MAX_MENTIONS, mentionCount, queuePosition } from '@/lib/work'
 import { clock, timeAgo } from '@/lib/format'
 import { cn } from 'cn'
+import { useAccepting } from '@/lib/use-accepting'
+import { useUi } from '@/store/ui'
 import type { Defect, WaitInfo } from '@/types/defect'
 import { FixCards } from './fix-cards'
 
@@ -20,10 +22,25 @@ const SKELETON = 'my-2 h-3 animate-shimmer rounded-sm bg-[linear-gradient(90deg,
 /** 详情主体里随状态变化的部分。描述、所属清单等公共部分在 detail-drawer 里。 */
 export function StateBody({ defect, defects }: { defect: Defect; defects: Defect[] }) {
   const step = defect.step ?? 0
+  const accepting = useAccepting(defect)
+  const openDialog = useUi((s) => s.openDialog)
   switch (defect.state) {
     case 'review':
       return (
         <>
+          {accepting && (
+            <Card tone="info">
+              <CardTitle icon={Spinner} sub={`第 ${Math.min(accepting.step + 1, 7)} / 7 步`}>
+                正在接受并发布
+              </CardTitle>
+              <p className="opacity-90">{ACCEPT_STEP_NAMES[Math.min(accepting.step, 6)]}…… 过程在后台进行,你可以继续做别的。</p>
+              <div>
+                <Button size="sm" variant="outline" onClick={() => openDialog({ kind: 'accept', defectId: defect.id })}>
+                  查看进度
+                </Button>
+              </div>
+            </Card>
+          )}
           {defect.acceptError && (
             <Card tone="warn">
               <CardTitle icon={AlertTriangle}>

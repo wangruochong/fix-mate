@@ -1,10 +1,12 @@
 import { BellRing, Check, ChevronRight, Code2, ExternalLink, Play, RefreshCw, RotateCcw, SkipForward, X } from 'lucide-react'
 import { cn } from 'cn'
 import { actions } from '@/api/actions'
+import { Spinner } from '@/components/common/feedback'
 import { Button } from '@/components/ui/button'
 import { continueLabel, isFinal, STEPS } from '@/lib/defect'
 import { nextReviewFor } from '@/lib/detail'
 import { notify } from '@/lib/toast'
+import { useAccepting } from '@/lib/use-accepting'
 import { MAX_MENTIONS, mentionCount } from '@/lib/work'
 import { useUi } from '@/store/ui'
 import { OpenButton } from './open-button'
@@ -110,10 +112,7 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
   const openDialog = useUi((s) => s.openDialog)
   const openDetail = useUi((s) => s.openDetail)
   const viewListId = useUi((s) => s.viewListId)
-  const accepting = useUi((s) => {
-    const p = s.acceptProgress[defect.id]
-    return !!p && p.step < 7 && !p.error
-  })
+  const accepting = !!useAccepting(defect)
   const id = defect.id
 
   // 已跳过、已拒绝:补充信息后(或 AI 判断错了)可以重新评估。已接受的已经 push 并打了包,不能重来
@@ -144,7 +143,7 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
   switch (defect.state) {
     case 'review': {
       const mustRecheck = !!defect.needsRecheck && !defect.rechecking && !accepting // 要先复核:按钮看起来是灰的但可以点,点了会指给用户看该做什么
-      const blocked = !!defect.rechecking || accepting // 复核中、接受中:真的不能点
+      const blocked = !!defect.rechecking // 复核中:真的不能点。接受中时这个按钮变成「查看接受进度」,可以点
       return (
         <Bar
           left={
@@ -176,11 +175,11 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
             disabled={blocked}
             aria-disabled={mustRecheck || blocked}
             className={cn(mustRecheck && 'opacity-45')}
-            title={acceptTitle(defect)}
+            title={accepting ? '接受正在后台进行,点开查看进度' : acceptTitle(defect)}
             onClick={() => (mustRecheck ? guideToRecheck() : openDialog({ kind: 'accept', defectId: id }))}
           >
-            <Check />
-            {defect.acceptError ? '重试接受' : '接受并发布'}
+            {accepting ? <Spinner className="size-4" /> : <Check />}
+            {accepting ? '查看接受进度' : defect.acceptError ? '重试接受' : '接受并发布'}
           </Button>
         </Bar>
       )

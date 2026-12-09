@@ -26,6 +26,7 @@ from fix_mate.domain.models import (
     USER_PASS_CATEGORY_LABEL,
     Accepted,
     AcceptError,
+    AcceptingInfo,
     AcceptProgressEvent,
     AppNotification,
     Defect,
@@ -108,10 +109,10 @@ class Commands:
         queue = queue_order({d.id: d for d in defects}, pins)
         queued = {d.id for d in queue}
         ordered = [*queue, *(d for d in defects if d.id not in queued)]
-        return [self._with_pinned(d, pins) for d in ordered]
+        return [self._decorate(d, pins) for d in ordered]
 
     def defect(self, defect_id: str) -> Defect:
-        return self._with_pinned(self._get_defect(defect_id), self._repo.pin_ids())
+        return self._decorate(self._get_defect(defect_id), self._repo.pin_ids())
 
     def lists(self) -> list[DefectList]:
         return [
@@ -498,6 +499,7 @@ class Commands:
             if defect_id in self._accepting:
                 return
             self._accepting.add(defect_id)
+        self._bus.changed()  # 列表和详情要马上标出「接受中」
         self._spawn(self._run_accept(defect, prefix))
 
     async def _run_accept(self, defect: Defect, prefix: str = "") -> None:
@@ -697,9 +699,14 @@ class Commands:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    @staticmethod
-    def _with_pinned(defect: Defect, pins: list[str]) -> Defect:
+    def _decorate(self, defect: Defect, pins: list[str]) -> Defect:
+        """读取时补上算出来、不存库的字段:是否置顶、是否正在接受中(和做到第几步)。"""
         defect.pinned = True if defect.is_undone and defect.id in pins else None
+        if defect.id in self._accepting:
+            record = self._repo.get_accept_record(defect.id)
+            defect.accepting = AcceptingInfo(step=record.done, ota=record.ota)
+        else:
+            defect.accepting = None
         return defect
 
     def _pinnable_in(self, record: ListRecord) -> list[Defect]:

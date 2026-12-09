@@ -129,7 +129,7 @@ test('从零开始:检查、准备专属仓库、开始使用、保存设置、�
   await page.locator('nav').getByRole('button', { name: '设置' }).click()
   await expect(page.getByLabel('Job 名称')).toHaveCount(2)
   await expect(page.getByLabel('Job 名称').last()).toHaveValue('mobile/ios-ota')
-  await expect(page.getByLabel('提交号参数').first()).toHaveValue('COMMIT')
+  await expect(page.getByLabel('提交号参数').first()).toHaveValue('') // 默认留空:不传参数,由 job 自己拉最新代码
 
   // 6. 飞书:开发模式里有假飞书。放进一个新缺陷,点「立即同步」拉取
   await page.evaluate(() => fetch('/api/dev/feishu-new-defect', { method: 'POST' }))

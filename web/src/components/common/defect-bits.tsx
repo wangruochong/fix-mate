@@ -1,6 +1,7 @@
 import { Check, Clock, MessageCircleQuestion, Pause, SkipForward, X } from 'lucide-react'
 import { cn } from 'cn'
 import { PRIORITY_COLOR, stateLabel } from '@/lib/defect'
+import { useAccepting } from '@/lib/use-accepting'
 import type { Defect, DefectState, Priority } from '@/types/defect'
 import type { DefectList } from '@/types/list'
 import { Spinner } from './feedback'
@@ -16,8 +17,15 @@ export function PriorityDot({ priority }: { priority: Priority }) {
 }
 
 /** 缺陷行最左边的状态图标。 */
-export function StateIcon({ state }: { state: DefectState }) {
+export function StateIcon({ state, accepting = false }: { state: DefectState; accepting?: boolean }) {
   const base = 'grid size-[22px] shrink-0 place-items-center rounded-full'
+  if (accepting) {
+    return (
+      <div className={base}>
+        <Spinner />
+      </div>
+    )
+  }
   switch (state) {
     case 'analyzing':
       return (
@@ -82,7 +90,16 @@ const STATE_TONE = {
 } as const
 
 /** 缺陷状态标签。已暂停按原因拆开:让位中(灰,自动恢复)、信息不足(琥珀)、处理出错(红),后两种要你处理。 */
-export function StateBadge({ defect }: { defect: Pick<Defect, 'state' | 'pause'> }) {
+export function StateBadge({ defect }: { defect: Pick<Defect, 'id' | 'state' | 'pause' | 'accepting'> }) {
+  const accepting = useAccepting(defect)
+  if (accepting) {
+    return (
+      <Tag tone="accent" title="正在接受并发布,点开详情可以查看进度">
+        <Spinner className="mr-1 size-3" />
+        接受中
+      </Tag>
+    )
+  }
   const label = stateLabel(defect)
   const tone = defect.state !== 'paused' ? STATE_TONE[defect.state] : label === '让位中' ? 'gray' : label === '信息不足' ? 'warn' : 'bad'
   return <Tag tone={tone}>{label}</Tag>

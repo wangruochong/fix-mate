@@ -60,7 +60,7 @@ class Repository:
                 defect.state,
                 defect.created_at.isoformat(),
                 # pinned 是读取时按置顶列表算出来的,存下来只会过期
-                defect.model_dump_json(exclude_none=True, exclude={"pinned"}),
+                defect.model_dump_json(exclude_none=True, exclude={"pinned", "accepting"}),
             ),
         )
 

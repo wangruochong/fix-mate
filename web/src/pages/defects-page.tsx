@@ -4,6 +4,7 @@ import { cn } from 'cn'
 import { actions } from '@/api/actions'
 import { useAppData, useSetup } from '@/api/queries'
 import { EmptyBlock } from '@/components/common/feedback'
+import { useAccepting } from '@/lib/use-accepting'
 import { PinTag, PriorityDot, StateBadge, StateIcon } from '@/components/common/defect-bits'
 import { Tag } from '@/components/common/tag'
 import { DefectSearch } from '@/components/defect-search'
@@ -68,6 +69,7 @@ function DefectRow({ defect: d, index }: { defect: Defect; index?: number }) {
     const jumped = was.index !== undefined && index !== undefined && Math.abs(was.index - index) > 1
     if (was.pinned !== d.pinned || jumped) fadeBackground(ref.current)
   }, [d.pinned, index])
+  const accepting = useAccepting(d)
   const stop = (fn: () => void) => (e: React.MouseEvent) => {
     e.stopPropagation()
     fn()
@@ -86,7 +88,7 @@ function DefectRow({ defect: d, index }: { defect: Defect; index?: number }) {
       )}
     >
       {index !== undefined && <span className="w-[18px] flex-none text-right font-mono text-xs text-faint" title="处理顺序">{index}</span>}
-      <StateIcon state={d.state} />
+      <StateIcon state={d.state} accepting={!!accepting} />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2 text-xs">
           <span className="font-mono text-xs text-muted-foreground">{d.id}</span>

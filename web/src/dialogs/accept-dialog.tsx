@@ -8,6 +8,7 @@ import { Rich } from '@/components/common/rich'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useUi } from '@/store/ui'
+import { acceptingOf } from '@/lib/accepting'
 import { ACCEPT_STEP_NAMES, acceptStepText, acceptSteps, commitMessage, lastPrefix, rememberPrefix } from '@/lib/accept'
 import type { Defect } from '@/types/defect'
 import { DialogShell } from './dialog-shell'
@@ -22,7 +23,10 @@ export function AcceptDialog() {
 }
 
 function AcceptBody({ defect, onClose }: { defect: Defect; onClose: () => void }) {
-  const progress = useUi((s) => s.acceptProgress[defect.id])
+  const live = useUi((s) => s.acceptProgress[defect.id])
+  // 刷新页面后没有实时进度,但后端知道它在接受中:也显示进度,不再显示确认页
+  const accepting = acceptingOf(defect, live)
+  const progress = live ?? (accepting ? { step: accepting.step, ota: accepting.ota } : undefined)
   const branch = defect.fix!.branch
   const step = progress?.step ?? -1
   const finished = step >= 7

@@ -143,6 +143,12 @@ export type Outcome =
   | { kind: 'rejected'; category: RejectCategory; keepChanges: boolean; reason?: string }
   | { kind: 'passed'; auto: boolean; category: PassCategory; reason: string }
 
+/** 正在接受中:已经完成的步骤数(0 到 7),以及打完包之后才有的 OTA 版本号 */
+export interface AcceptingInfo {
+  step: number
+  ota?: string
+}
+
 /** 接受流程卡在了哪一步。缺陷仍是待审核,用户再点接受会从这一步继续,已完成的步骤不会重做。 */
 export interface AcceptError {
   /** 失败的步骤,从 0 开始(共 7 步);-1 表示接受前的检查没通过(还没做任何改动) */
@@ -188,6 +194,8 @@ export interface Defect {
    * 缺陷列表里没处理完的缺陷已按处理顺序排好:正在处理的在最前,其次是置顶的(按置顶先后),最后按到达顺序。
    */
   pinned?: boolean
+  /** 正在接受中(后台在做七步流程)。只在接受流程运行期间有;刷新页面后靠它还原「接受中」的标识 */
+  accepting?: AcceptingInfo
   /** waiting_reply 时的等待信息 */
   wait?: WaitInfo
   /** 这个缺陷到目前为止花在 Claude 上的费用(美元),判断和修复累计。后端取自 Claude 返回的 total_cost_usd */

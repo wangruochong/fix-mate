@@ -251,6 +251,15 @@ class DefectNote(ApiModel):
     used: bool = False
 
 
+class AcceptingInfo(ApiModel):
+    """这个缺陷正在接受中(后台在做七步流程)。读取时按内存里的接受状态算出来,不存;页面刷新后靠它还原「接受中」的标识。"""
+
+    #: 已经完成的步骤数(0 到 7)
+    step: int
+    #: 打完包之后才有的 OTA 版本号
+    ota: str | None = None
+
+
 class Defect(ApiModel):
     id: str
     title: str
@@ -271,6 +280,8 @@ class Defect(ApiModel):
     pause: PauseInfo | None = None
     #: 是否在置顶列表里(只有没处理完的缺陷才有)。读取时由 Commands 按置顶列表填,**不存库**
     pinned: bool | None = None
+    #: 正在接受中(只在接受流程运行期间有,读取时算出来,不存)
+    accepting: AcceptingInfo | None = None
     #: waiting_reply 时的等待信息
     wait: WaitInfo | None = None
     #: 到目前为止花在 Claude 上的费用(美元),判断和修复累计

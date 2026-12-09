@@ -99,6 +99,10 @@ class FailStepInput(BaseModel):
     step: int | None = None
 
 
+class JenkinsDelayInput(BaseModel):
+    seconds: float | None = Field(default=None, ge=0, le=60)
+
+
 class DevPickAppInput(BaseModel):
     path: str | None
     known: bool = False
@@ -445,6 +449,13 @@ async def dev_accept_failure(body: FailStepInput, runtime: RuntimeDep):
     return OK
 
 
+@dev_router.post("/jenkins-delay")
+async def dev_jenkins_delay(body: JenkinsDelayInput, runtime: RuntimeDep):
+    """让假 Jenkins 打包慢一点(秒),用来看接受进行中的界面;不传 seconds 恢复默认。"""
+    runtime.dev_fakes.set_jenkins_delay(body.seconds)
+    return OK
+
+
 @dev_router.post("/feishu-new-defect")
 async def dev_feishu_new_defect(runtime: RuntimeDep):
     """假装飞书上来了一条新缺陷,等轮询器拉取(用来验证轮询这条路径)。"""
@@ -497,6 +508,7 @@ async def dev_pick_app(body: DevPickAppInput, runtime: RuntimeDep):
 async def dev_reset(commands: CommandsDep, runtime: RuntimeDep):
     await commands.reset()
     runtime.dev_fakes.pick_result = None
+    runtime.dev_fakes.set_jenkins_delay(None)
     runtime.dev_fakes.forget_comments()  # 假飞书里旧的回复不能带到重新灌入的演示数据里
     return OK
 
