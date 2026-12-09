@@ -523,7 +523,8 @@ test('待审核详情的快捷键:A / R / S 只打开确认框,不会直接生�
   await expect(row(page, '登录页点击「忘记密码」无响应')).toContainText('待审核') // 缺陷状态没变
 })
 
-test('接受确认框里按 ⌘↵ 才真正接受', async ({ page }) => {
+test('接受确认框里按 ⌘↵ 才真正接受', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'mock', '演示数据里的待审核缺陷带的是编造的提交号,真实引擎无法接受它们')
   await row(page, '登录页点击「忘记密码」无响应').click()
   await page.keyboard.press('a')
   await expect(page.getByRole('button', { name: '确认接受' })).toBeVisible()

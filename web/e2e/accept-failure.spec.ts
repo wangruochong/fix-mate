@@ -9,7 +9,7 @@ test.beforeEach(async ({ page }) => {
   await page.getByRole('button', { name: '重置数据' }).waitFor()
   await page.evaluate(() => fetch('/api/dev/reset', { method: 'POST' }))
   await page.reload()
-  await page.getByText('本周迭代').first().waitFor()
+  await page.getByRole('heading', { name: '缺陷', exact: true }).waitFor()
 })
 
 test.afterEach(async ({ page }) => {
@@ -28,8 +28,12 @@ test('打 OTA 包失败后说明卡在第 5 步,重试被拦下一次,确认后�
   const target = page.getByRole('button').filter({ hasText: '弱网下订单提交可能重复扣款' }).first()
   await expect(target).toContainText('待审核', { timeout: 20_000 })
   await target.click()
-  await page.getByRole('button', { name: '立即复核' }).click() // 同清单里还有别的待审核方案,需要先复核
-  await expect(page.getByText('复核结果')).toBeVisible({ timeout: 10_000 })
+  // 方案只有在 main 上之后有人改了它改过的文件时才需要先复核;全新生成的方案一般不需要
+  const recheck = page.getByRole('button', { name: '立即复核' })
+  if (await recheck.isVisible()) {
+    await recheck.click()
+    await expect(page.getByText('复核结果')).toBeVisible({ timeout: 10_000 })
+  }
   await page.getByRole('button', { name: '接受并发布' }).click()
   await page.getByRole('button', { name: '确认接受' }).click()
 
