@@ -1,3 +1,4 @@
+import { Spinner } from '@/components/common/feedback'
 import { useState } from 'react'
 import { actions } from '@/api/actions'
 import { Button } from '@/components/ui/button'
@@ -35,7 +36,10 @@ function ReprocessBody({ defectId, onClose }: { defectId: string; onClose: () =>
       footer={
         <>
           <Button variant="outline" onClick={onClose}>取消</Button>
-          <Button disabled={busy} onClick={() => void submit()}>确认重新评估</Button>
+          <Button disabled={busy} onClick={() => void submit()}>
+            {busy && <Spinner className="size-3.5" />}
+            {busy ? '正在读取飞书…' : '确认重新评估'}
+          </Button>
         </>
       }
     >

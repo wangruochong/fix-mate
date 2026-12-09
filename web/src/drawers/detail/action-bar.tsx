@@ -1,6 +1,8 @@
 import { BellRing, Check, ChevronRight, Code2, ExternalLink, Play, RefreshCw, RotateCcw, SkipForward, X } from 'lucide-react'
 import { cn } from 'cn'
+import { useState } from 'react'
 import { actions } from '@/api/actions'
+import { Spinner } from '@/components/common/feedback'
 import { Button } from '@/components/ui/button'
 import { continueLabel, isFinal, STEPS } from '@/lib/defect'
 import { nextReviewFor } from '@/lib/detail'
@@ -33,21 +35,29 @@ function Bar({ hint, left, children }: { hint?: React.ReactNode; left?: React.Re
  */
 function ReevaluateButton({ defect, compact = false }: { defect: Defect; compact?: boolean }) {
   const openDialog = useUi((s) => s.openDialog)
-  const run = () =>
-    actions.reprocess(defect.id).then(
-      () => notify.success('已加入待处理队列', '将结合补充信息重新评估'),
-      () => {}, // 失败提示已由 call 弹出
-    )
+  // 后端要先去飞书读这条缺陷的最新内容(要几秒),读完才会改状态,期间按钮给出反馈,免得以为没点中
+  const [busy, setBusy] = useState(false)
+  const run = () => {
+    setBusy(true)
+    actions
+      .reprocess(defect.id)
+      .then(
+        () => notify.success('已加入待处理队列', '将结合补充信息重新评估'),
+        () => {}, // 失败提示已由 call 弹出
+      )
+      .finally(() => setBusy(false))
+  }
   return (
     <Button
       variant="outline"
       size={compact ? 'icon' : 'default'}
       aria-label="重新评估"
-      title="结合新的补充信息,保留已有的探索,重新判断并处理"
-      onClick={() => (defect.state === 'review' ? openDialog({ kind: 'reprocess', defectId: defect.id }) : void run())}
+      title={busy ? '正在读取飞书上的最新内容…' : '结合新的补充信息,保留已有的探索,重新判断并处理'}
+      disabled={busy}
+      onClick={() => (defect.state === 'review' ? openDialog({ kind: 'reprocess', defectId: defect.id }) : run())}
     >
-      <RotateCcw />
-      {!compact && '重新评估'}
+      {busy ? <Spinner className="size-4" /> : <RotateCcw />}
+      {!compact && (busy ? '正在读取飞书…' : '重新评估')}
     </Button>
   )
 }
