@@ -32,16 +32,14 @@ class TestAiProgress:
         d = world.defect("BUG-2476")  # 改的是「支付链路」模块,别的待审核方案没碰它
         assert d.needs_recheck is False and d.fix.conflicts == [] and d.cached is None
 
-    async def test_a_fix_touching_the_same_file_as_another_review_is_flagged_with_who_and_where(self, empty_world):
+    async def test_two_reviews_touching_the_same_file_are_not_flagged_against_each_other(self, empty_world):
+        """旧规则(和别的待审核方案改了同一个文件就标过期)已经取消:现在只看基线之后 main 上的提交,见 test_staleness.py。"""
         w = empty_world
         for i in ("BUG-1", "BUG-2"):  # 同一个需求 → 假执行器改同一个文件
             await w.commands.add_defects([make_defect(i, requirement="账号体系改版")])
-        await w.advance(3)
-        assert w.defect("BUG-1").state == "review" and w.defect("BUG-1").needs_recheck is False  # 先生成的不受影响
-        await w.advance(3)
-        second = w.defect("BUG-2")
-        assert second.needs_recheck is True and second.cached is not None
-        assert [(c.with_, c.range) for c in second.fix.conflicts] == [("BUG-1", "20–30")]
+        await w.advance(6)
+        assert w.defect("BUG-1").state == w.defect("BUG-2").state == "review"
+        assert w.defect("BUG-2").needs_recheck is False and w.defect("BUG-2").fix.conflicts == []
 
     async def test_step_is_reported_when_a_step_starts(self, world):
         assert world.defect("BUG-2469").state == "queued"
@@ -580,6 +578,32 @@ class TestReview:
         await world.commands.accept("BUG-2481")
         await world.wait_until(lambda: world.defect("BUG-2481").state == "accepted")
         assert world.executor.main_rev == 1
+
+    async def test_the_ota_state_is_published_with_the_progress_events(self, world):
+        from fix_mate.engine.ports import AcceptResult
+
+        class Accepter:
+            async def accept(self, defect, on_progress, prefix=""):
+                on_progress(4, None, "waiting")  # 排队等待:前 4 步已完成,还没有版本号
+                on_progress(4, None, "building")  # 轮到它开始打
+                on_progress(5, "3.8.0.9999")
+                return AcceptResult(ota="3.8.0.9999", commit="abc1234")
+
+            async def forget(self, defect_id):
+                pass
+
+            def unavailable_reason(self):
+                return None
+
+        world.commands._accepter = Accepter()
+        queue = world.bus.subscribe()
+        await world.commands.accept("BUG-2481")
+        await world.wait_until(lambda: world.defect("BUG-2481").state == "accepted")
+        events = []
+        while not queue.empty():
+            events.append(queue.get_nowait())
+        progress = [(e.step, e.ota, e.ota_state) for e in events if e.type == "accept-progress"]
+        assert progress[:3] == [(4, None, "waiting"), (4, None, "building"), (5, "3.8.0.9999", None)]
 
     async def test_only_reviewed_defects_can_be_accepted(self, world):
         with pytest.raises(DomainError):

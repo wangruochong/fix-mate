@@ -91,6 +91,13 @@ MIGRATIONS = [
     INSERT INTO meta (key, value) VALUES ('reset_checkpoints', '1');
     COMMIT;
     """,
+    # 版本 5 -> 6:方案基于哪个 main 提交。「方案可能过期」按它重算:基线之后 main 上有没有提交改过方案改的文件
+    """
+    CREATE TABLE fix_bases (
+        defect_id   TEXT PRIMARY KEY,
+        base_commit TEXT NOT NULL
+    );
+    """,
 ]
 
 

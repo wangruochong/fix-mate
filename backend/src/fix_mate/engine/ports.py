@@ -4,11 +4,10 @@
 所以执行器可以替换:开发早期是定时器模拟(engine/stub.py),现在是 LangGraph + Claude Code。
 """
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
-from fix_mate.domain.models import Defect, Fix, Repro
+from fix_mate.domain.models import Defect, Fix, OtaState, Repro
 
 
 @dataclass(frozen=True)
@@ -82,8 +81,11 @@ class AcceptResult:
     commit: str
 
 
-#: 接受流程的进度回调:(已完成的步骤数, 已知的 OTA 版本号)
-AcceptProgress = Callable[[int, str | None], None]
+class AcceptProgress(Protocol):
+    """接受流程的进度回调。ota_state 只在打 OTA 包时有:正在打、排队等待、并入排队中的包。"""
+
+    def __call__(self, step: int, ota: str | None, ota_state: OtaState | None = None, /) -> None:
+        """step 是已完成的步骤数,ota 是已知的 OTA 版本号。"""
 
 
 class Runner(Protocol):

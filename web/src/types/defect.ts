@@ -31,7 +31,7 @@ export interface FixFile {
   lines: DiffLine[]
 }
 
-/** 与另一个缺陷修改了同一文件。 */
+/** 方案基线之后,main 上的提交修改了同一文件。with 是缺陷编号(提交信息里有就用它),否则是提交短哈希;range 未知时为空。 */
 export interface FixConflict {
   with: string
   file: string

@@ -206,6 +206,44 @@ class GitWorkspace:
             if await self._branch_exists(branch):
                 await self._git("branch", "-D", branch)
 
+    async def head_commit(self) -> str:
+        """专用克隆里本地 main 的当前提交。接受时修复已经放进并推送,所以它包含到目前为止放进来的所有缺陷。
+        OTA 排队的包等到真正开始打的那一刻才取它,这样排队期间合入的缺陷也在包里。"""
+        async with self._lock:
+            return await self._rev(f"refs/heads/{self._main}")
+
+    # ---------------------------------------------------------------- 方案是否过期(只读)
+
+    async def fetch_main(self) -> None:
+        """取远端主分支的最新提交(只更新 origin/main)。"""
+        async with self._lock:
+            await self._fetch_main()
+
+    async def main_tip(self) -> str:
+        """远端主分支(origin/main,最近一次取到的)的提交。新方案的基线、复核后的新基线都是它。"""
+        async with self._lock:
+            return await self._rev(f"{self._remote}/{self._main}")
+
+    async def commits_touching(self, base: str, files: list[str]) -> list[tuple[str, str, str]]:
+        """基线之后 origin/main 上改过这些文件的提交,返回(短提交号, 标题, 文件名),新的在前。
+
+        不论是 FixMate 接受的还是用户自己推的都算。--literal-pathspecs:文件名按字面匹配,不当作通配符。
+        """
+        if not files:
+            return []
+        async with self._lock:
+            out = await self._git(
+                "-c", "core.quotepath=false", "--literal-pathspecs", "log", "--no-merges", "--name-only",
+                "--format=%x00%h%x09%s", f"{base}..{self._remote}/{self._main}", "--", *files,
+            )  # fmt: skip
+        wanted = set(files)
+        result: list[tuple[str, str, str]] = []
+        for block in out.split("\x00")[1:]:
+            head, *names = block.splitlines()
+            short, _, subject = head.partition("\t")
+            result.extend((short, subject, name) for name in names if name in wanted)
+        return result
+
     # ---------------------------------------------------------------- 内部:git 小操作
 
     async def _already_applied(self, commit: str) -> bool:

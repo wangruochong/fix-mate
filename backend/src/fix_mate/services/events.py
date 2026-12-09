@@ -20,6 +20,10 @@ class EventBus:
         self._subscribers.add(queue)
         return queue
 
+    def subscriber_count(self) -> int:
+        """现在有几个页面连着事件流。0 表示没人在看,后端要自己发系统通知。"""
+        return len(self._subscribers)
+
     def unsubscribe(self, queue: asyncio.Queue[ServerEvent]) -> None:
         self._subscribers.discard(queue)
 

@@ -188,6 +188,19 @@ class Repository:
             (defect_id, session_id),
         )
 
+    # ---------------------------------------------------------------- 方案的基线提交
+
+    def get_fix_base(self, defect_id: str) -> str | None:
+        row = self._conn.execute("SELECT base_commit FROM fix_bases WHERE defect_id = ?", (defect_id,)).fetchone()
+        return row["base_commit"] if row else None
+
+    def save_fix_base(self, defect_id: str, base_commit: str) -> None:
+        self._conn.execute(
+            "INSERT INTO fix_bases (defect_id, base_commit) VALUES (?, ?) "
+            "ON CONFLICT(defect_id) DO UPDATE SET base_commit = excluded.base_commit",
+            (defect_id, base_commit),
+        )
+
     # ---------------------------------------------------------------- 接受流程的进度
 
     def get_accept_record(self, defect_id: str) -> AcceptRecord:
@@ -245,6 +258,7 @@ class Repository:
     def clear_all(self) -> None:
         for table in (
             "defects", "lists", "notifications", "meta", "fix_sessions", "accept_progress", "pins", "defect_events",
+            "fix_bases",
         ):  # fmt: skip
             self._conn.execute(f"DELETE FROM {table}")
 

@@ -16,19 +16,14 @@ import asyncio
 import contextlib
 import logging
 import random
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from fix_mate.clock import Clock
 from fix_mate.domain.models import (
-    CachedConclusion,
     CodeSegment,
     Defect,
-    Fix,
-    FixConflict,
-    FixFile,
     Passed,
     PauseCause,
     PauseInfo,
@@ -45,6 +40,7 @@ from fix_mate.store.repository import Repository
 
 if TYPE_CHECKING:
     from fix_mate.services.asker import Asker
+    from fix_mate.services.staleness import Staleness
 
 log = logging.getLogger(__name__)
 
@@ -116,6 +112,8 @@ class Scheduler:
 
         #: 信息不足时 @ 创建人并等待的服务。它也要用调度器(锁、重新决策),所以装配时由外面接上
         self.asker: Asker | None = None
+        #: 方案可能过期的重算(要读 git)。没有 git 的引擎(早期演示)里为空:方案不会被标过期
+        self.staleness: Staleness | None = None
 
         self.lock = asyncio.Lock()
         self._messages: asyncio.Queue[_Message] = asyncio.Queue()
@@ -163,6 +161,8 @@ class Scheduler:
             decision = decide(defects, self._repo.pin_ids(), self._context())
             if decision.pauses or decision.start:
                 await self.reconcile()
+        if self.staleness is not None:
+            await self.staleness.tick()  # 自己有节流(至多每 5 分钟一次),也不持有锁
 
     def recover_interrupted(self) -> None:
         """上次进程异常退出时,数据库里可能还有「AI 处理中」的缺陷,但执行器里已经没有任务了。
@@ -259,13 +259,11 @@ class Scheduler:
                 defect.state = "review"
                 defect.rebased = None
                 defect.fix = fix
-                # 方案可能过期:和另一个待审核的方案改了同一个文件,那个方案一旦被接受,这个方案基于的代码就变了
-                fix.conflicts = self._find_conflicts(defect, fix)
-                defect.needs_recheck = bool(fix.conflicts)
-                if defect.needs_recheck:
-                    defect.cached = CachedConclusion(
-                        at=self._clock(), base_commit=base, text=plain_text(fix.conclusion)
-                    )
+                # 方案可能过期:记下基线,按 git 判断生成期间 main 上有没有提交改过方案改的文件
+                if self.staleness is not None:
+                    await self.staleness.on_ready(defect, base)
+                else:
+                    fix.conflicts, defect.needs_recheck = [], False
                 self.recorder.assessed(defect.id, fixable=True)
                 self.recorder.ready(defect.id)
                 self._notifier.notify(f"方案已就绪 · {defect.id}", defect.title, "new", defect.id, system="ready")
@@ -289,20 +287,6 @@ class Scheduler:
                 self._notifier.notify(f"处理 {defect.id} 时出错", message, "warn", defect.id, system="needs_you")
                 return
         self._repo.save_defect(defect)
-
-    def _find_conflicts(self, defect: Defect, fix: Fix) -> list[FixConflict]:
-        """这个方案和其它待审核方案改了同一个文件的情况。
-
-        现在只比对文件名(同一个文件就算);真正按基线提交之后 main 上的改动来判断是后面的事,所以集中在这一处。
-        """
-        mine = {f.name: f for f in fix.files}
-        return [
-            FixConflict(with_=other.id, file=f.name, range=_changed_span(mine[f.name]))
-            for other in self._repo.all_defects()
-            if other.id != defect.id and other.state == "review" and other.fix
-            for f in other.fix.files
-            if f.name in mine
-        ]
 
     def record_resolved(self, defect: Defect) -> None:
         """缺陷有了最终结果(defect.outcome 已填好):记进事件日志;它不再需要置顶或强制处理,重新处理后回到按到达顺序。"""
@@ -421,19 +405,3 @@ class Scheduler:
         self._repo.save_defect(defect)
         self.record_resolved(defect)
         self._notifier.notify(f"已跳过 {defect.id}", reason, "skip", defect.id)
-
-
-_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
-
-
-def _changed_span(file: FixFile) -> str:
-    """这个文件里被改动的行范围(新文件里的行号),如 42–67。diff 里读不出来就是空。"""
-    spans = []
-    for line in file.lines:
-        if line.kind == "hunk" and (m := _HUNK.match(line.text)):
-            start = int(m.group(1))
-            spans.append((start, start + max(int(m.group(2) or 1) - 1, 0)))
-    if not spans:
-        return ""
-    low, high = min(s[0] for s in spans), max(s[1] for s in spans)
-    return f"{low}–{high}"

@@ -29,6 +29,7 @@ from fix_mate.domain.models import (
     Defect,
     DefectList,
     ListRecord,
+    OtaState,
     PassCategory,
     Passed,
     RejectCategory,
@@ -44,6 +45,7 @@ from fix_mate.services.errors import DomainError, InvalidInput, NotFound
 from fix_mate.services.events import EventBus
 from fix_mate.services.notifier import Notifier
 from fix_mate.services.scheduler import Scheduler
+from fix_mate.services.staleness import Staleness
 from fix_mate.services.stats import RANGE_DAYS, compute_stats, fold_events
 from fix_mate.store.repository import Repository
 
@@ -70,7 +72,10 @@ class Commands:
         feishu: Feishu | None = None,
         reviewer: ReviewOpener | None = None,
         asker: Asker | None = None,
+        staleness: Staleness | None = None,
     ):
+        #: 方案可能过期的重算。没有(早期演示、测试)时不重算
+        self._staleness = staleness
         #: 信息不足时 @ 创建人并等待。没有(没接飞书)时「继续处理」「催一下」不可用
         self._asker = asker
         #: 审核时跳转到外部 git 客户端。没有(早期演示、开发模式)时「去审核」会说明当前不支持
@@ -416,8 +421,8 @@ class Commands:
         self._spawn(self._run_accept(defect, prefix))
 
     async def _run_accept(self, defect: Defect, prefix: str = "") -> None:
-        def progress(step: int, ota: str | None) -> None:
-            self._bus.publish(AcceptProgressEvent(defect_id=defect.id, step=step, ota=ota))
+        def progress(step: int, ota: str | None, ota_state: OtaState | None = None) -> None:
+            self._bus.publish(AcceptProgressEvent(defect_id=defect.id, step=step, ota=ota, ota_state=ota_state))
 
         async with self._scheduler.lock:  # 重试时,先清掉上一次的失败提示
             fresh = self._get_defect(defect.id)
@@ -452,6 +457,15 @@ class Commands:
             self._notifier.notify(
                 f"已接受 {defect.id}", f"OTA {result.ota} 已打包,飞书已评论 #{result.ota}", "ok", defect.id
             )
+        await self._refresh_staleness()  # main 动了:别的待审核方案可能因此过期
+
+    async def _refresh_staleness(self) -> None:
+        if self._staleness is None:
+            return
+        try:
+            await self._staleness.refresh()
+        except Exception:  # 只是提示,不能因此让接受的后台任务报错
+            log.exception("重算方案是否过期失败")
 
     async def _record_accept_failure(self, defect_id: str, step: int, message: str) -> None:
         """接受失败:缺陷仍是待审核,记下卡在哪一步和原因,用户再点接受会从这一步继续。"""
@@ -491,6 +505,7 @@ class Commands:
 
     async def _run_recheck(self, defect: Defect) -> None:
         text, commit = await self._rechecker.recheck(defect)
+        new_base = await self._staleness.latest_base() if self._staleness else None
         async with self._scheduler.lock:
             fresh = self._get_defect(defect.id)
             if fresh.fix is None:
@@ -501,6 +516,8 @@ class Commands:
             fresh.fix.conflicts = []
             if commit is not None:  # 方案有变化才换提交;没有变化就保持原样
                 fresh.fix.commit = commit
+            if new_base:  # 复核就是基于最新 main 重新看了一遍:基线换成现在的 main,之后只看这之后的改动
+                self._repo.save_fix_base(fresh.id, new_base)
             self._repo.save_defect(fresh)
             self._bus.changed()
             self._notifier.notify("复核完成", f"{defect.id} 的方案已基于最新代码更新", "ok", defect.id)

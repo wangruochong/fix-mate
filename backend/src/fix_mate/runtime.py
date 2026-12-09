@@ -18,6 +18,7 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass
 
 from fix_mate.adapters.claude import ClaudeCodeFixer
+from fix_mate.adapters.desktop_notify import DesktopNotifier
 from fix_mate.adapters.fakes import DevFakes, FakeCodeFixer, FakeFeishu, FakeJenkins
 from fix_mate.adapters.feishu import FeishuProject
 from fix_mate.adapters.git import GitWorkspace, fixmate_author
@@ -47,6 +48,7 @@ from fix_mate.services.poller import FeishuPoller
 from fix_mate.services.recorder import Recorder
 from fix_mate.services.scheduler import Scheduler
 from fix_mate.services.setup import SetupService
+from fix_mate.services.staleness import Staleness
 from fix_mate.services.workspace import WorkspaceManager
 from fix_mate.store.repository import Repository, RepositoryAcceptProgress, RepositorySessions
 
@@ -87,6 +89,8 @@ class Overrides:
     accepter: Accepter | None = None
     rechecker: Rechecker | None = None
     secrets: SecretStore | None = None
+    #: 测试用:指定桌面通知(通常是假的)。不指定时,开发模式和测试(直接指定了执行器)不发,其它模式用真实的
+    desktop: DesktopNotifier | None = None
 
 
 @dataclass
@@ -243,19 +247,30 @@ class Runtime:
 
     # ------------------------------------------------------------ 装配引擎
 
+    def _desktop_notifier(self) -> DesktopNotifier | None:
+        """没有页面连着时的系统通知。开发模式(演示数据)和测试里不发,免得弹出真实的通知。"""
+        if self._overrides.desktop is not None:
+            return self._overrides.desktop
+        if self._startup.dev or self._overrides.runner is not None:
+            return None
+        return DesktopNotifier(f"http://127.0.0.1:{self._startup.port}")
+
     async def _build_engine(self) -> Engine:
         settings = self.setup.settings()
-        notifier = Notifier(self._repo, self._bus, self._clock, preferences=self.setup.settings)
+        notifier = Notifier(
+            self._repo, self._bus, self._clock, preferences=self.setup.settings, desktop=self._desktop_notifier()
+        )
         stack = AsyncExitStack()
         stub = StubExecutor(speed=self._startup.stub_speed)  # 没有换成真实引擎的部分,用定时器模拟
         ov = self._overrides
         runner, accepter, rechecker, feishu = ov.runner, ov.accepter, ov.rechecker, None
+        workspace: GitWorkspace | None = None
         self._reviewer = None  # 真实引擎装配时才有:假的引擎没有真实的专属仓库可打开
         self._fake_fixer = None
 
         if runner is None and self._startup.engine == "graph":
             try:
-                runner, graph_accepter, feishu = await self._build_graph_engine(settings, stack)
+                runner, graph_accepter, feishu, workspace = await self._build_graph_engine(settings, stack)
             except BaseException:
                 await stack.aclose()
                 raise
@@ -272,6 +287,9 @@ class Runtime:
             recorder=self.recorder,
             settings=self.setup.settings,
         )
+        # 方案可能过期要读 git,只有真实的 git 工作区才有
+        staleness = Staleness(self._repo, workspace, self._bus, self._clock, scheduler.lock) if workspace else None
+        scheduler.staleness = staleness
         # 信息不足时 @ 创建人要用飞书。开发模式没有真实飞书时用假的,这样调试面板的「信息不足」「对方回复」也能用
         ask_feishu = feishu or (self._dev_feishu if self._startup.dev else None)
         asker = Asker(self._repo, scheduler, ask_feishu, notifier, self._bus, self._clock) if ask_feishu else None
@@ -286,9 +304,15 @@ class Runtime:
             feishu,
             self._reviewer,
             asker,
+            staleness,
         )
         await scheduler.start()
         await commands.recover_accepts()
+        if staleness is not None:
+            try:
+                await staleness.refresh()  # 重启期间 main 可能动过(不取远端,定时醒来时会取)
+            except Exception:
+                log.exception("启动时重算方案是否过期失败")
 
         poller = None
         if feishu is not None:
@@ -309,7 +333,7 @@ class Runtime:
 
     async def _build_graph_engine(
         self, settings: AppSettings, stack: AsyncExitStack
-    ) -> tuple[GraphRunner, GraphAccepter, FakeFeishu | FeishuProject]:
+    ) -> tuple[GraphRunner, GraphAccepter, FakeFeishu | FeishuProject, GitWorkspace]:
         """装配真正的 AI 引擎:修复(git 工作区 + 改代码 + LangGraph 检查点)和接受(git + Jenkins + 飞书)。"""
         checkpoints = self._startup.data_dir / "checkpoints.db"
         if self._repo.take_checkpoint_reset():  # 业务库刚清空重来过:检查点里的旧进度对应的缺陷已经不存在了
@@ -363,7 +387,8 @@ class Runtime:
             feishu=feishu,
             progress=RepositoryAcceptProgress(self._repo),
         )
-        return runner, accepter, feishu
+        stack.push_async_callback(accepter.close)  # 退出时停掉 OTA 通道,没打完的包不会让等待者卡住
+        return runner, accepter, feishu, workspace
 
     @staticmethod
     async def _git_user_name() -> str:

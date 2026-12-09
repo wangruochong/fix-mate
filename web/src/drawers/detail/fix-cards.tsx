@@ -105,7 +105,8 @@ export function FixCards({ fix }: { fix: Fix }) {
           <CardTitle icon={AlertTriangle}>关联提示</CardTitle>
           {fix.conflicts.map((c) => (
             <p key={`${c.with}-${c.file}`} className="opacity-90">
-              与 <b>{c.with}</b> 修改了同一文件 <Mono>{c.file}</Mono>(第 {c.range} 行附近)。建议先处理 {c.with},再复核本方案。
+              main 上的 <b>{c.with}</b> 修改了同一文件 <Mono>{c.file}</Mono>
+              {c.range ? `(第 ${c.range} 行附近)` : ''}。建议先确认 {c.with} 的改动,再复核本方案。
             </p>
           ))}
         </Card>
