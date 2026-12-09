@@ -83,7 +83,7 @@ function AppField({
         )}
         <Button size="sm" variant="outline" disabled={picking} onClick={onPick}>
           {picking ? <Spinner className="size-3.5" /> : <FolderOpen />}
-          {path ? '重新选择…' : '选择应用…'}
+          选择
         </Button>
         {path && (
           <Button size="sm" variant="ghost" onClick={onClear}>

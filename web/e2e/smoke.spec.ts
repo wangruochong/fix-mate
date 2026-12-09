@@ -239,11 +239,12 @@ test('设置里有两个「用哪个应用」:外部 diff 工具和代码编辑�
   test.skip(testInfo.project.name !== 'mock', '真实后端会弹出 macOS 的选择窗口,无法在自动化里操作')
   await nav(page, '设置').click()
   await expect(page.getByText('代码编辑器', { exact: true })).toBeVisible()
-  const pick = page.getByRole('button', { name: '选择应用…' })
-  await expect(pick).toHaveCount(2) // 两个设置都还没选
+  const pick = page.getByRole('button', { name: '选择', exact: true })
+  await expect(pick).toHaveCount(2) // 两个设置都有「选择」按钮
+  await expect(page.getByText('还没有选择')).toHaveCount(2) // 都还没选
   await pick.last().click() // 选编辑器
   await expect(page.getByText('Fork', { exact: true })).toHaveCount(1)
-  await expect(page.getByRole('button', { name: '选择应用…' })).toHaveCount(1) // 另一个(diff 工具)仍然没选
+  await expect(page.getByText('还没有选择')).toHaveCount(1) // 另一个(diff 工具)仍然没选
 })
 
 test('设置里用选择器选外部 diff 工具,而不是手填;可以清除', async ({ page }, testInfo) => {
@@ -251,7 +252,7 @@ test('设置里用选择器选外部 diff 工具,而不是手填;可以清除', 
   await nav(page, '设置').click()
   await expect(page.getByText('还没有选择')).toHaveCount(2) // diff 工具和代码编辑器都还没选
   await expect(page.getByPlaceholder('Fork')).toHaveCount(0) // 不再有可以手填的输入框
-  await page.getByRole('button', { name: '选择应用…' }).first().click()
+  await page.getByRole('button', { name: '选择', exact: true }).first().click()
   await expect(page.getByText('Fork', { exact: true })).toBeVisible() // 显示的是应用名,不是路径;选完立即保存
   await expect(page.getByRole('button', { name: '保存设置' })).toHaveCount(0) // 不再有保存栏
   // 刷新后是否保留由后端测试覆盖:假接口的设置只存在页面内存里,刷新就回到默认值
@@ -262,7 +263,7 @@ test('设置里用选择器选外部 diff 工具,而不是手填;可以清除', 
 test('选了不认识的应用要先确认,确认才保存;已知的应用直接保存', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'mock', '真实后端会弹出 macOS 的选择窗口,无法在自动化里操作')
   await nav(page, '设置').click()
-  const diffRow = page.getByRole('button', { name: '选择应用…' }).first() // 外部 diff 工具是第一个,代码编辑器是第二个
+  const diffRow = page.getByRole('button', { name: '选择', exact: true }).first() // 外部 diff 工具是第一个,代码编辑器是第二个
   // 假接口的选择器默认选 Fork(已知),直接保存,不弹确认
   await diffRow.click()
   await expect(page.getByText('确定用')).toHaveCount(0)
@@ -270,13 +271,13 @@ test('选了不认识的应用要先确认,确认才保存;已知的应用直接
   // 换成一个不认识的应用:先问一句;取消就什么都不变
   // 假接口跑在浏览器的 Service Worker 里,page.route 拦不到,所以改页面上的开关
   await page.evaluate(() => ((window as unknown as { __mockPick: unknown }).__mockPick = { path: '/Applications/Calculator.app', known: false }))
-  await page.getByRole('button', { name: '重新选择…' }).click()
+  await page.getByRole('button', { name: '选择', exact: true }).first().click()
   await expect(page.getByText('确定用「Calculator」来审核吗?')).toBeVisible()
   await page.getByRole('button', { name: '重新选择' }).click() // 弹窗里的「重新选择」= 取消
   await expect(page.getByText('确定用')).toHaveCount(0)
   await expect(page.getByText('Fork', { exact: true })).toBeVisible() // 没有被换掉
   // 再选一次并确认:才保存
-  await page.getByRole('button', { name: '重新选择…' }).click()
+  await page.getByRole('button', { name: '选择', exact: true }).first().click()
   await page.getByRole('button', { name: '仍然使用' }).click()
   await expect(page.getByText('Calculator', { exact: true })).toBeVisible()
 })
@@ -285,7 +286,7 @@ test('代码编辑器选了不认识的应用时,确认弹窗说的是编辑器,
   test.skip(testInfo.project.name !== 'mock', '真实后端会弹出 macOS 的选择窗口,无法在自动化里操作')
   await nav(page, '设置').click()
   await page.evaluate(() => ((window as unknown as { __mockPick: unknown }).__mockPick = { path: '/Applications/Calculator.app', known: false }))
-  await page.getByRole('button', { name: '选择应用…' }).last().click() // 第二个是代码编辑器
+  await page.getByRole('button', { name: '选择', exact: true }).last().click() // 第二个是代码编辑器
   await expect(page.getByText('确定用「Calculator」来打开项目吗?')).toBeVisible()
   await expect(page.getByText('它看起来不是代码编辑器')).toBeVisible()
   await page.getByRole('button', { name: '仍然使用' }).click()
