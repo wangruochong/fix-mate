@@ -126,8 +126,9 @@ export interface WaitInfo {
 export type RejectCategory = 'wrong_fix' | 'misread' | 'too_broad' | 'side_effect' | 'style' | 'other'
 
 /**
- * 跳过的原因类别。用户跳过时选前六个之一(单选、必选);后三个是系统自动跳过时用的:
- * ai_unfixable AI 判断不是改代码能解决的;ask_exhausted 问满 3 次仍不足且对方一直没回复(对方回复过的会转给你,不会自动跳过);timeout 等了 3 天没人回复。
+ * 跳过的原因类别。用户跳过时选前六个之一(单选、必选);后四个是系统自动跳过时用的:
+ * ai_unfixable AI 判断不是改代码能解决的;ask_exhausted 问满 3 次仍不足且对方一直没回复(对方回复过的会转给你,不会自动跳过);timeout 等了 3 天没人回复;
+ * gone 飞书里这条缺陷已不在你的待处理里(被改派、关闭或被别人解决)。
  */
 export type PassCategory =
   | 'unclear_requirement'
@@ -139,6 +140,7 @@ export type PassCategory =
   | 'ai_unfixable'
   | 'ask_exhausted'
   | 'timeout'
+  | 'gone'
 
 export type Outcome =
   | { kind: 'accepted'; ota: string; commit: string }
@@ -220,6 +222,8 @@ export interface Defect {
   outcome?: Outcome
   /** 处理人补充的信息,按添加先后 */
   notes: DefectNote[]
+  /** 飞书上改过标题、描述、类型或需求,而这里已有结论或正在处理,结论可能过时了(只是提示,点「重新评估」才会重读并清掉) */
+  sourceChanged?: boolean
 }
 
 /** AI 视角下「未处理完」的状态。 */

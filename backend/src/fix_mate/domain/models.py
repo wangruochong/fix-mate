@@ -176,9 +176,10 @@ class WaitInfo(ApiModel):
 
 
 RejectCategory = Literal["wrong_fix", "misread", "too_broad", "side_effect", "style", "other"]
-#: 跳过的原因类别。前六个是用户跳过时选的;后三个是系统自动跳过时用的:
+#: 跳过的原因类别。前六个是用户跳过时选的;后四个是系统自动跳过时用的:
 #: ai_unfixable AI 判断不是改代码能解决的;timeout 等了 3 天没人回复;
-#: ask_exhausted 问满 3 次仍不足且对方一直没回复(回复过的转给用户)
+#: ask_exhausted 问满 3 次仍不足且对方一直没回复(回复过的转给用户);
+#: gone 飞书里这条缺陷已不在你的待处理里(被改派、关闭或被别人解决)
 PassCategory = Literal[
     "unclear_requirement",
     "cannot_reproduce",
@@ -189,10 +190,11 @@ PassCategory = Literal[
     "ai_unfixable",
     "ask_exhausted",
     "timeout",
+    "gone",
 ]
 
 
-#: 用户跳过时能选的原因类别(PassCategory 的前六个),和显示名。后三个只由系统自动跳过时使用,不接受用户提交
+#: 用户跳过时能选的原因类别(PassCategory 的前六个),和显示名。后四个只由系统自动跳过时使用,不接受用户提交
 UserPassCategory = Literal[
     "unclear_requirement", "cannot_reproduce", "not_code", "duplicate_or_fixed", "later", "other"
 ]
@@ -307,6 +309,9 @@ class Defect(ApiModel):
     outcome: Outcome | None = None
     #: 处理人补充的信息,按添加先后。旧数据里没有这个字段,读出来是空
     notes: list[DefectNote] = []
+    #: 缺陷在飞书上被改过内容(标题、描述、类型、需求),而这里已经有结论或正在处理,结论可能过时了。
+    #: 只是提示,不会自动重新评估;点「重新评估」会重读最新内容并清掉它。旧数据里没有,读出来是 None
+    source_changed: bool | None = None
 
     @property
     def is_undone(self) -> bool:

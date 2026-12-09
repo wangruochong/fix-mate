@@ -1,6 +1,7 @@
 """定时从飞书拉取分配给用户的缺陷。
 
-新缺陷默认不在任何清单里,并通知用户归类。已经存在的缺陷不会被覆盖(它的处理状态以本地为准)。
+新缺陷默认不在任何清单里,并通知用户归类。已经存在的缺陷,处理状态以本地为准;飞书上的变化(内容被改、被拿走、
+被重新打开)按 `services/feishu_sync.py` 的规则处理。
 拉取失败(网络、授权过期)会越来越慢地重试,不会刷屏,也不会让服务崩溃:
 连续失败时只在**第一次**失败时通知一次,恢复后再失败才会再通知。
 最近一次同步的时间和错误可以随时查询(`status()`),界面上会显示。
@@ -59,7 +60,7 @@ class FeishuPoller:
         列表读不出来(或缺陷已经不在列表里)不该耽误发现回复。
         """
         try:
-            added = await self._commands.import_defects(await self._feishu.fetch_assigned())
+            added = await self._commands.sync_from_feishu(await self._feishu.fetch_assigned())
         except Exception as e:
             self._record_failure(str(e) or type(e).__name__)
             await self._check_waiting()

@@ -51,6 +51,7 @@ export const PASS_CATEGORY_LABEL: Record<PassCategory, string> = {
   ai_unfixable: 'AI 判断不是改代码能解决的',
   ask_exhausted: '问满 3 次仍不足,且一直没回复',
   timeout: '等了 3 天没人回复',
+  gone: '飞书里已不在你的待处理里',
 } as Record<PassCategory, string>
 
 export const REJECT_CATEGORY_LABEL = Object.fromEntries(REJECT_CATEGORIES.map((c) => [c.key, c.label])) as Record<RejectCategory, string>

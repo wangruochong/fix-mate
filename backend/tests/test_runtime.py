@@ -562,3 +562,59 @@ class TestHoldsWork:
         from fix_mate.runtime import _holds_work
 
         assert _holds_work(self._defect("paused", step=2))
+
+
+class TestFeishuChangesInDev:
+    """开发模式的假飞书:模拟「已不在、被改、重新打开」,走轮询的同一条路。演示数据里的缺陷不在假飞书里,不能因此被当成已经不在了。"""
+
+    async def test_seeded_defects_are_not_treated_as_gone_and_the_controls_work(self, tmp_path, repos):
+        async with running(tmp_path, seed=True, poll_seconds=60) as client:
+            await put(client, projectDir=str(repos.clone), pollSeconds=60)
+            before = {d["id"]: d["state"] for d in (await client.get("/api/defects")).json()}
+            await client.post("/api/sync")
+            assert {d["id"]: d["state"] for d in (await client.get("/api/defects")).json()} == before
+
+            # 待审核的缺陷在飞书上被改了标题:同步、打上标记,方案和状态不动
+            assert (
+                await client.post("/api/dev/feishu-edit", json={"id": "BUG-2481", "title": "改过的标题"})
+            ).json() == {"ok": True}
+            await client.post("/api/sync")
+            d = (await client.get("/api/defects/BUG-2481")).json()
+            assert d["title"] == "改过的标题" and d["sourceChanged"] is True and d["state"] == "review"
+
+            # 在飞书里被别人拿走:自动跳过
+            r = await client.post("/api/dev/feishu-gone", json={"id": "BUG-2481", "reason": "已改派给 李四"})
+            assert r.status_code == 200
+            await client.post("/api/sync")
+            d = (await client.get("/api/defects/BUG-2481")).json()
+            assert (
+                d["state"] == "passed"
+                and d["outcome"]["category"] == "gone"
+                and "已改派给 李四" in d["outcome"]["reason"]
+            )
+
+            # 重置清掉这些模拟
+            await client.post("/api/dev/reset")
+            assert runtime_feishu(client).gone == {} and runtime_feishu(client).edits == {}
+
+    async def test_reopening_an_accepted_defect_requeues_it(self, tmp_path, repos):
+        async with running(tmp_path, seed=True, poll_seconds=60) as client:
+            await put(client, projectDir=str(repos.clone), pollSeconds=60, autoProcess=False)
+            accepted = next(d for d in (await client.get("/api/defects")).json() if d["state"] == "accepted")
+            assert (await client.post("/api/dev/feishu-reopen", json={"id": accepted["id"]})).json() == {"ok": True}
+            await client.post("/api/sync")
+            d = (await client.get(f"/api/defects/{accepted['id']}")).json()
+            assert d["state"] == "queued" and "outcome" not in d
+
+    async def test_the_controls_validate_their_target(self, tmp_path, repos):
+        async with running(tmp_path, seed=True, poll_seconds=60) as client:
+            await put(client, projectDir=str(repos.clone), pollSeconds=60)
+            assert (await client.post("/api/dev/feishu-gone", json={"id": "NOPE"})).status_code == 404
+            assert (
+                await client.post("/api/dev/feishu-reopen", json={"id": "BUG-2481"})
+            ).status_code == 400  # 不是已接受的
+            assert (await client.post("/api/dev/feishu-reopen", json={})).status_code == 400
+
+
+def runtime_feishu(client):
+    return client.runtime._dev_feishu

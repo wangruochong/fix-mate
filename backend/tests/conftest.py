@@ -119,7 +119,12 @@ class World:
 
 
 async def build_world(
-    *, seed: bool, runner: StubExecutor | None = None, feishu: FakeFeishu | None = None, attachments_dir=None
+    *,
+    seed: bool,
+    runner: StubExecutor | None = None,
+    feishu: FakeFeishu | None = None,
+    attachments_dir=None,
+    commands_feishu: bool = False,
 ):
     repo = Repository(open_database(":memory:"))
     if seed:
@@ -150,7 +155,18 @@ async def build_world(
     )
     asker = Asker(repo, scheduler, feishu, notifier, bus, clock) if feishu else None
     store = AttachmentStore(attachments_dir or Path(tempfile.mkdtemp(prefix="fixmate-att-")))
-    commands = Commands(repo, scheduler, executor, executor, bus, notifier, clock, asker=asker, attachments=store)
+    commands = Commands(
+        repo,
+        scheduler,
+        executor,
+        executor,
+        bus,
+        notifier,
+        clock,
+        feishu if commands_feishu else None,  # 接了飞书:重新评估会重读飞书,轮询会处理飞书上的变化
+        asker=asker,
+        attachments=store,
+    )
     w = World(repo, executor, scheduler, commands, bus, events, clock, settings, asker, feishu)
     await scheduler.start()
     await w.settle()

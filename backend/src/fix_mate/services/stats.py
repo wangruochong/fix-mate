@@ -39,7 +39,7 @@ OUTCOME_LABEL: dict[StatOutcome, str] = {
     "accepted": "已接受",
     "rejected": "已拒绝",
     "passedByYou": "你跳过的",
-    "passedByAi": "AI 判断不是代码问题,自动跳过",
+    "passedByAi": "系统自动跳过(AI 判断不是代码问题,或飞书里已不在你手上)",
     "passedTimeout": "问了没等到回复,自动跳过",
     "inProgress": "还在处理中",
 }
@@ -57,13 +57,15 @@ def _outcome_of(data: dict) -> tuple[StatOutcome, str | None, str | None]:
 
     跳过分三种,由类别决定(系统自动跳过的类别和用户可选的互不相交):用户选的是「你跳过的」,
     ai_unfixable 是 AI 判断不是代码问题,其余(ask_exhausted、timeout)是问了没等到回复。
+    gone(飞书里已不在你的待处理里)既不是你跳的、也不是等回复超时,归入系统自动跳过的 passedByAi,
+    免得被算进「问了没等到回复」。
     """
     kind, category = data.get("outcome"), data.get("category")
     if kind == "accepted":
         return "accepted", None, None
     if kind == "rejected":
         return "rejected", category, None
-    if category == "ai_unfixable":
+    if category in ("ai_unfixable", "gone"):
         return "passedByAi", None, category
     if category is None or category in USER_PASS_CATEGORY_LABEL:
         return "passedByYou", None, category
@@ -120,7 +122,7 @@ class _Fold:
                 self.errors += 1
             case "cost":
                 self.cost += float(data.get("delta", 0))
-            case "reprocessed":
+            case "reprocessed" | "reopened":
                 self.reset()
 
     def record(self) -> StatRecord:

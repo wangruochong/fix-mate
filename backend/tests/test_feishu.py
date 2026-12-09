@@ -1121,3 +1121,79 @@ def test_a_failure_reports_only_the_message_not_the_whole_json_with_logid():
     out = '{"data": null, "error": {"code": "SERVER_CALL_FAILED", "message": "error=ErrCrossTenant,cross tenant"}, "meta": {"logid": "x"}}'
     text = _explain_failure(CommandResult(1, out, ""))
     assert text == "飞书操作失败:error=ErrCrossTenant,cross tenant" and "logid" not in text
+
+
+def work_item(status_name: str, operators: list[tuple[str, str]], *, others=True) -> dict:
+    """`workitem get` 默认字段的返回(结构来自一次真实调用,内容精简):状态在 work_item_status,
+    角色在 role_members[],经办人的 key 是 operator。"""
+    roles = [{"key": "operator", "members": [{"key": k, "name": n} for k, n in operators], "name": "经办人"}]
+    if others:
+        roles.append({"key": "reporter", "members": [{"key": "u9", "name": "张德宁"}], "name": "报告人"})
+    return {
+        "work_item_attribute": {
+            "work_item_status": {"key": status_name, "name": status_name},
+            "role_members": roles,
+        }
+    }
+
+
+class TestFetchStatus:
+    async def status(self, detail, defect_id="BUG-7062131562"):
+        fake = FakeMeegle(**{"workitem get": ok(detail)})
+        return await feishu(fake).fetch_status(defect_id), fake
+
+    async def test_it_reads_the_default_fields_of_this_one_defect(self):
+        _, fake = await self.status(work_item("OPEN", [(ME, "王若冲")]))
+        [call] = fake.args_of("workitem get")
+        assert option(call, "--work-item-id") == "7062131562" and option(call, "--project-key") == SPACE
+        assert "--fields" not in call  # 默认字段里就有状态和角色
+
+    @pytest.mark.parametrize("name", ["OPEN", "需要更新资源", "REOPENED", "已修改未提交"])
+    async def test_mine_and_pending_is_active(self, name):
+        s, _ = await self.status(work_item(name, [(ME, "王若冲"), ("u2", "李四")]))
+        assert (s.active, s.mine, s.status) == (True, True, name)
+        assert s.assignees == ("王若冲", "李四")
+
+    async def test_resolved_by_someone_else_says_who(self):
+        s, _ = await self.status(work_item("RESOLVED", [("u2", "张三")]))
+        assert s.active is False and s.mine is False
+        assert s.reason() == "已被 张三 解决(状态 RESOLVED)"
+
+    async def test_resolved_while_still_mine_is_not_active_either(self):
+        s, _ = await self.status(work_item("RESOLVED", [(ME, "王若冲")]))
+        assert s.active is False and s.mine is True and s.reason() == "已被解决(状态 RESOLVED)"
+
+    async def test_closed(self):
+        s, _ = await self.status(work_item("CLOSED", [(ME, "王若冲")]))
+        assert s.active is False and s.reason() == "已关闭"
+
+    async def test_reassigned_to_someone_else(self):
+        s, _ = await self.status(work_item("OPEN", [("u3", "李四")]))
+        assert s.active is False and s.mine is False and s.reason() == "已改派给 李四"
+
+    async def test_other_status_and_no_assignee_are_explained(self):
+        s, _ = await self.status(work_item("已终止", [(ME, "王若冲")]))
+        assert s.active is False and s.reason() == "状态已变为 已终止"
+        s, _ = await self.status(work_item("OPEN", [], others=False))
+        assert s.active is False and s.reason() == "已不再分配给你"
+
+    async def test_only_the_assignee_role_counts_not_the_reporter(self):
+        detail = work_item("OPEN", [("u3", "李四")])
+        detail["work_item_attribute"]["role_members"][1]["members"].append({"key": ME, "name": "王若冲"})
+        s, _ = await self.status(detail)
+        assert s.active is False  # 我是报告人,不是经办人
+
+    async def test_an_unexpected_response_is_an_error_not_a_guess(self):
+        with pytest.raises(FeishuError, match="没有返回"):
+            await self.status({})
+
+    async def test_a_failed_call_is_an_error(self):
+        fake = FakeMeegle(**{"workitem get": CommandResult(1, "", "unreachable")})
+        with pytest.raises(FeishuError, match="连不上飞书"):
+            await feishu(fake).fetch_status("BUG-1")
+
+    async def test_a_defect_that_did_not_come_from_feishu_is_refused_before_any_call(self):
+        fake = FakeMeegle()
+        with pytest.raises(FeishuError, match="不是从飞书导入的"):
+            await feishu(fake).fetch_status("SUG-1098")
+        assert fake.calls == []

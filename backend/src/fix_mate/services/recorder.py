@@ -41,6 +41,10 @@ class Recorder:
         """用户点了「重新处理」:统计里这个缺陷重新开始一轮(到达时间和已花的钱保留)。"""
         self.record(defect_id, ev.REPROCESSED)
 
+    def reopened(self, defect_id: str) -> None:
+        """已接受的缺陷在飞书上被重新打开,自动开了新的一轮:统计里和重新处理一样,重新开始一轮。"""
+        self.record(defect_id, ev.REOPENED)
+
     def asked(self, defect_id: str, mentions: int, *, nudge: bool = False) -> None:
         """AI 在评论区 @ 了创建人。mentions 是这个缺陷累计 @ 了几次;nudge 表示这次是「催一下」(统计不看它,
         用来限制 24 小时内只能催一次,事件日志重启后还在)。"""

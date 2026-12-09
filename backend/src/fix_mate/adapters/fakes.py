@@ -14,7 +14,9 @@ from pathlib import Path
 
 from fix_mate.dev_data import FAKE_CREATORS, make_incoming_defect
 from fix_mate.domain.models import Defect, DefectComment, Repro
-from fix_mate.engine.external import Assessment, CodeFixerError, FixReport, NoteView, ThreadComment
+from fix_mate.engine.external import Assessment, CodeFixerError, FeishuStatus, FixReport, NoteView, ThreadComment
+from fix_mate.services.errors import DomainError, NotFound
+from fix_mate.store.repository import Repository
 
 #: FixMate 自己发的评论的开头。真实的飞书适配器里也有同一个常量(adapters/feishu.py),这里不引用它,免得假实现依赖真实实现
 _OWN_MARK = "【FixMate】"
@@ -176,6 +178,28 @@ class FakeFeishu:
         self.comments_on: dict[str, list[DefectComment]] = {}
         #: 方法名 -> 要抛出的异常,用来模拟飞书出故障
         self.failures: dict[str, Exception] = {}
+        #: 缺陷 -> 它为什么已经不在「我的待处理」里(已被别人解决、改派等,文字原样给用户看)。这些缺陷不再出现在
+        #: `fetch_assigned` 里,`fetch_status` 报告它不是待处理。没有记录的缺陷默认「还在我的待处理里」
+        self.gone: dict[str, str] = {}
+        #: 缺陷 -> 在飞书上被改过的字段(标题、描述、优先级等),叠加在 `fetch_assigned` 返回的内容上
+        self.edits: dict[str, dict] = {}
+        #: 不在收件箱、但飞书上「在我的待处理里」的缺陷(演示数据里的缺陷被改过或重新打开时放进来)
+        self.listed: dict[str, Defect] = {}
+        #: 接受之后被重新打开的缺陷:不再算「已解决」
+        self._reopened: set[str] = set()
+
+    def _is_resolved(self, defect_id: str) -> bool:
+        """已经被 FixMate 解决(mark_resolved)、还没被重新打开:飞书上它的状态是 RESOLVED,不在待处理里。"""
+        return defect_id in self.resolved and defect_id not in self._reopened
+
+    def _visible(self) -> list[Defect]:
+        """「我的待处理」此刻的内容:收件箱和后放进来的缺陷,去掉已解决的、已不在的,再叠加飞书上的改动。"""
+        found = {d.id: d for d in [*self.listed.values(), *self.inbox]}
+        return [
+            d.model_copy(update=self.edits.get(d.id, {}), deep=True)
+            for d in found.values()
+            if d.id not in self.gone and not self._is_resolved(d.id)
+        ]
 
     def _maybe_fail(self, method: str) -> None:
         if method in self.failures:
@@ -186,12 +210,22 @@ class FakeFeishu:
 
     async def fetch_assigned(self) -> list[Defect]:
         self._maybe_fail("fetch_assigned")
-        return [d.model_copy(deep=True) for d in self.inbox]
+        return self._visible()
 
     async def fetch_one(self, defect_id: str) -> Defect | None:
         self._maybe_fail("fetch_one")
-        found = next((d for d in self.inbox if d.id == defect_id), None)
-        return found.model_copy(deep=True) if found else None
+        return next((d for d in self._visible() if d.id == defect_id), None)
+
+    async def fetch_status(self, defect_id: str) -> FeishuStatus:
+        """默认「还在我的待处理里」(演示数据里的缺陷不在收件箱,也不能被当成已经不在了)。"""
+        self._maybe_fail("fetch_status")
+        if defect_id in self.gone:
+            return FeishuStatus(
+                active=False, status="RESOLVED", assignees=("张三",), mine=False, note=self.gone[defect_id]
+            )
+        if self._is_resolved(defect_id):
+            return FeishuStatus(active=False, status="RESOLVED", assignees=(self.users[self.me],), mine=True)
+        return FeishuStatus(active=True, status="OPEN", assignees=(self.users[self.me],), mine=True)
 
     async def fetch_comments(self, defect_id: str) -> list[DefectComment]:
         """给 AI 看的评论:预设的评论 + 别人注入的回复,不含 FixMate 自己发的(和真实的飞书适配器一致)。"""
@@ -210,6 +244,7 @@ class FakeFeishu:
     async def mark_resolved(self, defect_id: str) -> None:
         self._maybe_fail("mark_resolved")
         self.resolved.append(defect_id)
+        self._reopened.discard(defect_id)
 
     async def comment(self, defect_id: str, text: str) -> None:
         self._maybe_fail("comment")
@@ -229,6 +264,24 @@ class FakeFeishu:
     async def fetch_thread(self, defect_id: str) -> list[ThreadComment]:
         self._maybe_fail("fetch_thread")
         return sorted(self._thread.get(defect_id, []), key=lambda c: c.created_at or datetime.min.replace(tzinfo=UTC))
+
+    def list_defect(self, defect: Defect) -> None:
+        """让一个不在收件箱里的缺陷(演示数据里的)也出现在「我的待处理」里,内容取自它现在存的样子。"""
+        if all(d.id != defect.id for d in self.inbox):
+            self.listed.setdefault(defect.id, defect.model_copy(deep=True))
+
+    def reopen(self, defect: Defect) -> None:
+        """假装一个已接受(已解决)的缺陷在飞书上被重新打开了:回到我的待处理里。"""
+        self.list_defect(defect)
+        self._reopened.add(defect.id)
+        self.gone.pop(defect.id, None)
+
+    def forget_changes(self) -> None:
+        """清掉飞书上的各种变化(已不在、被改、重新打开),回到「什么都没发生」。"""
+        self.gone.clear()
+        self.edits.clear()
+        self.listed.clear()
+        self._reopened.clear()
 
     def forget_comments(self) -> None:
         self._thread.clear()
@@ -280,9 +333,11 @@ class FakeJenkins:
 class DevFakes:
     """开发模式下手动制造接受流程的故障,用来体验和测试失败后的界面。"""
 
-    def __init__(self, jenkins: FakeJenkins, feishu: FakeFeishu):
+    def __init__(self, jenkins: FakeJenkins, feishu: FakeFeishu, repo: Repository | None = None):
         self._jenkins = jenkins
         self._feishu = feishu
+        #: 读缺陷现在存的样子:演示数据里的缺陷不在假飞书里,要改它、重新打开它,得先把它放进假飞书
+        self._repo = repo
         self._incoming = 0
         #: 下一次「选择应用」要返回的结果(路径,是否已知);None 表示用默认的假应用。一直有效直到重置
         self.pick_result: tuple[str | None, bool] | None = None
@@ -299,6 +354,37 @@ class DevFakes:
         defect = make_incoming_defect(self._incoming)
         self._feishu.inbox.append(defect)
         return defect
+
+    def _stored(self, defect_id: str) -> Defect:
+        defect = self._repo.get_defect(defect_id) if self._repo else None
+        if defect is None:
+            raise NotFound("缺陷不存在")
+        return defect
+
+    def feishu_gone(self, defect_id: str, reason: str | None = None) -> None:
+        """假装这条缺陷在飞书里已不在你的待处理里(被别人解决、改派等):从假飞书的列表里去掉,状态查询也说它不是待处理。"""
+        self._stored(defect_id)
+        self._feishu.gone[defect_id] = (reason or "").strip() or "已被 张三 解决(状态 RESOLVED)"
+
+    def feishu_edit(
+        self, defect_id: str, *, title: str | None = None, description: str | None = None, priority: str | None = None
+    ) -> None:
+        """假装有人在飞书上改了这条缺陷的标题、描述或优先级。"""
+        stored = self._stored(defect_id)
+        changes = {k: v for k, v in {"title": title, "description": description, "priority": priority}.items() if v}
+        self._feishu.list_defect(stored)
+        self._feishu.edits.setdefault(defect_id, {}).update(changes)
+
+    def feishu_reopen(self, defect_id: str) -> None:
+        """假装一个已接受的缺陷在飞书上被重新打开了(回到你的待处理里)。"""
+        stored = self._stored(defect_id)
+        if stored.state != "accepted":
+            raise DomainError("只有已接受的缺陷才会被重新打开")
+        self._feishu.reopen(stored)
+
+    def forget_feishu_changes(self) -> None:
+        """重置演示数据时:假飞书里模拟的变化也清掉。"""
+        self._feishu.forget_changes()
 
     def forget_comments(self) -> None:
         """重置演示数据时:假飞书里记着的评论(FixMate 发的、别人回复的)一并清掉,免得对不上新的演示数据。"""

@@ -33,7 +33,7 @@ const OUTCOME_LABEL: Record<StatOutcome, string> = {
   accepted: '已接受',
   rejected: '已拒绝',
   passedByYou: '你跳过的',
-  passedByAi: 'AI 判断不是代码问题,自动跳过',
+  passedByAi: '系统自动跳过(AI 判断不是代码问题,或飞书里已不在你手上)',
   passedTimeout: '问了没等到回复,自动跳过',
   inProgress: '还在处理中',
 }

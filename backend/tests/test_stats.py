@@ -257,6 +257,7 @@ class TestFoldEvents:
             ({"outcome": "passed", "category": "ai_unfixable"}, "passedByAi", None, "ai_unfixable"),
             ({"outcome": "passed", "category": "timeout"}, "passedTimeout", None, "timeout"),
             ({"outcome": "passed", "category": "ask_exhausted"}, "passedTimeout", None, "ask_exhausted"),
+            ({"outcome": "passed", "category": "gone"}, "passedByAi", None, "gone"),  # 飞书里已不在:系统自动跳过
         ],
     )
     def test_resolved_maps_to_the_six_stat_outcomes(self, data, outcome, reject, passed):
@@ -287,6 +288,17 @@ class TestFoldEvents:
             (20, "A", "ready", {}), (80, "A", "ready", {}),
         ))  # fmt: skip
         assert (r.assessed_at, r.fixable, r.ready_at) == (ms(5), True, ms(20))
+
+    def test_reopened_restarts_the_round_like_reprocessed(self):
+        """已接受的缺陷在飞书上被重新打开:和重新处理一样,到达时间和费用保留,处理结果清掉重新开始。"""
+        [r] = fold_events(log(
+            ARRIVE, (5, "A", "assessed", {"fixable": True}), (5, "A", "cost", {"delta": 0.2}), (20, "A", "ready", {}),
+            (30, "A", "resolved", {"outcome": "accepted"}),
+            (100, "A", "reopened", {}), (105, "A", "assessed", {"fixable": False}), (105, "A", "cost", {"delta": 0.3}),
+        ))  # fmt: skip
+        assert r.arrived_at == ms(0) and r.cost == pytest.approx(0.5)
+        assert (r.assessed_at, r.fixable, r.ready_at) == (ms(105), False, None)
+        assert (r.outcome, r.resolved_at) == ("inProgress", None)
 
     def test_reprocessed_starts_a_fresh_cycle_but_keeps_arrival_and_cost(self):
         [r] = fold_events(log(

@@ -238,6 +238,35 @@ class ThreadComment:
     is_own: bool
 
 
+@dataclass(frozen=True)
+class FeishuStatus:
+    """一个缺陷此刻在飞书上的状态,用来确认它是不是真的不在「我的待处理」里了(列表里没有它,不一定是被改派或解决)。"""
+
+    #: 状态在待处理的几种之内,并且经办人里有我:此刻它就在我的待处理里
+    active: bool
+    #: 状态的显示名(OPEN、RESOLVED、CLOSED 等)
+    status: str
+    #: 经办人的姓名(可能为空:没有经办人)
+    assignees: tuple[str, ...] = ()
+    #: 当前用户是不是经办人之一
+    mine: bool = True
+    #: 直接指定原因的文字(假飞书里手动模拟时用);没有就按状态和经办人推出来
+    note: str | None = None
+
+    def reason(self) -> str:
+        """给用户看的原因:它为什么不在我的待处理里。"""
+        if self.note:
+            return self.note
+        who = "、".join(self.assignees)
+        if self.status == "RESOLVED":
+            return f"已被 {who} 解决(状态 RESOLVED)" if who and not self.mine else "已被解决(状态 RESOLVED)"
+        if self.status == "CLOSED":
+            return "已关闭"
+        if not self.mine:  # 状态还是待处理,但经办人里已经没有我
+            return f"已改派给 {who}" if who else "已不再分配给你"
+        return f"状态已变为 {self.status}" if self.status else "状态已不是待处理"
+
+
 class Feishu(Protocol):
     async def check_writable(self, defect_id: str) -> None:
         """确认接受之后能回写这个缺陷(已登录、找得到它、能流转到已解决),不行就抛出说明原因的异常。只读。
@@ -248,6 +277,10 @@ class Feishu(Protocol):
 
     async def fetch_one(self, defect_id: str) -> Defect | None:
         """重新读取这一条缺陷的最新内容。飞书里它已经不在「待处理」里时返回 None。"""
+
+    async def fetch_status(self, defect_id: str) -> FeishuStatus:
+        """这一条缺陷此刻的状态和经办人。用来确认「列表里没有它」是不是真的:被别人解决、关闭或改派。
+        读取失败时抛出异常,调用方当作「不知道」,什么都不做。"""
 
     async def fetch_comments(self, defect_id: str) -> list[DefectComment]:
         """缺陷下的评论,按时间从早到晚。AI 处理缺陷时实时读取,不存起来。读取失败时抛出说明原因的异常。"""

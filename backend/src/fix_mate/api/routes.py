@@ -13,13 +13,13 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from pydantic import BaseModel, Field
 
 from fix_mate.adapters.review import app_icon_png, is_known_app, pick_app
-from fix_mate.domain.models import ApiModel, RejectCategory, UserPassCategory
+from fix_mate.domain.models import ApiModel, Priority, RejectCategory, UserPassCategory
 from fix_mate.domain.settings import AppSettings, CheckResult, SetupState
 from fix_mate.runtime import Runtime
 from fix_mate.services.attachments import MAX_IMAGE_BYTES, MAX_REQUEST_BYTES, media_type_of
 from fix_mate.services.commands import Commands
 from fix_mate.services.devtools import DevTools
-from fix_mate.services.errors import InvalidInput
+from fix_mate.services.errors import DomainError, InvalidInput
 from fix_mate.services.events import EventBus
 
 
@@ -69,7 +69,7 @@ class RejectInput(ApiModel):
 
 
 class PassInput(ApiModel):
-    #: 必选,只能是用户可选的六个;ai_unfixable、ask_exhausted、timeout 是系统自动跳过用的,不接受
+    #: 必选,只能是用户可选的六个;ai_unfixable、ask_exhausted、timeout、gone 是系统自动跳过用的,不接受
     category: UserPassCategory
     #: 不填就用类别的显示名
     reason: str | None = None
@@ -112,6 +112,19 @@ class DevTargetInput(BaseModel):
     """调试操作的目标缺陷。不填就取第一个符合条件的(正在处理的、等待补充的)。"""
 
     id: str | None = None
+
+
+class DevFeishuGoneInput(BaseModel):
+    id: str
+    #: 想让用户看到的原因,不填就是「已被 张三 解决」
+    reason: str | None = None
+
+
+class DevFeishuEditInput(BaseModel):
+    id: str
+    title: str | None = None
+    description: str | None = None
+    priority: Priority | None = None
 
 
 class DevReplyInput(DevTargetInput):
@@ -462,6 +475,29 @@ async def dev_feishu_new_defect(runtime: RuntimeDep):
     return runtime.dev_fakes.feishu_new_defect().to_json()
 
 
+@dev_router.post("/feishu-gone")
+async def dev_feishu_gone(body: DevFeishuGoneInput, runtime: RuntimeDep):
+    """假装这条缺陷在飞书里已不在你的待处理里(被别人解决、改派等),等轮询器发现并自动跳过。"""
+    runtime.dev_fakes.feishu_gone(body.id, body.reason)
+    return OK
+
+
+@dev_router.post("/feishu-edit")
+async def dev_feishu_edit(body: DevFeishuEditInput, runtime: RuntimeDep):
+    """假装有人在飞书上改了这条缺陷的标题、描述或优先级,等轮询器同步。"""
+    runtime.dev_fakes.feishu_edit(body.id, title=body.title, description=body.description, priority=body.priority)
+    return OK
+
+
+@dev_router.post("/feishu-reopen")
+async def dev_feishu_reopen(body: DevTargetInput, runtime: RuntimeDep):
+    """假装一个已接受的缺陷在飞书上被重新打开了,等轮询器发现并自动重新排队。"""
+    if not body.id:
+        raise DomainError("请指定要重新打开的缺陷")
+    runtime.dev_fakes.feishu_reopen(body.id)
+    return OK
+
+
 @dev_router.post("/next-day")
 async def dev_next_day(runtime: RuntimeDep):
     """模拟过了一天:时钟拨到明天,今天的额度清零,因额度用完留在队列里的缺陷继续处理。"""
@@ -510,6 +546,7 @@ async def dev_reset(commands: CommandsDep, runtime: RuntimeDep):
     runtime.dev_fakes.pick_result = None
     runtime.dev_fakes.set_jenkins_delay(None)
     runtime.dev_fakes.forget_comments()  # 假飞书里旧的回复不能带到重新灌入的演示数据里
+    runtime.dev_fakes.forget_feishu_changes()  # 模拟的「已不在、被改、重新打开」也清掉
     return OK
 
 

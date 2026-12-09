@@ -48,6 +48,7 @@ from fix_mate.services.asker import Asker
 from fix_mate.services.attachments import AttachmentStore, validate_note
 from fix_mate.services.errors import DomainError, InvalidInput, NotFound
 from fix_mate.services.events import EventBus
+from fix_mate.services.feishu_sync import FeishuSync
 from fix_mate.services.notifier import Notifier
 from fix_mate.services.scheduler import Scheduler
 from fix_mate.services.staleness import Staleness
@@ -99,6 +100,10 @@ class Commands:
         self._clock = clock
         self._accepting: set[str] = set()
         self._tasks: set[asyncio.Task] = set()
+        #: 飞书上的变化(被改了、被拿走、被重新打开)。没接飞书时没有,同步就只导入新缺陷
+        self._sync = (
+            FeishuSync(repo, scheduler, feishu, notifier, bus, lambda: self._accepting) if feishu is not None else None
+        )
 
     # ---------------------------------------------------------------- 查询
 
@@ -447,6 +452,7 @@ class Commands:
                 "cached": None,
                 "accept_error": None,
                 "wait": None,  # 重新评估是新的一轮:@ 次数从头算
+                "source_changed": None,  # 已经按飞书上最新的内容重来,不再是过时的
             }
             if latest is not None:
                 update |= {
@@ -638,6 +644,14 @@ class Commands:
             self._notify_arrived(defect.id, f"{defect.id} · {defect.priority} · {defect.title}")
             await self._scheduler.reconcile()
             return defect
+
+    async def sync_from_feishu(self, incoming: list[Defect]) -> int:
+        """轮询拿到了完整的「我的待处理」:新缺陷导入,已有缺陷的变化(被改了、被拿走、被重新打开)按
+        `services/feishu_sync.py` 的规则处理。返回新增了几条缺陷。只有拉取成功(列表完整)时才调用。"""
+        added = await self.import_defects(incoming)
+        if self._sync is not None:
+            await self._sync.apply(incoming)
+        return added
 
     async def import_defects(self, incoming: list[Defect]) -> int:
         """导入从飞书拉取到的缺陷。已存在的不覆盖(处理状态以本地为准),返回新增的数量。"""

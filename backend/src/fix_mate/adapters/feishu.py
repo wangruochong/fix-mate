@@ -30,7 +30,7 @@ from urllib.parse import quote
 from fix_mate.adapters.shell import CommandNotFound, CommandResult, CommandTimeout, run
 from fix_mate.domain.models import Defect, DefectComment
 from fix_mate.domain.settings import CheckResult
-from fix_mate.engine.external import ThreadComment
+from fix_mate.engine.external import FeishuStatus, ThreadComment
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +46,8 @@ RESOLVED_STATUS = "RESOLVED"
 #: 「分配给我」指的是「经办人」这个角色;报告人同理。角色在查询里是一列,列名是 `__<角色名>`
 ASSIGNEE_ROLE = "经办人"
 REPORTER_ROLE = "报告人"
+#: 经办人这个角色在 `workitem get` 的 role_members 里的 key(列名用显示名,详情里用 key)
+ASSIGNEE_ROLE_KEY = "operator"
 #: 流转到 RESOLVED 要求已填的「Resolve 状态」,接受后填这个选项
 RESOLVE_REASON = "已解决"
 
@@ -278,6 +280,32 @@ class FeishuProject:
         query = _build_query(project, meta, await self._current_user(), work_item)
         found = await self._to_defects(project, meta, await self._query_all(project, query))
         return found[0] if found else None
+
+    async def fetch_status(self, defect_id: str) -> FeishuStatus:
+        """这一条缺陷此刻的状态和经办人(`workitem get` 的默认字段,不带 --fields)。
+
+        用来确认「待处理列表里没有它」是真的:状态在待处理的几种之内、并且经办人里有我,才算 active。
+        角色在 `work_item_attribute.role_members[]`(经办人的 key 是 operator),状态在
+        `work_item_attribute.work_item_status`。**未经真实飞书整体验证**:返回的结构来自一次真实调用。
+        """
+        work_item = _feishu_id(defect_id)
+        project = await self._resolve_space()
+        me = await self._current_user()
+        detail = await self._call(["workitem", "get", "--work-item-id", work_item, "--project-key", project])
+        attribute = detail.get("work_item_attribute") if isinstance(detail, dict) else None
+        if not isinstance(attribute, dict):
+            raise FeishuError("飞书没有返回这个缺陷的详情,无法确认它的状态。")
+        status = attribute.get("work_item_status") or {}
+        names = {str(v) for v in (status.get("name"), status.get("key")) if v}
+        label = str(status.get("name") or status.get("key") or "")
+        members: list[dict[str, Any]] = []
+        for role in attribute.get("role_members") or []:
+            if isinstance(role, dict) and role.get("key") == ASSIGNEE_ROLE_KEY:
+                members = [m for m in role.get("members") or [] if isinstance(m, dict)]
+        mine = any(str(m.get("key")) == me for m in members)
+        active = mine and bool(names & set(ACTIVE_STATUSES))
+        assignees = tuple(str(m.get("name") or m.get("key")) for m in members if m.get("name") or m.get("key"))
+        return FeishuStatus(active=active, status=label, assignees=assignees, mine=mine)
 
     async def _to_defects(self, project: str, meta: _Meta, rows: list[dict[str, Any]]) -> list[Defect]:
         known = self._projects()

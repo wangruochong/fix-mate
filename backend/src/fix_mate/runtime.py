@@ -155,7 +155,7 @@ class Runtime:
         self._dev_feishu.users.update(seed_creators())  # 演示数据里缺陷的创建人,假飞书要认识
         #: 当前引擎用的假改代码(开发模式调试用:让它出错)。真实 Claude 或模拟执行器时为空
         self._fake_fixer: FakeCodeFixer | None = None
-        self.dev_fakes = DevFakes(self._dev_jenkins, self._dev_feishu)
+        self.dev_fakes = DevFakes(self._dev_jenkins, self._dev_feishu, repo)
         self.feishu = self._new_feishu()
 
         self._secrets = self._overrides.secrets or (MemorySecrets() if startup.dev else KeychainSecrets())

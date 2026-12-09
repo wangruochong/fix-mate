@@ -18,6 +18,8 @@ READY = "ready"
 RESOLVED = "resolved"
 #: 用户点了「重新处理」,缺陷重新开始一轮(统计据此把它当成新的一轮,不是两个缺陷)
 REPROCESSED = "reprocessed"
+#: 已接受的缺陷在飞书上被重新打开,FixMate 自动重新开始一轮(处理方式同 reprocessed:到达时间和已花的钱保留)
+REOPENED = "reopened"
 #: AI 在飞书评论里 @ 了创建人,data: {mentions: 这个缺陷累计 @ 了几次}
 ASKED = "asked"
 #: 对方回复了,继续处理
@@ -43,6 +45,7 @@ EventKind = Literal[
     "cost",
     "auto_started",
     "reprocessed",
+    "reopened",
 ]
 
 
