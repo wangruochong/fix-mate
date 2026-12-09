@@ -132,7 +132,6 @@ UNIONS = [
     ("defect.ts", "DiffLineKind", typing.get_type_hints(m.DiffLine)["kind"]),
     ("events.ts", "NotificationKind", m.NotificationKind),
     ("events.ts", "SystemNotifyKind", m.SystemNotifyKind),
-    ("events.ts", "OtaState", m.OtaState),
     ("stats.ts", "StatsRange", st.StatsRange),
     ("stats.ts", "StatOutcome", st.StatOutcome),
 ]

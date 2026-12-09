@@ -330,10 +330,6 @@ NotificationKind = Literal["new", "ok", "skip", "done", "warn", "ask"]
 #: 需要用户注意、值得发系统通知(macOS 通知中心)的事件类别。没有这个类别的提示只在应用里显示
 SystemNotifyKind = Literal["ready", "needs_you", "replied", "new_defect"]
 
-#: 打 OTA 包这一步的状态:building 正在打;waiting 前面有一个在打,已创建一个等待的;
-#: merged 已经有一个在等了,这个缺陷并入它
-OtaState = Literal["building", "waiting", "merged"]
-
 
 class AppNotification(ApiModel):
     id: str
@@ -368,7 +364,6 @@ class AcceptProgressEvent(ApiModel):
     defect_id: str
     step: int
     ota: str | None = None
-    ota_state: OtaState | None = None
     #: 流程在 step 这一步失败,值是原因
     error: str | None = None
 

@@ -128,7 +128,8 @@ class JenkinsClient:
         return {data["crumbRequestField"]: data["crumb"]}
 
     async def _wait_in_queue(self, base: str, queue_url: str, auth: httpx.Auth | None, job: str) -> int:
-        """队列项变成构建后,会带上构建号。队列项被取消或超时都算失败。"""
+        """队列项变成构建后,会带上构建号。队列项被取消或超时都算失败。
+        连着触发时 Jenkins 自己排队、合并(合并的触发拿到同一个队列项,所以是同一个构建),这里不用处理。"""
         # Location 里的主机可能是 Jenkins 自己认为的地址(反向代理后会不一样),只取 /queue/ 之后的部分,拼上设置里的地址
         if "/queue/" not in queue_url:
             raise JenkinsError(f"Jenkins 返回的队列地址无法识别:{queue_url}")

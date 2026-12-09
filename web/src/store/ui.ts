@@ -1,5 +1,4 @@
 import { create } from 'zustand'
-import type { OtaState } from '@/types/events'
 
 export type View = 'work' | 'stats' | 'settings' | 'onboard'
 
@@ -18,7 +17,6 @@ export interface AcceptProgress {
   step: number
   ota?: string
   /** 第 5 步(打 OTA 包)的状态:正在打 / 排队等待 / 并入等待中的包 */
-  otaState?: OtaState
   /** 流程在 step 这一步失败,值是原因 */
   error?: string
 }

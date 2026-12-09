@@ -6,7 +6,7 @@
     cherry_pick       把临时分支上的提交放进 main
     delete_branch     删除临时分支
     push              推送 main 到远端
-    build_ota         通过 OTA 通道(见 services/ota_lane.py)打 OTA 包,拿到版本号;前面有包在打就排队或并入
+    build_ota         触发 Jenkins 打 OTA 包,拿到版本号;连着接受时的排队、合并由 Jenkins 自己处理
     mark_resolved     在飞书把缺陷标记为已解决
     comment_version   在飞书评论里写 #版本号
 
@@ -33,9 +33,8 @@ from typing import TypedDict
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
-from fix_mate.domain.models import AcceptRecord, OtaState
-from fix_mate.engine.external import AcceptProgressStore, Feishu, Workspace
-from fix_mate.services.ota_lane import OtaLane
+from fix_mate.domain.models import AcceptRecord
+from fix_mate.engine.external import AcceptProgressStore, Feishu, Jenkins, Workspace
 
 #: 7 个步骤的名字,出现在失败提示里。顺序和图里的节点一一对应
 ACCEPT_STEPS = (
@@ -69,14 +68,12 @@ class AcceptState(TypedDict):
     message: str | None
     #: 缺陷所属项目,决定用 Jenkins 的哪个 job 打包
     project: str | None
-    #: OTA 状态变化的回调(正在打、排队、并入)。只在内存里传递,图没有检查点,不会被序列化
-    on_ota_state: Callable[[OtaState], None]
 
 
 class AcceptNodes:
-    def __init__(self, *, workspace: Workspace, lane: OtaLane, feishu: Feishu, progress: AcceptProgressStore):
+    def __init__(self, *, workspace: Workspace, jenkins: Jenkins, feishu: Feishu, progress: AcceptProgressStore):
         self._workspace = workspace
-        self._lane = lane
+        self._jenkins = jenkins
         self._feishu = feishu
         self._progress = progress
 
@@ -104,8 +101,8 @@ class AcceptNodes:
     async def build_ota(self, state: AcceptState) -> None:
         async def act(record: AcceptRecord) -> None:
             assert record.pushed_commit
-            # 打包用的提交由通道在开始打的那一刻取(main 最新的),不一定是这个缺陷自己推送的那个
-            record.ota = await self._lane.build(state["project"], state["on_ota_state"])
+            # 多个缺陷连着接受时的排队、合并由 Jenkins 自己处理:合并的请求拿到同一个队列项,也就是同一个构建
+            record.ota = await self._jenkins.build_ota(state["project"], record.pushed_commit)
 
         await self._step(state, 4, act)
 

@@ -549,55 +549,17 @@ describe('审核流程', () => {
   })
 })
 
-describe('打 OTA 包的排队(同一时间最多 1 个在打 + 1 个在等)', () => {
+describe('接受时打 OTA 包', () => {
   beforeEach(() => vi.useFakeTimers())
   afterEach(() => vi.useRealTimers())
-  const progress = (e: Engine) => {
+  it('打完包才有版本号,缺陷变为已接受', () => {
+    const e = make()
     const list: Extract<ServerEvent, { type: 'accept-progress' }>[] = []
     e.subscribe((ev) => ev.type === 'accept-progress' && list.push(ev))
-    return list
-  }
-  const three = () => {
-    const e = make()
-    steps(e, 2) // BUG-2476 出方案,现在有三个待审核
-    return e
-  }
-
-  it('没有在打的:马上开始打', () => {
-    const e = make()
-    const ev = progress(e)
     e.accept('BUG-2481')
     vi.advanceTimersByTime(20_000)
-    expect(e.otaBuilds).toBe(1)
-    expect(ev.find((x) => x.step === 4)).toMatchObject({ otaState: 'building' })
+    expect(list.filter((x) => x.step === 4).every((x) => x.ota === undefined)).toBe(true)
     expect(d(e, 'BUG-2481').outcome).toMatchObject({ kind: 'accepted', ota: '3.8.0.2401' })
-  })
-  it('正在打、没有在等的:创建一个等待的;已经有在等的:并入它,不会多打一次', () => {
-    const e = three()
-    const ev = progress(e)
-    e.accept('BUG-2481') // 马上打 → 版本 v1
-    e.accept('BUG-2462') // 在打 → 创建等待的 → 版本 v2
-    e.accept('BUG-2476') // 在打且已有等待的 → 并入 v2,没有新动作
-    vi.advanceTimersByTime(30_000)
-    expect(e.otaBuilds).toBe(2) // 三个缺陷,只打了两次包
-    const ota = (id: string) => (d(e, id).outcome as { ota: string }).ota
-    expect(ota('BUG-2481')).toBe('3.8.0.2401')
-    expect(ota('BUG-2462')).toBe('3.8.0.2402')
-    expect(ota('BUG-2476')).toBe('3.8.0.2402') // 并入的和等待的是同一个包
-    const state = (id: string) => ev.filter((x) => x.defectId === id && x.step === 4).map((x) => x.otaState)
-    expect(state('BUG-2481')).toEqual(['building'])
-    expect(state('BUG-2462')).toEqual(['waiting', 'building']) // 先等,前一个打完后轮到它
-    expect(state('BUG-2476')).toEqual(['merged', 'building'])
-    expect(['BUG-2481', 'BUG-2462', 'BUG-2476'].every((id) => d(e, id).state === 'accepted')).toBe(true)
-  })
-  it('前一个打完之后再接受:是新的一次,不会并入已经结束的包', () => {
-    const e = three()
-    e.accept('BUG-2481')
-    vi.advanceTimersByTime(20_000)
-    e.accept('BUG-2462')
-    vi.advanceTimersByTime(20_000)
-    expect(e.otaBuilds).toBe(2)
-    expect((d(e, 'BUG-2462').outcome as { ota: string }).ota).toBe('3.8.0.2402')
   })
 })
 

@@ -29,7 +29,6 @@ from fix_mate.domain.models import (
     Defect,
     DefectList,
     ListRecord,
-    OtaState,
     PassCategory,
     Passed,
     RejectCategory,
@@ -421,8 +420,8 @@ class Commands:
         self._spawn(self._run_accept(defect, prefix))
 
     async def _run_accept(self, defect: Defect, prefix: str = "") -> None:
-        def progress(step: int, ota: str | None, ota_state: OtaState | None = None) -> None:
-            self._bus.publish(AcceptProgressEvent(defect_id=defect.id, step=step, ota=ota, ota_state=ota_state))
+        def progress(step: int, ota: str | None) -> None:
+            self._bus.publish(AcceptProgressEvent(defect_id=defect.id, step=step, ota=ota))
 
         async with self._scheduler.lock:  # 重试时,先清掉上一次的失败提示
             fresh = self._get_defect(defect.id)

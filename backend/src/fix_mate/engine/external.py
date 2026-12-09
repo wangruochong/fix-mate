@@ -154,9 +154,6 @@ class Workspace(Protocol):
         被拒绝时(远端有新提交)重新对齐后,再把这个修复放一次并重试一次;绝不强推。返回最终提交号。
         """
 
-    async def head_commit(self) -> str:
-        """专用克隆里本地 main 当前的提交(含到目前为止放进来的所有修复)。OTA 打包开始时才取它。"""
-
     async def delete_branch(self, defect_id: str) -> None:
         """接受完成后删除该缺陷的临时分支。分支已不存在时忽略。"""
 

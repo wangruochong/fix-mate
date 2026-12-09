@@ -579,13 +579,12 @@ class TestReview:
         await world.wait_until(lambda: world.defect("BUG-2481").state == "accepted")
         assert world.executor.main_rev == 1
 
-    async def test_the_ota_state_is_published_with_the_progress_events(self, world):
+    async def test_the_progress_events_are_published(self, world):
         from fix_mate.engine.ports import AcceptResult
 
         class Accepter:
             async def accept(self, defect, on_progress, prefix=""):
-                on_progress(4, None, "waiting")  # 排队等待:前 4 步已完成,还没有版本号
-                on_progress(4, None, "building")  # 轮到它开始打
+                on_progress(4, None)  # 前 4 步已完成,正在打包,还没有版本号
                 on_progress(5, "3.8.0.9999")
                 return AcceptResult(ota="3.8.0.9999", commit="abc1234")
 
@@ -602,8 +601,8 @@ class TestReview:
         events = []
         while not queue.empty():
             events.append(queue.get_nowait())
-        progress = [(e.step, e.ota, e.ota_state) for e in events if e.type == "accept-progress"]
-        assert progress[:3] == [(4, None, "waiting"), (4, None, "building"), (5, "3.8.0.9999", None)]
+        progress = [(e.step, e.ota) for e in events if e.type == "accept-progress"]
+        assert progress[:2] == [(4, None), (5, "3.8.0.9999")]
 
     async def test_only_reviewed_defects_can_be_accepted(self, world):
         with pytest.raises(DomainError):

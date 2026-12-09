@@ -23,13 +23,9 @@ class Setup:
             workspace=repos.workspace, jenkins=self.jenkins, feishu=self.feishu, progress=self.progress
         )
         self.events: list[tuple[int, str | None]] = []
-        #: 打 OTA 包时汇报的状态(正在打、排队、并入)
-        self.ota_states: list[str] = []
         self.defect = None
 
-    def _on_progress(self, step: int, ota: str | None, ota_state: str | None = None) -> None:
-        if ota_state:
-            self.ota_states.append(ota_state)
+    def _on_progress(self, step: int, ota: str | None) -> None:
         self.events.append((step, ota))
 
     async def prepare_fix(self):
@@ -70,8 +66,7 @@ async def test_a_successful_accept_runs_seven_steps_in_order(acc):
     assert run(acc.repos.clone, "branch", "--list", "fixmate/BUG-1") == ""  # 临时分支已删除
     assert acc.jenkins.builds == [result.commit]  # 对最终推送的提交打包
     assert acc.feishu.resolved == ["BUG-1"] and acc.feishu.comments == [("BUG-1", "#3.8.0.2401")]
-    assert [e[0] for e in acc.events] == [0, 1, 2, 3, 4, 4, 5, 6, 7]  # 进度逐步汇报;第 5 步开始打包时多一条「正在打」
-    assert acc.ota_states == ["building"]
+    assert [e[0] for e in acc.events] == [0, 1, 2, 3, 4, 5, 6, 7]  # 进度逐步汇报
     assert acc.events[-1][1] == "3.8.0.2401"
 
 
@@ -153,8 +148,7 @@ async def test_a_step_that_must_not_be_repeated_needs_confirmation_after_an_inte
     assert first.value.step == 4 and acc.jenkins.builds == []  # 没有打包
 
     result = await acc.accept()  # 用户确认后再点一次:才继续
-    # 打包用的提交不是记录里的,而是通道开始打的那一刻 main 的最新提交
-    assert acc.jenkins.builds == [run(acc.repos.clone, "rev-parse", "main")] and result.ota == "3.8.0.2401"
+    assert acc.jenkins.builds == ["abc1234"] and result.ota == "3.8.0.2401"
 
 
 async def test_a_step_that_is_safe_to_repeat_continues_without_asking(acc):

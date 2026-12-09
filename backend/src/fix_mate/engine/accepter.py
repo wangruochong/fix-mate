@@ -3,11 +3,10 @@
 from collections.abc import Callable
 
 from fix_mate.adapters.git import commit_message
-from fix_mate.domain.models import Defect, OtaState
+from fix_mate.domain.models import Defect
 from fix_mate.engine.accept_graph import ACCEPT_STEPS, NODE_NAMES, AcceptNeedsCheck, AcceptNodes, build_accept_graph
 from fix_mate.engine.external import AcceptProgressStore, Feishu, Jenkins, Workspace
 from fix_mate.engine.ports import AcceptFailed, AcceptProgress, AcceptResult
-from fix_mate.services.ota_lane import OtaLane
 
 _STEP_OF_NODE = {name: index for index, name in enumerate(NODE_NAMES)}
 _BUILD_STEP = _STEP_OF_NODE["build_ota"]
@@ -27,15 +26,9 @@ class GraphAccepter:
         self._feishu = feishu
         self._progress = progress
         self._unavailable = unavailable
-        #: 多个缺陷同时接受时,打 OTA 包要排队(同一个 job 最多 1 个在打 + 1 个在等)
-        self._lane = OtaLane(jenkins, workspace.head_commit)
         self._graph = build_accept_graph(
-            AcceptNodes(workspace=workspace, lane=self._lane, feishu=feishu, progress=progress)
+            AcceptNodes(workspace=workspace, jenkins=jenkins, feishu=feishu, progress=progress)
         )
-
-    async def close(self) -> None:
-        """程序退出时停掉 OTA 通道。"""
-        await self._lane.close()
 
     async def accept(self, defect: Defect, on_progress: AcceptProgress, prefix: str = "") -> AcceptResult:
         """执行接受流程。失败时抛出 AcceptFailed(卡在第几步、原因),缺陷保持待审核,再调用一次会从断点继续。"""
@@ -54,10 +47,6 @@ class GraphAccepter:
             except Exception as e:
                 raise AcceptFailed(step, str(e)) from e
 
-        def on_ota_state(state: OtaState) -> None:
-            # 排队和并入时还不知道版本号;步骤数保持 4(前 4 步已完成),界面显示「在等」
-            on_progress(_BUILD_STEP, None, state)
-
         try:
             async for event in self._graph.astream(
                 {
@@ -65,7 +54,6 @@ class GraphAccepter:
                     "fix_commit": defect.fix.commit,
                     "message": commit_message(defect.id, defect.title, record.prefix),
                     "project": defect.project,
-                    "on_ota_state": on_ota_state,
                 },
                 stream_mode="tasks",
             ):

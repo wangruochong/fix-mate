@@ -7,7 +7,7 @@
 from dataclasses import dataclass
 from typing import Protocol
 
-from fix_mate.domain.models import Defect, Fix, OtaState, Repro
+from fix_mate.domain.models import Defect, Fix, Repro
 
 
 @dataclass(frozen=True)
@@ -82,9 +82,9 @@ class AcceptResult:
 
 
 class AcceptProgress(Protocol):
-    """接受流程的进度回调。ota_state 只在打 OTA 包时有:正在打、排队等待、并入排队中的包。"""
+    """接受流程的进度回调。"""
 
-    def __call__(self, step: int, ota: str | None, ota_state: OtaState | None = None, /) -> None:
+    def __call__(self, step: int, ota: str | None, /) -> None:
         """step 是已完成的步骤数,ota 是已知的 OTA 版本号。"""
 
 

@@ -1,6 +1,6 @@
 import { isUndone, type Defect, type Fix, type FixConflict, type PassCategory, type PauseCause, type PauseReason, type RejectCategory } from '@/types/defect'
 import { PASS_CATEGORY_LABEL } from '@/lib/defect'
-import type { AppNotification, NotificationKind, OtaState, ServerEvent, SystemNotifyKind } from '@/types/events'
+import type { AppNotification, NotificationKind, ServerEvent, SystemNotifyKind } from '@/types/events'
 import type { DefectList } from '@/types/list'
 import { MAX_MENTIONS, mentionCount } from '@/lib/work'
 import { computeStats } from '@/lib/stats'
@@ -19,17 +19,6 @@ const NEW_POOL: Pick<Defect, 'title' | 'type' | 'priority' | 'requirement' | 've
   { title: '希望增加更多主题配色', type: '建议', priority: 'Minor', requirement: '设置页重构', version: 'v3.8.0', creatorName: '王雪' },
 ]
 
-/** 打 OTA 包的一次任务:版本号,和等着这个包的接受流程。 */
-interface OtaJob {
-  version: string
-  waiters: OtaWaiter[]
-}
-interface OtaWaiter {
-  /** 状态变了(等待的包轮到开始打) */
-  onState: (state: OtaState, version: string) => void
-  /** 这个包打完了 */
-  onDone: (version: string) => void
-}
 const OTA_BUILD_MS = 1800
 const MIN_MS = 60_000
 
@@ -89,13 +78,11 @@ export class Engine {
   private forced = new Set<string>()
   private nudgedAt = new Map<string, number>()
   /** OTA 通道:最多 1 个在打 + 1 个在等 */
-  private ota: { running: OtaJob | null; waiting: OtaJob | null } = { running: null, waiting: null }
   private otaSeq = 0
   /** 统计用:历史上已经处理完的缺陷(不在缺陷页里出现),和引擎运行中记下的时间点 */
   private hist: StatRecord[] = []
   private marks = new Map<string, Partial<Pick<StatRecord, 'assessedAt' | 'fixable' | 'readyAt' | 'resolvedAt'> & { errors: number; resumed: boolean }>>()
   /** 实际打了几次包(测试用:并入等待中的包不会多打) */
-  otaBuilds = 0
 
   constructor(opts: EngineOptions = {}) {
     this.random = opts.random ?? Math.random
@@ -117,9 +104,7 @@ export class Engine {
     this.accepting.clear()
     this.forced.clear()
     this.nudgedAt.clear()
-    this.ota = { running: null, waiting: null }
     this.otaSeq = 0
-    this.otaBuilds = 0
     this.hist = this.blank ? [] : seedStatRecords(this.now())
     this.marks.clear()
     this.autoToday = 0
@@ -493,47 +478,11 @@ export class Engine {
     this.tick()
   }
 
-  /**
-   * Jenkins 打 OTA 包的排队规则(同一时间最多 1 个在打 + 1 个在等):
-   * - 没有在打:马上开始打;
-   * - 在打、没有在等的:创建一个等待的(预先分配版本号),前一个打完后自动开始,**打的时候取当时 main 的最新提交**;
-   * - 在打、已经有在等的:并入那个等待的,没有新动作(它打的时候已经包含这个缺陷)。
-   * 返回这次请求的状态和版本号;等待的包轮到开始时会再通过 onState('building') 通知一次。
-   */
-  private requestOta(waiter: OtaWaiter): { state: OtaState; version: string } {
-    if (!this.ota.running) {
-      const job = { version: this.nextOtaVersion(), waiters: [waiter] }
-      this.startOta(job)
-      return { state: 'building', version: job.version }
-    }
-    if (!this.ota.waiting) {
-      this.ota.waiting = { version: this.nextOtaVersion(), waiters: [waiter] }
-      return { state: 'waiting', version: this.ota.waiting.version }
-    }
-    this.ota.waiting.waiters.push(waiter)
-    return { state: 'merged', version: this.ota.waiting.version }
-  }
-
   private nextOtaVersion() {
     return `3.8.0.${2401 + this.otaSeq++}`
   }
 
-  private startOta(job: OtaJob) {
-    this.ota.running = job
-    this.otaBuilds++
-    setTimeout(() => {
-      this.ota.running = null
-      job.waiters.forEach((w) => w.onDone(job.version))
-      const next = this.ota.waiting
-      this.ota.waiting = null
-      if (next) {
-        next.waiters.forEach((w) => w.onState('building', next.version))
-        this.startOta(next)
-      }
-    }, OTA_BUILD_MS)
-  }
-
-  /** 接受流程共 7 步,通过 accept-progress 事件逐步汇报,最后一步完成后缺陷变为已接受。第 5 步打 OTA 包按上面的排队规则。 */
+  /** 接受流程共 7 步,通过 accept-progress 事件逐步汇报,最后一步完成后缺陷变为已接受。第 5 步打 OTA 包(连着接受时的排队、合并是 Jenkins 的事,这里不模拟)。 */
   accept(id: string) {
     const d = this.defect(id)
     if (d.state !== 'review' || !d.fix || this.accepting.has(id)) return
@@ -556,16 +505,12 @@ export class Engine {
         return
       }
       if (n === 4) {
-        // 前四步做完,轮到第 5 步打 OTA 包;打完(或等到并入的包打完)再继续
-        const { state, version } = this.requestOta({
-          onState: (st, v) => this.emit({ type: 'accept-progress', defectId: id, step: 4, ota: v, otaState: st }),
-          onDone: (v) => {
-            ota = v
-            n = 4
-            next()
-          },
-        })
-        this.emit({ type: 'accept-progress', defectId: id, step: 4, ota: version, otaState: state })
+        // 前四步做完,第 5 步打 OTA 包,打完才有版本号
+        this.emit({ type: 'accept-progress', defectId: id, step: 4 })
+        setTimeout(() => {
+          ota = this.nextOtaVersion()
+          next()
+        }, OTA_BUILD_MS)
         return
       }
       this.emit({ type: 'accept-progress', defectId: id, step: n, ota: n > 4 ? ota : undefined })

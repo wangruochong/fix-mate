@@ -206,12 +206,6 @@ class GitWorkspace:
             if await self._branch_exists(branch):
                 await self._git("branch", "-D", branch)
 
-    async def head_commit(self) -> str:
-        """专用克隆里本地 main 的当前提交。接受时修复已经放进并推送,所以它包含到目前为止放进来的所有缺陷。
-        OTA 排队的包等到真正开始打的那一刻才取它,这样排队期间合入的缺陷也在包里。"""
-        async with self._lock:
-            return await self._rev(f"refs/heads/{self._main}")
-
     # ---------------------------------------------------------------- 方案是否过期(只读)
 
     async def fetch_main(self) -> None:

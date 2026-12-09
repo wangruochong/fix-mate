@@ -72,7 +72,7 @@ src/
 | PUT | `/api/settings` | 保存设置(自动保存,每改一项发一次) |
 | POST | `/api/setup/check` `workspace/prepare` `pick-app`、GET `/api/setup/app-icon` | 环境检查、准备专属仓库、选择应用、应用图标 |
 | POST | `/api/sync` | 立即从飞书同步 |
-| GET (SSE) | `/api/events` | 事件流,类型见 `types/events.ts`:`changed`(数据变了,前端重新获取)、`toast`(提示,可带 `system` 类别)、`accept-progress`(接受流程进度,第 5 步带 `otaState`:`building` / `waiting` / `merged`,见设计文档第 6 节的 OTA 排队规则) |
+| GET (SSE) | `/api/events` | 事件流,类型见 `types/events.ts`:`changed`(数据变了,前端重新获取)、`toast`(提示,可带 `system` 类别)、`accept-progress`(接受流程进度) |
 | POST | `/api/dev/*` | 开发调试,只在假接口和开发模式后端提供:`new-defect`、`bulk`、`reset`、`fail`、`needs-info`、`reply`、`timeout`、`next-day` |
 
 出错时返回非 2xx 和 `{message}`,前端会弹出这条中文提示。

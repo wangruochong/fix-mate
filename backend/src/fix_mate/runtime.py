@@ -387,7 +387,6 @@ class Runtime:
             feishu=feishu,
             progress=RepositoryAcceptProgress(self._repo),
         )
-        stack.push_async_callback(accepter.close)  # 退出时停掉 OTA 通道,没打完的包不会让等待者卡住
         return runner, accepter, feishu, workspace
 
     @staticmethod
