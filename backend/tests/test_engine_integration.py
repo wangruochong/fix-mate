@@ -12,8 +12,10 @@ from fix_mate.adapters.fakes import FakeCodeFixer
 from fix_mate.clock import FakeClock
 from fix_mate.domain.settings import AppSettings
 from fix_mate.engine.checkpoints import open_checkpointer
+from fix_mate.engine.external import NoteView
 from fix_mate.engine.runner import GraphRunner
 from fix_mate.engine.stub import StubExecutor
+from fix_mate.services.attachments import AttachmentStore
 from fix_mate.services.commands import Commands
 from fix_mate.services.events import EventBus
 from fix_mate.services.notifier import Notifier
@@ -63,6 +65,7 @@ def build(repos, repo, saver, settings) -> tuple[GraphRunner, Scheduler, Command
     bus = EventBus(coalesce_seconds=0)
     clock = FakeClock(NOW)
     notifier = Notifier(repo, bus, clock)
+    store = AttachmentStore(repos.clone.parent / "attachments")
     runner = GraphRunner(
         fixer=FakeCodeFixer(delay=0.03),
         workspace=repos.workspace,
@@ -70,10 +73,13 @@ def build(repos, repo, saver, settings) -> tuple[GraphRunner, Scheduler, Command
         checkpointer=saver,
         load_defect=lambda defect_id: repo.get_defect(defect_id),
         repo_dir=repos.clone,
+        note_views=lambda d: [
+            NoteView(text=n.text, image_paths=tuple(store.paths(d.id, n.id)), at=n.created_at) for n in d.notes
+        ],
     )
     scheduler = Scheduler(repo, runner, bus, notifier, clock, settings=lambda: settings)
     stub = StubExecutor(interval=None)
-    return runner, scheduler, Commands(repo, scheduler, stub, stub, bus, notifier, clock)
+    return runner, scheduler, Commands(repo, scheduler, stub, stub, bus, notifier, clock, attachments=store)
 
 
 @pytest.fixture
@@ -165,10 +171,10 @@ async def test_after_a_crash_the_interrupted_defect_continues_from_its_saved_pro
 
 async def test_a_failure_pauses_the_defect_with_the_reason_and_moves_on(real):
     class Boom(FakeCodeFixer):
-        async def assess(self, defect, repo_dir, comments=()):
+        async def assess(self, defect, repo_dir, comments=(), *a, **kw):
             if defect.id == "BUG-2":
                 raise RuntimeError("AI 服务不可用")
-            return await super().assess(defect, repo_dir, comments)
+            return await super().assess(defect, repo_dir, comments, *a, **kw)
 
     real.runner._fixer = Boom(delay=0.01)
     await real.start_auto()
@@ -292,3 +298,43 @@ async def test_dev_needs_info_stops_a_half_done_fix_and_starts_over_after_the_re
     await asking.dev.reply(True)
     await asking.wait_state("BUG-2", "review")
     assert asking.defect("BUG-2").fix.files[0].additions == 3  # 从头做的,没有混进旧的修改
+
+
+async def test_a_note_added_while_writing_code_interrupts_and_continues_in_the_same_session(real):
+    await real.start_auto()
+    for _ in range(500):  # 等 BUG-2 真的写出了第一段修改
+        if list((real.worktree("BUG-2") / "fixmate-demo").glob("BUG-2-*.md")):
+            break
+        await asyncio.sleep(0.01)
+    session = real.repo.get_session_id("BUG-2")
+    assert session and real.defect("BUG-2").step == 2
+
+    await real.commands.add_note("BUG-2", "补充:只在 iOS 上出现", [])
+    assert real.defect("BUG-2").state == "analyzing"  # 打断后马上接着做,没有让位
+    await real.wait_state("BUG-2", "review")
+    d = real.defect("BUG-2")
+    assert real.repo.get_session_id("BUG-2") == session  # 同一个修复会话
+    assert d.fix.files[0].additions == 3 and [n.used for n in d.notes] == [True]
+    assert any(e.kind == "cost" for e in real.repo.all_events()) and d.cost > 0.125 * 2
+
+
+async def test_reevaluating_keeps_the_sessions_and_the_branch_and_runs_again(real):
+    await real.start_auto()
+    await real.wait_state("BUG-2", "review")
+    await real.wait_state("BUG-3", "review")
+    await real.wait_state("BUG-4", "review")
+    fix_session, assess_session = real.repo.get_session_id("BUG-2"), real.repo.get_session_id("assess:BUG-2")
+    assert fix_session and assess_session
+    cost = real.defect("BUG-2").cost
+    await real.commands.add_note("BUG-2", "补充", [])
+
+    await real.commands.reprocess("BUG-2")
+    assert real.defect("BUG-2").fix is None and real.repo.get_fix_base("BUG-2") is None
+    assert run(real.repos.clone, "branch", "--list", "fixmate/BUG-2")  # 分支还在
+    await real.wait_state("BUG-2", "review")
+
+    d = real.defect("BUG-2")
+    assert real.repo.get_session_id("BUG-2") == fix_session  # 两个会话都接着用
+    assert real.repo.get_session_id("assess:BUG-2") == assess_session
+    assert d.cost > cost and d.fix.files[0].additions == 3 and [n.used for n in d.notes] == [True]
+    assert run(real.repos.clone, "rev-list", "--count", f"origin/main..{d.fix.commit}") == "1"

@@ -32,6 +32,7 @@ from fix_mate.domain.models import (
 )
 from fix_mate.domain.schedule import ScheduleContext, Start, decide
 from fix_mate.domain.settings import AppSettings
+from fix_mate.engine.external import assess_session_key
 from fix_mate.engine.ports import Failed, Fixed, NeedsInfo, Runner, RunRef, RunResult, Skipped
 from fix_mate.services.events import EventBus
 from fix_mate.services.notifier import Notifier
@@ -73,7 +74,13 @@ class _Cost:
     usd: float
 
 
-_Message = _StepStarted | _Rebased | _Finished | _Cost
+@dataclass(frozen=True)
+class _NotesUsed:
+    run: RunRef
+    note_ids: tuple[str, ...]
+
+
+_Message = _StepStarted | _Rebased | _Finished | _Cost | _NotesUsed
 
 
 def plain_text(text: RichText) -> str:
@@ -172,8 +179,15 @@ class Scheduler:
                 self._mark_paused(d, "preempted")
 
     async def discard_progress(self, defect_id: str) -> None:
-        """丢弃一个缺陷的一切处理进度。调用者必须持有 `self.lock`,并保证它此刻没有在处理。"""
+        """丢弃一个缺陷的一切处理进度(检查点、分支、AI 会话)。调用者必须持有 `self.lock`,并保证它此刻没有在处理。"""
         await self._runner.discard(defect_id)
+        self._repo.delete_session_id(defect_id)
+        self._repo.delete_session_id(assess_session_key(defect_id))
+
+    async def reset_progress(self, defect_id: str) -> bool:
+        """只丢弃已得出的结论(检查点),分支、工作目录里的改动和 AI 会话都保留。返回修复分支是否还在。
+        调用者必须持有 `self.lock`,并保证它此刻没有在处理。"""
+        return await self._runner.reset(defect_id)
 
     async def halt(self) -> None:
         """停掉正在进行的处理,不保存进度。用于重置数据。"""
@@ -192,6 +206,9 @@ class Scheduler:
 
     def cost_spent(self, run: RunRef, usd: float) -> None:
         self._messages.put_nowait(_Cost(run, usd))
+
+    def notes_used(self, run: RunRef, note_ids: list[str]) -> None:
+        self._messages.put_nowait(_NotesUsed(run, tuple(note_ids)))
 
     def finished(self, run: RunRef, result: RunResult) -> None:
         # 结果同步登记,消息只是通知「该去处理了」。这样即使暂停请求抢在消息被处理之前到达,
@@ -219,6 +236,10 @@ class Scheduler:
             # 花出去的钱不管这次处理后来有没有被暂停或替换都要记账(被打断的那次调用也花了钱),所以不看 run
             self._add_cost(message.run.defect_id, message.usd)
             return
+        if isinstance(message, _NotesUsed):
+            # 补充确实交给过 AI,不管这次处理后来有没有被暂停,所以也不看 run。重新读库再改:拿到锁时数据已经是最新的
+            self._mark_notes_used(message.run.defect_id, message.note_ids)
+            return
         if message.run != self._current:
             return  # 过期的回调:这次处理早已被暂停或替换
         defect = self._repo.get_defect(message.run.defect_id)
@@ -240,6 +261,18 @@ class Scheduler:
                 self._current = None
                 await self._apply_result(defect, result)
                 await self.reconcile()
+
+    def _mark_notes_used(self, defect_id: str, note_ids: tuple[str, ...]) -> None:
+        defect = self._repo.get_defect(defect_id)
+        if defect is None:
+            return
+        fresh = [n for n in defect.notes if n.id in note_ids and not n.used]
+        if not fresh:
+            return
+        for n in fresh:
+            n.used = True
+        self._repo.save_defect(defect)
+        self._bus.changed()
 
     def _add_cost(self, defect_id: str, usd: float) -> None:
         """累计到缺陷上并记进事件日志(今天的花费额度从日志算)。缺陷累计保留到 0.0001 美元:
@@ -350,6 +383,20 @@ class Scheduler:
                 await self._apply_result(fresh, result)
                 return
         self._mark_paused(fresh, cause)
+
+    async def interrupt_and_continue(self, defect: Defect) -> None:
+        """打断正在处理的缺陷,保存进度,然后**马上接着做**(有了新的信息要带进去)。
+
+        不能只靠暂停再 reconcile:暂停之后它不再是「正在处理」,若别的缺陷到达得更早(比如刚重新评估的),
+        会被排到前面,这次打断就变成了让位。所以暂停完直接从暂停处恢复它。
+        """
+        await self.pause_now(defect, "preempted")
+        fresh = self._repo.get_defect(defect.id)
+        paused_by_us = (
+            fresh is not None and fresh.state == "paused" and fresh.pause and fresh.pause.cause == "preempted"
+        )
+        if fresh is not None and paused_by_us and self._current is None:  # 恰好做完的结果已按结果处理,不再开始
+            self._start(Start(fresh.id, resume=True), fresh, pinned=fresh.id in self._repo.pin_ids())
 
     async def fail_now(self, defect: Defect, message: str) -> None:
         """让正在处理的缺陷立刻出错(开发调试用):停下执行器,按处理失败转给用户。"""

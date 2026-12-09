@@ -106,6 +106,13 @@ class TestFixPhase:
         with pytest.raises(GitError):  # git 的限制:同一分支不能在两个目录检出
             await repos.workspace._git("worktree", "add", str(repos.clone.parent / "dup"), "fixmate/BUG-1")
 
+    async def test_has_branch_follows_the_branch(self, repos):
+        assert await repos.workspace.has_branch("BUG-1") is False
+        await repos.workspace.prepare("BUG-1")
+        assert await repos.workspace.has_branch("BUG-1") is True
+        await repos.workspace.discard("BUG-1")
+        assert await repos.workspace.has_branch("BUG-1") is False
+
     async def test_discard_removes_branch_and_directory(self, repos):
         p = await repos.workspace.prepare("BUG-1")
         (p.path / "a.txt").write_text("changed\n")

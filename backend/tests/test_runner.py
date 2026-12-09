@@ -10,19 +10,8 @@ from fix_mate.engine.checkpoints import open_checkpointer
 from fix_mate.engine.external import CodeFixerError
 from fix_mate.engine.ports import Failed, Fixed, NeedsInfo, RunRef, Skipped
 from fix_mate.engine.runner import GraphRunner
-from tests.conftest import make_defect
+from tests.conftest import MemorySessions, make_defect
 from tests.git_helpers import Repos, run
-
-
-class MemorySessions:
-    def __init__(self):
-        self.data: dict[str, str] = {}
-
-    def get(self, defect_id):
-        return self.data.get(defect_id)
-
-    def save(self, defect_id, session_id):
-        self.data[defect_id] = session_id
 
 
 class Recorder:
@@ -43,6 +32,9 @@ class Recorder:
 
     def cost_spent(self, run, usd):
         self.costs.append(usd)
+
+    def notes_used(self, run, note_ids):
+        self.events.append(("notes_used", tuple(note_ids)))
 
     def finished(self, run, result):
         self.result = result
@@ -164,7 +156,7 @@ async def test_the_cost_of_every_ai_call_is_reported_including_the_interrupted_o
 
 async def test_a_failed_ai_call_reports_its_cost_before_the_failure(repos):
     class Failing(FakeCodeFixer):
-        async def assess(self, defect, repo_dir, comments=()):
+        async def assess(self, defect, repo_dir, comments=(), *a, **kw):
             raise CodeFixerError("超出了费用上限", cost=0.5)
 
     rec, runner = Recorder(), make_runner(repos, fixer=Failing(delay=0))
@@ -310,9 +302,9 @@ class RecordingFixer(FakeCodeFixer):
         self.assessed_with: list[list] = []
         self.fixed_with: list[list] = []
 
-    async def assess(self, defect, repo_dir, comments=()):
+    async def assess(self, defect, repo_dir, comments=(), *a, **kw):
         self.assessed_with.append(list(comments))
-        return await super().assess(defect, repo_dir, comments)
+        return await super().assess(defect, repo_dir, comments, *a, **kw)
 
     async def fix(self, defect, workdir, **kw):
         self.fixed_with.append(list(kw.get("comments", ())))
@@ -378,7 +370,7 @@ class TestComments:
         from fix_mate.engine.external import Assessment
 
         class DecidedNotToFix(RecordingFixer):
-            async def assess(self, defect, repo_dir, comments=()):
+            async def assess(self, defect, repo_dir, comments=(), *a, **kw):
                 skip = any("暂时不改" in c.content for c in comments)
                 return (
                     Assessment("unfixable", 80, "评论里说了「暂时不改了」,所以不处理。")
@@ -468,3 +460,163 @@ class TestVerdicts:
         rec = Recorder()
         make_runner(repos, fetch_comments=fetch).start(RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, rec)
         assert isinstance(await rec.wait_finished(), NeedsInfo)  # 回复了但仍然说不清:再次信息不足
+
+
+def a_note(note_id, text="补充", at=None):
+    from datetime import UTC, datetime
+
+    from fix_mate.domain.models import DefectNote
+
+    return DefectNote(id=note_id, text=text, created_at=at or datetime(2026, 8, 4, 9, 0, tzinfo=UTC))
+
+
+def note_views(defect):
+    """和运行时一样:缺陷上的每条补充对应一个 NoteView(这里没有图片)。"""
+    from fix_mate.engine.external import NoteView
+
+    return [NoteView(text=n.text, image_paths=(), at=n.created_at) for n in defect.notes]
+
+
+class SpyFixer(FakeCodeFixer):
+    """记录判断和改代码时收到的补充、会话号,以及改代码开始时工作目录里已经有什么。"""
+
+    def __init__(self, delay=0.03):
+        super().__init__(delay=delay)
+        self.assessed: list[dict] = []
+        self.fixed: list[dict] = []
+
+    async def assess(self, defect, repo_dir, comments=(), notes=(), **kw):
+        self.assessed.append({"notes": [n.text for n in notes], "session": kw.get("session_id")})
+        return await super().assess(defect, repo_dir, comments, notes, **kw)
+
+    async def fix(self, defect, workdir, **kw):
+        existing = (
+            sorted(p.name for p in (workdir / "fixmate-demo").glob("*")) if (workdir / "fixmate-demo").exists() else []
+        )
+        self.fixed.append(
+            {"notes": [n.text for n in kw.get("notes", ())], "session": kw.get("session_id"), "existing": existing}
+        )
+        return await super().fix(defect, workdir, **kw)
+
+
+class TestNotes:
+    """补充信息随每次 AI 调用带入;被打断后恢复,带着会话和最新的补充接着做,不从头来。"""
+
+    @pytest.fixture(autouse=True)
+    def with_a_note(self, monkeypatch):
+        monkeypatch.setitem(
+            DEFECTS, "BUG-1", make_defect("BUG-1", title="登录页无响应", notes=[a_note("n1", "第一条")])
+        )
+
+    async def test_notes_reach_both_calls_and_are_reported_as_used(self, repos):
+        fixer, rec = SpyFixer(), Recorder()
+        make_runner(repos, fixer=fixer, note_views=note_views).start(RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, rec)
+        assert isinstance(await rec.wait_finished(), Fixed)
+        assert fixer.assessed[0]["notes"] == ["第一条"] and fixer.fixed[0]["notes"] == ["第一条"]
+        assert ("notes_used", ("n1",)) in rec.events
+
+    async def test_without_a_note_source_nothing_is_passed_or_reported(self, repos):
+        fixer, rec = SpyFixer(), Recorder()
+        make_runner(repos, fixer=fixer).start(RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, rec)
+        await rec.wait_finished()
+        assert fixer.assessed[0]["notes"] == [] and not [e for e in rec.events if e[0] == "notes_used"]
+
+    async def test_interrupting_the_assessment_keeps_its_session_and_the_resume_gets_the_new_note(self, repos):
+        sessions, checkpointer, fixer = MemorySessions(), InMemorySaver(), SpyFixer(delay=0.5)
+        runner = make_runner(repos, checkpointer, sessions, fixer, note_views=note_views)
+        first = Recorder()
+        runner.start(RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, first)
+        await first.wait_step(0)
+        await runner.pause(RunRef("BUG-1", 1))  # 判断还没做完就被打断
+
+        assert first.result is None and first.costs == [0.125]  # 没有结论,但被打断的这次调用花的钱照样汇报
+        saved = sessions.get("assess:BUG-1")
+        assert saved and sessions.get("BUG-1") is None  # 判断的会话保住了,和修复的会话互不干扰
+        assert fixer.assessed[0]["session"] is None
+
+        DEFECTS["BUG-1"].notes.append(a_note("n2", "第二条"))  # 打断时用户补充了信息
+        fixer._delay = 0.03
+        second = Recorder()
+        runner.start(RunRef("BUG-1", 2), DEFECTS["BUG-1"], True, second)
+        assert isinstance(await second.wait_finished(), Fixed)
+        assert fixer.assessed[1] == {"notes": ["第一条", "第二条"], "session": saved}  # 接着同一个判断会话
+        assert fixer.fixed[0]["notes"] == ["第一条", "第二条"] and second.steps[0] == 0
+        assert sessions.get("assess:BUG-1") == saved  # 判断完成后会话也不清掉
+
+    async def test_interrupting_write_code_resumes_the_fix_session_with_the_new_note_and_skips_assess(self, repos):
+        sessions, checkpointer, fixer = MemorySessions(), InMemorySaver(), SpyFixer()
+        runner = make_runner(repos, checkpointer, sessions, fixer, note_views=note_views)
+        first = Recorder()
+        runner.start(RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, first)
+        await first.wait_step(2)
+        await runner.pause(RunRef("BUG-1", 1))
+        fix_session = sessions.get("BUG-1")
+        assert fix_session and sessions.get("assess:BUG-1")  # 检查点里已有「可修复」的结论,两个会话都在
+
+        DEFECTS["BUG-1"].notes.append(a_note("n2", "第二条"))
+        second = Recorder()
+        runner.start(RunRef("BUG-1", 2), DEFECTS["BUG-1"], True, second)
+        result = await second.wait_finished()
+        assert isinstance(result, Fixed) and len(fixer.assessed) == 1  # 不重新判断
+        assert fixer.fixed[1]["session"] == fix_session and fixer.fixed[1]["notes"] == ["第一条", "第二条"]
+        assert result.fix.files[0].additions == 3  # 暂停前后的改动合在一起,没有重做
+
+    async def test_a_note_added_while_running_is_used_by_the_next_call(self, repos):
+        """补充是每次调用前现取的,不是启动时的快照:判断期间加的,改代码时就带上了。"""
+        fixer, rec = SpyFixer(), Recorder()
+        runner = make_runner(repos, fixer=fixer, note_views=note_views)
+        runner.start(RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, rec)
+        await rec.wait_step(1)
+        DEFECTS["BUG-1"].notes.append(a_note("n2", "第二条"))
+        await rec.wait_finished()
+        assert fixer.assessed[0]["notes"] == ["第一条"] and fixer.fixed[0]["notes"] == ["第一条", "第二条"]
+
+
+class TestReevaluate:
+    """重新评估(runner.reset + 以 resume=False 重新开始):丢弃结论,保留判断会话、分支和修复会话。"""
+
+    async def test_it_assesses_in_the_old_session_reuses_the_branch_and_continues_the_fix_session(self, repos):
+        sessions, checkpointer, fixer = MemorySessions(), InMemorySaver(), SpyFixer()
+        runner = make_runner(repos, checkpointer, sessions, fixer)
+        first = Recorder()
+        runner.start(RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, first)
+        done = await first.wait_finished()
+        assert isinstance(done, Fixed)
+        assess_session, fix_session = sessions.get("assess:BUG-1"), sessions.get("BUG-1")
+        assert assess_session and fix_session and assess_session != fix_session
+        old_commit = done.fix.commit
+
+        assert await runner.reset("BUG-1") is True  # 分支还在
+        assert await checkpointer.aget_tuple({"configurable": {"thread_id": "BUG-1"}}) is None  # 结论(检查点)丢了
+        assert run(repos.clone, "branch", "--list", "fixmate/BUG-1")
+
+        second = Recorder()
+        runner.start(RunRef("BUG-1", 2), DEFECTS["BUG-1"], False, second)  # step=None:重新开始,不是恢复
+        result = await second.wait_finished()
+        assert isinstance(result, Fixed) and second.steps[0] == 0  # 从判断开始
+        assert fixer.assessed[1]["session"] == assess_session  # 判断接着上次的会话
+        assert fixer.fixed[1]["session"] == fix_session  # 改代码接着修复会话
+        assert fixer.fixed[1]["existing"] == [f"BUG-1-{fix_session[-6:]}.md"]  # 工作目录从原来的分支重建,上次的改动还在
+        assert sessions.get("assess:BUG-1") == assess_session and sessions.get("BUG-1") == fix_session
+        assert result.fix.files[0].additions == 3
+        assert run(repos.clone, "rev-list", "--count", f"{result.base_commit}..{result.fix.commit}") == "1"
+        assert run(repos.clone, "show", "--format=", "--stat", result.fix.commit) == run(
+            repos.clone, "show", "--format=", "--stat", old_commit
+        )  # 方案内容没丢(没有新改动时压出来的仍是同一份)
+
+    async def test_it_reports_when_the_branch_is_gone(self, repos):
+        runner = make_runner(repos)
+        assert await runner.reset("BUG-1") is False  # 从没建过分支
+        rec = Recorder()
+        runner.start(RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, rec)
+        await rec.wait_finished()
+        await runner.discard("BUG-1")
+        assert await runner.reset("BUG-1") is False
+
+    async def test_a_leftover_worktree_is_saved_as_a_commit_and_removed_but_the_branch_stays(self, repos):
+        runner = make_runner(repos)
+        prepared = await repos.workspace.prepare("BUG-1")  # 模拟中断留下的工作目录
+        (prepared.path / "half.txt").write_text("改了一半\n")
+        assert await runner.reset("BUG-1") is True
+        assert not worktree_dir(repos).exists()
+        assert "half.txt" in run(repos.clone, "show", "--stat", "--format=", "fixmate/BUG-1")  # 改动存进了临时提交

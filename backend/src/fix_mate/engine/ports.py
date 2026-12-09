@@ -68,6 +68,9 @@ class RunObserver(Protocol):
     def cost_spent(self, run: RunRef, usd: float) -> None:
         """刚刚花了 usd 美元(一次判断或修复调用结束时汇报,出错和被打断的调用也算)。"""
 
+    def notes_used(self, run: RunRef, note_ids: list[str]) -> None:
+        """这些补充信息已经交给 AI 了(界面据此显示「已参考」)。"""
+
     def finished(self, run: RunRef, result: RunResult) -> None:
         """这次处理结束了。被暂停的不会调用它。"""
 
@@ -105,6 +108,10 @@ class Runner(Protocol):
 
     async def discard(self, defect_id: str) -> None:
         """忘掉这个缺陷的一切进度(检查点、分支、工作目录)。用于拒绝并丢弃、重置数据。没有则忽略。"""
+
+    async def reset(self, defect_id: str) -> bool:
+        """只丢弃已得出的结论(检查点),保留分支。上次中断留下的工作目录会被存成临时提交后删除,改动不丢。
+        用于重新评估。返回修复分支是否还在(不在的话,针对它的 AI 会话也该一并丢弃)。"""
 
     async def shutdown(self) -> None:
         """程序退出时停掉所有后台任务。"""

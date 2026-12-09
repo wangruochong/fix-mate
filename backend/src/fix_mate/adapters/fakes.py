@@ -14,7 +14,7 @@ from pathlib import Path
 
 from fix_mate.dev_data import FAKE_CREATORS, make_incoming_defect
 from fix_mate.domain.models import Defect, DefectComment, Repro
-from fix_mate.engine.external import Assessment, CodeFixerError, FixReport, ThreadComment
+from fix_mate.engine.external import Assessment, CodeFixerError, FixReport, NoteView, ThreadComment
 
 #: FixMate 自己发的评论的开头。真实的飞书适配器里也有同一个常量(adapters/feishu.py),这里不引用它,免得假实现依赖真实实现
 _OWN_MARK = "【FixMate】"
@@ -58,9 +58,24 @@ class FakeCodeFixer:
             self._failing.discard(defect_id)
             raise CodeFixerError("模拟的故障:AI 处理失败", cost=self._cost)
 
-    async def assess(self, defect: Defect, repo_dir: Path, comments: Sequence[DefectComment] = ()) -> Assessment:
+    async def assess(
+        self,
+        defect: Defect,
+        repo_dir: Path,
+        comments: Sequence[DefectComment] = (),
+        notes: Sequence[NoteView] = (),
+        *,
+        interrupt: asyncio.Event | None = None,
+        session_id: str | None = None,
+        on_session: Callable[[str], None] | None = None,
+    ) -> Assessment:
         self._raise_if_failing(defect.id)
-        await asyncio.sleep(self._delay)
+        if on_session:  # 和真实的 AI 一样:开始就有会话号,接着判断时沿用上次的
+            on_session(session_id or f"fake-assess-{uuid.uuid4().hex[:8]}")
+        if interrupt is None:
+            await asyncio.sleep(self._delay)
+        elif await self._interrupted(interrupt):
+            return Assessment("unfixable", 0, "", self._cost, interrupted=True)
         self._raise_if_failing(defect.id)
         repro = _fake_repro(defect)
         if defect.type == "建议":  # 建议类没有确定的代码修改目标
@@ -87,6 +102,7 @@ class FakeCodeFixer:
         on_session: Callable[[str], None],
         interrupt: asyncio.Event,
         comments: Sequence[DefectComment] = (),
+        notes: Sequence[NoteView] = (),
     ) -> FixReport:
         session_id = session_id or f"fake-{uuid.uuid4().hex[:8]}"
         on_session(session_id)

@@ -188,6 +188,10 @@ class Repository:
             (defect_id, session_id),
         )
 
+    def delete_session_id(self, key: str) -> None:
+        """键是缺陷编号(修复会话)或 `assess:<编号>`(判断会话),见 engine/external.py 的 assess_session_key。"""
+        self._conn.execute("DELETE FROM fix_sessions WHERE defect_id = ?", (key,))
+
     # ---------------------------------------------------------------- 方案的基线提交
 
     def get_fix_base(self, defect_id: str) -> str | None:
@@ -200,6 +204,9 @@ class Repository:
             "ON CONFLICT(defect_id) DO UPDATE SET base_commit = excluded.base_commit",
             (defect_id, base_commit),
         )
+
+    def delete_fix_base(self, defect_id: str) -> None:
+        self._conn.execute("DELETE FROM fix_bases WHERE defect_id = ?", (defect_id,))
 
     # ---------------------------------------------------------------- 接受流程的进度
 
@@ -284,11 +291,14 @@ class RepositorySessions:
     def __init__(self, repo: Repository):
         self._repo = repo
 
-    def get(self, defect_id: str) -> str | None:
-        return self._repo.get_session_id(defect_id)
+    def get(self, key: str) -> str | None:
+        return self._repo.get_session_id(key)
 
-    def save(self, defect_id: str, session_id: str) -> None:
-        self._repo.save_session_id(defect_id, session_id)
+    def save(self, key: str, session_id: str) -> None:
+        self._repo.save_session_id(key, session_id)
+
+    def delete(self, key: str) -> None:
+        self._repo.delete_session_id(key)
 
 
 class RepositoryAcceptProgress:

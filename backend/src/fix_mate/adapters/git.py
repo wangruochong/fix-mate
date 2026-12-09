@@ -148,6 +148,11 @@ class GitWorkspace:
             if await self._branch_exists(branch):
                 await self._git("branch", "-D", branch)
 
+    async def has_branch(self, defect_id: str) -> bool:
+        branch, _ = self._names(defect_id)
+        async with self._lock:
+            return await self._branch_exists(branch)
+
     async def checkout_for_review(self, defect_id: str) -> Path:
         """让专门的审核目录停在这个缺陷修复分支的最新提交上,供用户用外部 git 客户端查看。返回这个目录。
 

@@ -13,7 +13,7 @@ from fix_mate.engine.fix_graph import FixNodes
 from fix_mate.engine.ports import RunRef
 from fix_mate.services.recorder import Recorder
 from fix_mate.services.stats import fold_events
-from tests.conftest import NOW, arrive, make_defect
+from tests.conftest import NOW, MemorySessions, arrive, make_defect
 from tests.test_claude_fixer import DEFECT, assistant, fixer_with, result
 from tests.test_setup import make_service
 
@@ -79,7 +79,7 @@ class TestNodesReportCost:
     """修复图的节点在每次调用 AI 之后立刻汇报,出错的调用也汇报。"""
 
     class Failing(FakeCodeFixer):
-        async def assess(self, defect, repo_dir, comments=()):
+        async def assess(self, defect, repo_dir, comments=(), *a, **kw):
             raise CodeFixerError("boom", cost=0.3)
 
     def nodes(self, fixer, spent):
@@ -88,7 +88,7 @@ class TestNodesReportCost:
                 return None
 
         return FixNodes(
-            fixer=fixer, workspace=Ws(), sessions=None, load_defect=lambda _: make_defect("A"),  # type: ignore[arg-type]
+            fixer=fixer, workspace=Ws(), sessions=MemorySessions(), load_defect=lambda _: make_defect("A"),  # type: ignore[arg-type]
             repo_dir=None, pause=asyncio.Event(), on_cost=spent.append,
         )  # fmt: skip
 
@@ -100,7 +100,7 @@ class TestNodesReportCost:
                 raise GitError("网络不通")
 
         nodes = FixNodes(
-            fixer=FakeCodeFixer(delay=0), workspace=Offline(), sessions=None, load_defect=lambda _: make_defect("A"),  # type: ignore[arg-type]
+            fixer=FakeCodeFixer(delay=0), workspace=Offline(), sessions=MemorySessions(), load_defect=lambda _: make_defect("A"),  # type: ignore[arg-type]
             repo_dir=None, pause=asyncio.Event(), on_cost=[].append,
         )  # fmt: skip
         result = await nodes.assess({"defect_id": "A"})

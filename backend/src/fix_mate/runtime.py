@@ -33,7 +33,7 @@ from fix_mate.domain.models import Defect
 from fix_mate.domain.settings import AppSettings, SetupState, SyncStatus
 from fix_mate.engine.accepter import GraphAccepter
 from fix_mate.engine.checkpoints import open_checkpointer, reset_checkpoints
-from fix_mate.engine.external import CodeFixer
+from fix_mate.engine.external import CodeFixer, NoteView
 from fix_mate.engine.ports import Accepter, Rechecker, Runner
 from fix_mate.engine.runner import GraphRunner
 from fix_mate.engine.stub import PlaceholderRechecker, StubExecutor
@@ -138,6 +138,8 @@ class Runtime:
         self._repo = repo
         self._bus = bus
         self._clock = clock
+        #: 补充信息的图片文件。命令层存取,AI 引擎读路径
+        self._attachments = AttachmentStore(startup.data_dir / "attachments")
         #: 事件日志的写入口。调度器和设置状态共用同一个,引擎重新装配也不丢
         self.recorder = Recorder(repo, clock)
         self._overrides = overrides or Overrides()
@@ -316,7 +318,7 @@ class Runtime:
             self._reviewer,
             asker,
             staleness,
-            AttachmentStore(self._startup.data_dir / "attachments"),
+            self._attachments,
         )
         await scheduler.start()
         await commands.recover_accepts()
@@ -396,6 +398,7 @@ class Runtime:
             load_defect=load_defect,
             repo_dir=repo_dir,
             fetch_comments=feishu.fetch_comments,  # AI 处理缺陷时实时读取飞书上的评论
+            note_views=self._note_views,  # 处理人的补充(文字和图片路径)也交给 AI
         )
 
         accepter = GraphAccepter(
@@ -405,6 +408,13 @@ class Runtime:
             progress=RepositoryAcceptProgress(self._repo),
         )
         return runner, accepter, feishu, workspace
+
+    def _note_views(self, defect: Defect) -> list[NoteView]:
+        """缺陷上的补充 → 交给 AI 的样子:图片换成本机文件的绝对路径(文件已被删掉的不带)。"""
+        return [
+            NoteView(text=n.text, image_paths=tuple(self._attachments.paths(defect.id, n.id)), at=n.created_at)
+            for n in defect.notes
+        ]
 
     @staticmethod
     async def _git_user_name() -> str:

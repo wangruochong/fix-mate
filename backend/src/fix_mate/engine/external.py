@@ -23,6 +23,20 @@ Verdict = Literal["fixable", "needs_info", "unfixable"]
 
 
 @dataclass(frozen=True)
+class NoteView:
+    """交给 AI 的一条补充信息:处理人自己写的文字和图片。图片是本机文件的绝对路径,AI 用 Read 工具查看。"""
+
+    text: str
+    image_paths: tuple[Path, ...]
+    at: datetime
+
+
+def assess_session_key(defect_id: str) -> str:
+    """判断阶段的 AI 会话在 `SessionStore` 里的键。修复阶段的会话键就是缺陷编号本身,两者互不干扰。"""
+    return f"assess:{defect_id}"
+
+
+@dataclass(frozen=True)
 class Assessment:
     """AI 对「这个缺陷能不能靠改代码解决」的判断。
 
@@ -39,6 +53,8 @@ class Assessment:
     questions: tuple[str, ...] = ()
     #: AI 读代码推断出的复现路径(没有实际运行)。没给就是 None
     repro: Repro | None = None
+    #: 为真表示被打断了,上面的结论字段没有意义;会话号已保存,恢复时接着判断
+    interrupted: bool = False
 
     @property
     def fixable(self) -> bool:
@@ -68,10 +84,23 @@ class CodeFixerError(Exception):
 
 
 class CodeFixer(Protocol):
-    async def assess(self, defect: Defect, repo_dir: Path, comments: Sequence[DefectComment] = ()) -> Assessment:
+    async def assess(
+        self,
+        defect: Defect,
+        repo_dir: Path,
+        comments: Sequence[DefectComment] = (),
+        notes: Sequence[NoteView] = (),
+        *,
+        interrupt: asyncio.Event | None = None,
+        session_id: str | None = None,
+        on_session: Callable[[str], None] | None = None,
+    ) -> Assessment:
         """只读地看代码,判断缺陷能不能靠改代码解决。不修改任何文件。
 
         comments 是飞书缺陷下的评论(实时读取的),里面常有补充的重现步骤和团队的最新结论,要一并参考。
+        notes 是处理人自己补充的信息(文字和图片),比描述更可信。
+        session_id 不为空表示接着上次判断的对话继续(有新补充、新评论,代码也可能更新了);
+        拿到会话号时立刻调用 on_session。interrupt 被设置时要尽快停下并返回 interrupted=True。
         """
 
     async def fix(
@@ -83,8 +112,9 @@ class CodeFixer(Protocol):
         on_session: Callable[[str], None],
         interrupt: asyncio.Event,
         comments: Sequence[DefectComment] = (),
+        notes: Sequence[NoteView] = (),
     ) -> FixReport:
-        """在 workdir 里修改代码。comments 同 assess。
+        """在 workdir 里修改代码。comments、notes 同 assess。
 
         session_id 不为空表示接着上次的对话继续;拿到新会话的 id 时要立刻调用 on_session,
         这样即使中途被打断也不会丢。interrupt 被设置时,要尽快停下并返回 interrupted=True。
@@ -136,6 +166,9 @@ class Workspace(Protocol):
     async def discard(self, defect_id: str) -> None:
         """丢弃一个缺陷的分支和目录(没有则忽略)。"""
 
+    async def has_branch(self, defect_id: str) -> bool:
+        """这个缺陷的修复分支还在吗。"""
+
     # ---- 接受阶段:在专用克隆的主工作区里,把分支上的提交放进 main
     async def checkout_for_review(self, defect_id: str) -> Path:
         """把主工作区切到这个缺陷的修复分支,供用户用外部 git 客户端查看,返回仓库路径。
@@ -162,14 +195,17 @@ class Workspace(Protocol):
 
 
 class SessionStore(Protocol):
-    """记住每个缺陷的 AI 会话号。放在业务库里,而不是图的检查点里:
+    """记住每个缺陷的 AI 会话号。键:修复阶段是缺陷编号,判断阶段见 `assess_session_key`。
+    放在业务库里,而不是图的检查点里:
 
     改代码的节点被打断时,它还没有「完成」,图的状态不会保存,但会话号必须保住,恢复时才能接着对话。
     """
 
-    def get(self, defect_id: str) -> str | None: ...
+    def get(self, key: str) -> str | None: ...
 
-    def save(self, defect_id: str, session_id: str) -> None: ...
+    def save(self, key: str, session_id: str) -> None: ...
+
+    def delete(self, key: str) -> None: ...
 
 
 class AcceptProgressStore(Protocol):

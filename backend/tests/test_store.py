@@ -60,6 +60,18 @@ def test_schema_version_is_recorded_and_reopening_does_not_migrate_twice(tmp_pat
     assert open_database(path).execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)  # 重复打开不会重复建表
 
 
+def test_sessions_and_fix_bases_can_be_deleted_by_key(tmp_path):
+    repo = Repository(open_database(tmp_path / "fixmate.db"))
+    repo.save_session_id("BUG-1", "fix")
+    repo.save_session_id("assess:BUG-1", "assess")
+    repo.delete_session_id("BUG-1")
+    assert repo.get_session_id("BUG-1") is None and repo.get_session_id("assess:BUG-1") == "assess"  # 只删这一个键
+    repo.delete_session_id("nope")  # 没有则忽略
+    repo.save_fix_base("BUG-1", "abc")
+    repo.delete_fix_base("BUG-1")
+    assert repo.get_fix_base("BUG-1") is None
+
+
 def test_session_ids_are_saved_and_replaced(tmp_path):
     repo = Repository(open_database(tmp_path / "fixmate.db"))
     assert repo.get_session_id("BUG-1") is None

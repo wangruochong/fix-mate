@@ -88,7 +88,7 @@ class Commands:
         #: 审核时跳转到外部 git 客户端。没有(早期演示、开发模式)时「去审核」会说明当前不支持
         self._reviewer = reviewer
         self._repo = repo
-        #: 重新处理时用来重读缺陷的最新内容。没有接飞书(早期演示)时为空,重新处理就只重置本地状态
+        #: 重新评估时用来重读缺陷的最新内容。没有接飞书(早期演示)时为空,重新评估就只重置本地状态
         self._feishu = feishu
         self._scheduler = scheduler
         self._accepter = accepter
@@ -263,7 +263,10 @@ class Commands:
     # ---------------------------------------------------------------- 补充信息
 
     async def add_note(self, defect_id: str, text: str, images: list[bytes]) -> DefectNote:
-        """给缺陷加一条补充(文字和/或图片)。除已接受外的状态都可以;只记录,不影响缺陷的处理流程。"""
+        """给缺陷加一条补充(文字和/或图片)。除已接受外的状态都可以。
+
+        只有正在处理的缺陷会受影响:打断这一轮、带着补充接着做;其它状态只记录。
+        """
         store = self._need_attachments()
         async with self._scheduler.lock:
             defect = self._get_defect(defect_id)
@@ -280,7 +283,12 @@ class Commands:
             except BaseException:
                 store.delete_note(defect_id, note_id)  # 没存成,图片不留孤儿文件
                 raise
-            self._bus.changed()
+            if defect.state == "analyzing":
+                # 正在处理:打断当前这一轮并马上接着做(保留已有的结论、会话和修改),让补充立刻带进去
+                await self._scheduler.interrupt_and_continue(defect)
+                await self._scheduler.reconcile()
+            else:  # 其它状态只记录:排队中的下次处理自带,待审核、已跳过、已拒绝的点「重新评估」才生效
+                self._bus.changed()
             return note
 
     async def delete_note(self, defect_id: str, note_id: str) -> None:
@@ -404,49 +412,56 @@ class Commands:
             self._notifier.notify(f"已跳过 {defect_id}", reason, "skip")
 
     async def reprocess(self, defect_id: str) -> None:
-        """重新处理:提交缺陷的人补充了信息,或者 AI 判断错了,从头再来一遍。
+        """重新评估:补充了信息、或者觉得 AI 判断错了,保留之前的探索,只丢弃已得出的结论,结合最新信息再评估一遍。
 
-        只有「已跳过」和「已拒绝」可以(已接受的已经 push 并打了包,不能重来)。做三件事:
+        除「已接受」外所有状态都可以(已接受的已经 push 并打了包,不能重来)。做这些事:
           1. 从飞书重读这一条缺陷的最新内容,只覆盖来自飞书的字段(标题、描述、优先级、类型、需求、版本、项目)。
-             处理状态、所在清单属于 FixMate,不动。飞书里它已不在待处理里就拒绝,保持原状。
-          2. 丢弃上一次的一切进度(结论、分支、检查点、会话)。
-          3. 状态改回排队中,按到达顺序等着被处理(清单只是分组,不影响处理)。
+             处理状态、所在清单、补充信息属于 FixMate,不动。飞书里它已不在待处理里就拒绝,保持原状。
+          2. 正在处理的先停下。丢弃结论:方案、结果、等待、暂停信息、检查点、接受进度、方案基线。
+          3. **保留**信息:AI 会话(判断的、修复的)、修复分支和里面的修改、费用、补充、到达时间、置顶。
+             修复分支已经不在了(拒绝时丢弃了),修复会话对应的修改也没了,留着会误导 AI,所以一并丢弃。
+          4. 状态改回排队中,按既定规则排队(不加强制标记,受自动处理的额度限制)。重新开始时 `step` 为空,
+             图从判断开始:判断接着上次的判断会话,建工作目录沿用已有的分支,改代码接着修复会话。
         """
         async with self._scheduler.lock:
             defect = self._get_defect(defect_id)
-            if defect.state not in ("passed", "rejected"):
-                raise DomainError("只有已跳过或已拒绝的缺陷可以重新处理")
+            if defect.state == "accepted":
+                raise DomainError("已接受的缺陷不能重新评估")
             if defect_id in self._accepting:
-                raise DomainError("这个缺陷正在接受中,不能重新处理")
-            latest = await self._latest_from_feishu(defect_id)
-            await self._scheduler.discard_progress(defect_id)
+                raise DomainError("这个缺陷正在接受中,不能重新评估")
+            latest = await self._latest_from_feishu(defect_id)  # 先读飞书:读不到就拒绝,此时还什么都没动
+            if defect.state == "analyzing":
+                await self._scheduler.pause_now(defect, "preempted")  # 进度保存好(改了一半的修改存成临时提交)
+            defect = self._get_defect(defect_id)  # 暂停期间它可能恰好处理完了,以最新的为准
+            branch_kept = await self._scheduler.reset_progress(defect_id)
+            update: dict = {
+                "state": "queued",
+                "outcome": None,
+                "step": None,
+                "pause": None,
+                "rebased": None,
+                "rechecking": None,
+                "fix": None,
+                "needs_recheck": None,
+                "cached": None,
+                "accept_error": None,
+                "wait": None,  # 重新评估是新的一轮:@ 次数从头算
+            }
             if latest is not None:
-                defect = defect.model_copy(
-                    update={
-                        k: getattr(latest, k)
-                        for k in ("title", "description", "priority", "type", "requirement", "version", "project")
-                    }
-                    | {"skip_reason": latest.skip_reason}
-                )
-            reset = defect.model_copy(
-                update={
-                    "state": "queued",
-                    "outcome": None,
-                    "step": None,
-                    "pause": None,
-                    "rebased": None,
-                    "rechecking": None,
-                    "fix": None,
-                    "needs_recheck": None,
-                    "cached": None,
-                    "accept_error": None,
-                    "wait": None,  # 重新处理是新的一轮:@ 次数从头算
+                update |= {
+                    k: getattr(latest, k)
+                    for k in ("title", "description", "priority", "type", "requirement", "version", "project")
                 }
-            )
-            self._repo.save_defect(reset)
+                update["skip_reason"] = latest.skip_reason
+            with self._repo.transaction():
+                self._repo.save_defect(defect.model_copy(update=update))
+                self._repo.delete_accept_record(defect_id)
+                self._repo.delete_fix_base(defect_id)
+                if not branch_kept:
+                    self._repo.delete_session_id(defect_id)
             self._scheduler.recorder.reprocessed(defect_id)
             await self._scheduler.reconcile()
-            self._notifier.notify(f"已重新处理 {defect_id}", "已按飞书上的最新内容重新排队", "ok", defect_id)
+            self._notifier.notify(f"已重新评估 {defect_id}", "保留了之前的探索,已按最新信息重新排队", "ok", defect_id)
 
     async def _latest_from_feishu(self, defect_id: str) -> Defect | None:
         """飞书上的最新内容。没接飞书就返回 None(只重置本地);飞书里找不到它就拒绝。"""
@@ -457,7 +472,7 @@ class Commands:
         except Exception as e:  # 读不到最新内容时不能悄悄用旧内容重来:那样 AI 会再次基于同样的信息跳过
             raise DomainError(f"读取飞书上的最新内容失败:{e}") from e
         if latest is None:
-            raise DomainError("飞书里这条缺陷已经不在你的待处理里了(可能被改派、关闭或终止),不能重新处理。")
+            raise DomainError("飞书里这条缺陷已经不在你的待处理里了(可能被改派、关闭或终止),不能重新评估。")
         return latest
 
     async def open_review(self, defect_id: str, kind: Literal["diff", "editor"] = "diff") -> None:

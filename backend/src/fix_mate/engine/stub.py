@@ -80,6 +80,10 @@ class StubExecutor:
     async def discard(self, defect_id: str) -> None:
         self._paused_at_rev.pop(defect_id, None)
 
+    async def reset(self, defect_id: str) -> bool:
+        self._paused_at_rev.pop(defect_id, None)
+        return True
+
     async def shutdown(self) -> None:
         for task in list(self._tasks.values()):
             task.cancel()

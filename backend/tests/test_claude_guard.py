@@ -108,3 +108,67 @@ class TestHook:
     async def test_missing_tool_input_is_handled(self, workdir):
         hook = make_guard_hook(workdir)
         assert await hook({"tool_name": "Grep", "hook_event_name": "PreToolUse"}, None, None) == {}
+
+
+class TestReadRoots:
+    """用户补充的图片放在附件目录里:AI 只能读它,不能改,也不能借它走到别处。"""
+
+    @pytest.fixture
+    def attachments(self, tmp_path_factory):
+        root = tmp_path_factory.mktemp("attachments") / "BUG-1"
+        root.mkdir()
+        (root / "abc123abc123-1.png").write_bytes(b"\x89PNG")
+        (root / ".env").write_text("SECRET=1\n")
+        return root
+
+    def check(self, workdir, attachments, tool, **tool_input):
+        return check_tool_call(tool, tool_input, workdir, [attachments])
+
+    def test_reading_inside_the_read_root_is_allowed(self, workdir, attachments):
+        image = attachments / "abc123abc123-1.png"
+        for tool in ("Read", "Grep", "Glob"):
+            key = "file_path" if tool == "Read" else "path"
+            assert self.check(workdir, attachments, tool, **{key: str(image)}) is None
+        assert self.check(workdir, attachments, "Glob", pattern=str(attachments / "*.png")) is None
+        assert self.check(workdir, attachments, "Read", file_path="src/app.py") is None  # 工作目录照常可读
+
+    def test_without_the_read_root_the_same_read_is_refused(self, workdir, attachments):
+        assert "工作目录之外" in check_tool_call(
+            "Read", {"file_path": str(attachments / "abc123abc123-1.png")}, workdir
+        )
+
+    def test_writing_there_is_refused(self, workdir, attachments):
+        for tool in ("Edit", "Write"):
+            reason = self.check(workdir, attachments, tool, file_path=str(attachments / "abc123abc123-1.png"))
+            assert reason and "工作目录之外" in reason
+
+    def test_dotdot_is_still_refused(self, workdir, attachments):
+        reason = self.check(workdir, attachments, "Read", file_path=str(attachments / ".." / "other" / "x.png"))
+        assert reason and "「..」" in reason
+
+    def test_a_symlink_that_escapes_the_read_root_is_refused(self, workdir, attachments, tmp_path_factory):
+        outside = tmp_path_factory.mktemp("outside") / "secret.txt"
+        outside.write_text("x")
+        (attachments / "link.png").symlink_to(outside)
+        reason = self.check(workdir, attachments, "Read", file_path=str(attachments / "link.png"))
+        assert reason and "工作目录之外" in reason
+
+    def test_sensitive_names_are_refused_inside_the_read_root_too(self, workdir, attachments):
+        reason = self.check(workdir, attachments, "Read", file_path=str(attachments / ".env"))
+        assert reason and "敏感文件" in reason
+
+    def test_a_sibling_directory_with_the_same_prefix_is_not_inside_the_root(self, workdir, attachments):
+        sibling = attachments.parent / "BUG-10"
+        sibling.mkdir()
+        (sibling / "a.png").write_bytes(b"x")
+        assert self.check(workdir, attachments, "Read", file_path=str(sibling / "a.png"))
+
+    async def test_the_hook_passes_the_read_roots_on(self, workdir, attachments):
+        hook = make_guard_hook(workdir, [attachments])
+        event = {
+            "tool_name": "Read",
+            "tool_input": {"file_path": str(attachments / "abc123abc123-1.png")},
+            "hook_event_name": "PreToolUse",
+        }
+        assert await hook(event, None, None) == {}
+        assert await make_guard_hook(workdir)(event, None, None) != {}

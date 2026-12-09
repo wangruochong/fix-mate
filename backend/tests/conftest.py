@@ -48,6 +48,22 @@ from fix_mate.store.db import open_database  # noqa: E402
 from fix_mate.store.repository import Repository  # noqa: E402
 
 
+class MemorySessions:
+    """内存里的 AI 会话号存储(`SessionStore`),不接数据库的测试用。"""
+
+    def __init__(self):
+        self.data: dict[str, str] = {}
+
+    def get(self, key):
+        return self.data.get(key)
+
+    def save(self, key, session_id):
+        self.data[key] = session_id
+
+    def delete(self, key):
+        self.data.pop(key, None)
+
+
 @dataclass
 class World:
     """一套完整的后端(内存数据库 + 手动节奏的模拟执行器),测试直接驱动它。"""

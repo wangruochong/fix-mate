@@ -25,7 +25,7 @@ from pathlib import Path
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from fix_mate.domain.models import Defect, DefectComment, Fix, Repro
-from fix_mate.engine.external import CodeFixer, SessionStore, Workspace
+from fix_mate.engine.external import CodeFixer, NoteView, SessionStore, Workspace
 from fix_mate.engine.fix_graph import (
     STEP_OF_NODE,
     FixNodes,
@@ -61,7 +61,10 @@ class GraphRunner:
         repo_dir: Path,
         pause_timeout: float = DEFAULT_PAUSE_TIMEOUT_SECONDS,
         fetch_comments: Callable[[str], Awaitable[list[DefectComment]]] | None = None,
+        note_views: Callable[[Defect], list[NoteView]] | None = None,
     ):
+        #: 把缺陷上的补充信息转成交给 AI 的样子(图片换成本机路径)。没有就不带补充
+        self._note_views = note_views
         #: 实时读取缺陷在飞书上的评论,交给 AI 参考(见 FixNodes._comments)
         self._fetch_comments = fetch_comments
         self._fixer = fixer
@@ -96,6 +99,11 @@ class GraphRunner:
     async def discard(self, defect_id: str) -> None:
         await self._checkpointer.adelete_thread(defect_id)
         await self._workspace.discard(defect_id)
+
+    async def reset(self, defect_id: str) -> bool:
+        await self._checkpointer.adelete_thread(defect_id)
+        await self._save_progress(RunRef(defect_id, 0))  # 中断留下的工作目录:改动存成临时提交,目录删掉,分支留着
+        return await self._workspace.has_branch(defect_id)
 
     async def shutdown(self) -> None:
         tasks = [a.task for a in self._active.values()]
@@ -138,6 +146,8 @@ class GraphRunner:
             pause=pause_signal,
             fetch_comments=self._fetch_comments,
             on_cost=lambda usd: observer.cost_spent(run, usd),
+            note_views=self._note_views,
+            mark_notes_used=lambda _, note_ids: observer.notes_used(run, note_ids),
         )
         graph = build_fix_graph(nodes, self._checkpointer)
         config = {"configurable": {"thread_id": run.defect_id}}

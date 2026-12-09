@@ -6,6 +6,7 @@ from typing import ClassVar
 import pytest
 
 from fix_mate.domain import events_log as ev
+from fix_mate.domain.models import AcceptError, AcceptRecord
 from fix_mate.engine.ports import Failed
 from fix_mate.services.errors import DomainError, NotFound
 from fix_mate.services.stats import fold_events
@@ -708,15 +709,15 @@ class TestOpenReview:
 
 
 class TestReprocess:
-    """重新处理:提交缺陷的人补充了信息后,从飞书重读最新内容,清掉上次的结论,重新排队。"""
+    """重新评估:补充了信息后,从飞书重读最新内容,清掉上次的结论(保留会话、分支、补充、费用),重新排队。"""
 
     @staticmethod
     def with_feishu(world, **updates):
         """给命令层接上假飞书。飞书上的这条缺陷已经改过(比如补了描述)。"""
         from fix_mate.adapters.fakes import FakeFeishu
 
-        latest = world.defect("BUG-2481").model_copy(update=updates)
-        feishu = FakeFeishu([latest])
+        inbox = [d.model_copy(update=updates if d.id == "BUG-2481" else {}) for d in world.repo.all_defects()]
+        feishu = FakeFeishu(inbox)
         world.commands._feishu = feishu
         return feishu
 
@@ -750,21 +751,138 @@ class TestReprocess:
         assert world.defect("BUG-2481").state != "accepted"
         assert {r.id for r in world.commands.lists() if "BUG-2481" in r.defect_ids} == in_lists
 
-    @pytest.mark.parametrize("state", ["review", "analyzing", "queued"])
-    async def test_only_skipped_or_rejected_defects_can_be_reprocessed(self, world, state):
+    @pytest.mark.parametrize(
+        "defect_id",
+        ["BUG-2469", "BUG-2476", "BUG-2486", "TST-0933", "BUG-2481", "BUG-2450", "SUG-1103"],
+        ids=["queued", "analyzing", "waiting_reply", "paused", "review", "rejected", "passed"],
+    )
+    async def test_every_state_but_accepted_can_be_reevaluated(self, world, defect_id):
         self.with_feishu(world)
-        d = world.defect("BUG-2481")
-        d.state = state
-        world.repo.save_defect(d)
-        with pytest.raises(DomainError, match="只有已跳过或已拒绝"):
-            await world.commands.reprocess("BUG-2481")
+        await world.commands.reprocess(defect_id)
+        d = world.defect(defect_id)
+        assert d.state in ("queued", "analyzing") and d.outcome is None and d.fix is None
+        assert d.wait is None and d.pause is None and d.needs_recheck is None
+        assert "reprocessed" in kinds(world, defect_id)
 
-    async def test_an_accepted_defect_cannot_be_reprocessed(self, world):
+    async def test_an_accepted_defect_cannot_be_reevaluated(self, world):
         """已接受的已经 push 并打了包,不能重来。"""
         self.with_feishu(world)
         assert world.defect("BUG-2455").state == "accepted"
-        with pytest.raises(DomainError, match="只有已跳过或已拒绝"):
+        with pytest.raises(DomainError, match="已接受的缺陷不能重新评估"):
             await world.commands.reprocess("BUG-2455")
+
+    async def test_a_defect_being_accepted_cannot_be_reevaluated(self, world):
+        world.commands._accepting.add("BUG-2481")
+        with pytest.raises(DomainError, match="正在接受中"):
+            await world.commands.reprocess("BUG-2481")
+        assert world.defect("BUG-2481").state == "review"
+
+    async def test_conclusions_are_cleared_from_a_review_defect(self, world):
+        self.with_feishu(world)
+        d = world.defect("BUG-2481")
+        d.accept_error = AcceptError(step=3, message="x")
+        d.rebased, d.rechecking, d.needs_recheck = True, True, True
+        world.repo.save_defect(d)
+        world.repo.save_accept_record("BUG-2481", AcceptRecord())
+        world.repo.save_fix_base("BUG-2481", "abc")
+        await world.commands.reprocess("BUG-2481")
+        d = world.defect("BUG-2481")
+        assert (d.fix, d.accept_error, d.rebased, d.rechecking, d.needs_recheck, d.cached) == (None,) * 6
+        assert world.repo.get_fix_base("BUG-2481") is None
+        assert world.repo.unfinished_accepts().get("BUG-2481") is None
+
+    async def test_information_is_kept_notes_cost_arrival_pins_and_both_sessions(self, world):
+        self.with_feishu(world)
+        note = await world.commands.add_note("BUG-2481", "补充一下", [])
+        d = world.defect("BUG-2481")
+        d.cost = 1.5
+        world.repo.save_defect(d)
+        before = world.defect("BUG-2481")
+        world.repo.save_session_id("BUG-2481", "fix-session")
+        world.repo.save_session_id("assess:BUG-2481", "assess-session")
+        pins = world.pins()
+        await world.commands.reprocess("BUG-2481")
+        d = world.defect("BUG-2481")
+        assert [n.id for n in d.notes] == [note.id] and d.cost == 1.5 and d.created_at == before.created_at
+        assert world.repo.get_session_id("BUG-2481") == "fix-session"
+        assert world.repo.get_session_id("assess:BUG-2481") == "assess-session"
+        assert world.pins() == pins and "BUG-2481" not in world.repo.forced_ids()  # 不加强制标记
+
+    async def test_when_the_branch_is_gone_the_fix_session_goes_but_the_assess_session_stays(self, world):
+        self.with_feishu(world)
+
+        async def no_branch(defect_id):
+            return False
+
+        world.executor.reset = no_branch
+        world.repo.save_session_id("BUG-2481", "fix-session")
+        world.repo.save_session_id("assess:BUG-2481", "assess-session")
+        await world.commands.reprocess("BUG-2481")
+        assert world.repo.get_session_id("BUG-2481") is None
+        assert world.repo.get_session_id("assess:BUG-2481") == "assess-session"
+
+    async def test_rejecting_without_keeping_changes_drops_both_sessions_but_keeping_them_does_not(self, world):
+        for defect_id, keep in (("BUG-2481", False), ("BUG-2462", True)):
+            world.repo.save_session_id(defect_id, "fix-session")
+            world.repo.save_session_id(f"assess:{defect_id}", "assess-session")
+            await world.commands.reject(defect_id, keep, "misread", "判断错了")
+            assert (world.repo.get_session_id(defect_id) is None) is (not keep)
+            assert (world.repo.get_session_id(f"assess:{defect_id}") is None) is (not keep)
+
+    async def test_a_running_defect_is_stopped_first_and_its_progress_is_not_lost(self, world):
+        self.with_feishu(world)
+        paused: list[str] = []
+        real_pause = world.executor.pause
+
+        async def spy(run):
+            paused.append(run.defect_id)
+            await real_pause(run)
+
+        world.executor.pause = spy
+        await world.commands.reprocess("BUG-2476")  # 正在处理的
+        assert paused == ["BUG-2476"]
+        assert world.defect("BUG-2476").state in ("queued", "analyzing")
+
+    async def test_a_feishu_failure_leaves_a_running_defect_untouched(self, world):
+        feishu = self.with_feishu(world)
+        feishu.failures["fetch_one"] = RuntimeError("网络不通")
+        with pytest.raises(DomainError, match="网络不通"):
+            await world.commands.reprocess("BUG-2476")
+        assert world.defect("BUG-2476").state == "analyzing"  # 没有被暂停
+
+    async def test_it_queues_by_the_usual_rules_arrival_order_unless_pinned(self, empty_world):
+        w = empty_world
+        await arrive(w, "a", "b", "c")
+        await w.advance(3)  # a 做完待审核,b 在处理
+        assert (w.defect("a").state, w.defect("b").state) == ("review", "analyzing")
+        await w.commands.reprocess("a")
+        assert w.defect("a").state == "queued" and w.order() == ["b", "a", "c"]  # 正在处理的第一,其余按到达顺序
+        await w.commands.pin_defect("c")  # 置顶的会让正在处理的 b 让位
+        assert w.order() == ["c", "a", "b"] and w.pins() == ["c"]  # 让位的 b 之后按到达顺序排在 a 后面
+
+    async def test_it_is_subject_to_the_auto_process_limits(self, empty_world):
+        w = empty_world
+        await arrive(w, "a")
+        await w.advance(3)
+        assert w.defect("a").state == "review"
+        w.settings.auto_process = False
+        await w.commands.reprocess("a")
+        assert w.defect("a").state == "queued"  # 自动处理关着:不强制开始
+        await w.commands.pin_defect("a")
+        assert w.defect("a").state == "analyzing"  # 置顶才处理
+
+    async def test_repeated_reprocess_events_fold_into_a_fresh_cycle_for_a_non_terminal_defect(self, empty_world):
+        w = empty_world
+        await arrive(w, "a")
+        w.scheduler.recorder.arrived(w.defect("a"))
+        await w.advance(3)
+        await w.commands.reprocess("a")
+        await w.advance(3)  # 第二轮又做到待审核
+        await w.commands.reprocess("a")
+        [record] = fold_events(w.repo.all_events())
+        assert record.outcome == "inProgress" and record.resolved_at is None
+        assert record.ready_at is None and record.assessed_at is None  # 新一轮从头记
+        assert kinds(w, "a").count("reprocessed") == 2
 
     async def test_a_defect_that_left_the_feishu_queue_is_refused_and_left_as_it_was(self, world):
         from fix_mate.adapters.fakes import FakeFeishu
@@ -967,6 +1085,69 @@ class TestNotes:
         assert after.state == before.state and after.step == before.step  # 只记录,不影响处理
         await world.commands.delete_note(defect_id, note.id)
         assert world.defect(defect_id).notes == []
+
+    @staticmethod
+    def spy_runs(world):
+        """记录执行器被要求暂停、启动了什么:[("pause", 缺陷), ("start", 缺陷, 是否恢复)]。"""
+        calls: list[tuple] = []
+        real_pause, real_start = world.executor.pause, world.executor.start
+
+        async def pause(run):
+            calls.append(("pause", run.defect_id))
+            await real_pause(run)
+
+        def start(run, defect, resume, observer):
+            calls.append(("start", defect.id, resume))
+            real_start(run, defect, resume, observer)
+
+        world.executor.pause, world.executor.start = pause, start
+        return calls
+
+    async def test_a_note_on_the_running_defect_interrupts_it_and_continues_it_at_once(self, world):
+        calls = self.spy_runs(world)
+        before = world.defect("BUG-2476")
+        assert before.state == "analyzing"
+        await world.commands.add_note("BUG-2476", "补充:iOS 上才出现", [])
+        await world.settle()
+        assert calls == [("pause", "BUG-2476"), ("start", "BUG-2476", True)]  # 打断,然后带着进度接着做
+        d = world.defect("BUG-2476")
+        assert d.state == "analyzing" and d.pause is None and d.step == before.step
+        assert [n.text for n in d.notes] == ["补充:iOS 上才出现"]
+        assert world.pins() == ["BUG-2476", "BUG-2469"]  # 顺序没变
+
+    async def test_it_continues_even_when_an_earlier_arrival_is_waiting_in_the_queue(self, world):
+        """打断不是让位:刚重新评估的、到达更早的缺陷不能趁机排到前面去。"""
+        older = make_defect("BUG-1", created_at=NOW - timedelta(days=30))
+        await world.commands.add_defects([older])
+        assert world.defect("BUG-2476").state == "analyzing" and world.defect("BUG-1").state == "queued"
+        calls = self.spy_runs(world)
+        await world.commands.add_note("BUG-2476", "补充", [])
+        assert world.defect("BUG-2476").state == "analyzing" and world.defect("BUG-1").state == "queued"
+        assert calls[-1] == ("start", "BUG-2476", True)
+
+    async def test_a_note_on_a_defect_that_is_not_running_never_touches_the_executor(self, world):
+        calls = self.spy_runs(world)
+        for defect_id in ("BUG-2469", "BUG-2486", "TST-0933", "BUG-2481", "BUG-2450", "SUG-1103"):
+            await world.commands.add_note(defect_id, "补充", [])
+        assert calls == []
+
+    async def test_a_note_interrupting_a_run_that_just_finished_keeps_the_result(self, world):
+        """暂停请求到达时处理恰好做完了:结果不能丢,也不再重新开始同一个缺陷。"""
+        await world.advance(1)
+        run = world.scheduler._current
+        world.scheduler.finished(run, Failed("x"))  # 执行器刚汇报了结果,调度器还没来得及处理
+        await world.commands.add_note("BUG-2476", "补充", [])
+        d = world.defect("BUG-2476")
+        assert d.state == "paused" and d.pause.cause == "user" and "处理出错" in d.pause.note  # 按已有结果处理
+
+    async def test_notes_given_to_the_ai_are_marked_used_without_touching_anything_else(self, world):
+        note = await world.commands.add_note("BUG-2476", "补充", [])
+        other = await world.commands.add_note("BUG-2476", "还没给 AI 的", [])
+        world.scheduler.notes_used(world.scheduler._current, [note.id])
+        await world.settle()
+        d = world.defect("BUG-2476")
+        assert [(n.id, n.used) for n in d.notes] == [(note.id, True), (other.id, False)]
+        assert d.state == "analyzing"
 
     async def test_accepted_defect_refuses_notes(self, world):
         with pytest.raises(DomainError, match="已接受的缺陷不能再添加"):

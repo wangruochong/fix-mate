@@ -48,7 +48,16 @@ from pydantic import TypeAdapter
 
 from fix_mate.adapters.git import GitError
 from fix_mate.domain.models import Defect, DefectComment, RichSegment, RichText
-from fix_mate.engine.external import Assessment, CodeFixer, CodeFixerError, FixReport, SessionStore, Workspace
+from fix_mate.engine.external import (
+    Assessment,
+    CodeFixer,
+    CodeFixerError,
+    FixReport,
+    NoteView,
+    SessionStore,
+    Workspace,
+    assess_session_key,
+)
 
 log = logging.getLogger(__name__)
 
@@ -115,7 +124,12 @@ class FixNodes:
         pause: asyncio.Event,
         fetch_comments: Callable[[str], Awaitable[list[DefectComment]]] | None = None,
         on_cost: Callable[[float], None] | None = None,
+        note_views: Callable[[Defect], list[NoteView]] | None = None,
+        mark_notes_used: Callable[[str, list[str]], None] | None = None,
     ):
+        #: 缺陷上的补充信息 → 交给 AI 的样子;交给 AI 之后回调,让界面标出「已参考」。都没有就不带补充
+        self._note_views = note_views or (lambda _: [])
+        self._mark_notes_used = mark_notes_used or (lambda _id, _ids: None)
         #: 每次调用 AI 之后汇报花了多少钱(失败和被打断的调用也汇报)
         self._on_cost = on_cost or (lambda _: None)
         #: 实时读取缺陷在飞书上的评论。没有(早期演示、开发)就不读
@@ -152,9 +166,18 @@ class FixNodes:
         self._report_cost(result.cost)
         return result
 
+    def _report_notes_used(self, defect: Defect, notes: list[NoteView]) -> None:
+        """补充已经交给 AI 了(出错、被打断的调用也算:提示词已经发出去了)。note_views 给的是缺陷上的全部补充。"""
+        if notes:
+            self._mark_notes_used(defect.id, [n.id for n in defect.notes])
+
     def _report_cost(self, usd: float) -> None:
         if usd > 0:
             self._on_cost(usd)
+
+    def _notes(self, defect: Defect) -> list[NoteView]:
+        """最新的补充信息(每次都从库里取:AI 运行期间用户可能又加了)。"""
+        return self._note_views(defect)
 
     def _stop_if_pause_requested(self) -> None:
         if self._pause.is_set():
@@ -163,9 +186,14 @@ class FixNodes:
     # ------------------------------------------------------------ 节点
 
     async def assess(self, state: FixState) -> FixState:
-        """判断缺陷能不能靠改代码解决。只读,不修改任何东西。重跑:重新判断一次,无副作用。"""
+        """判断缺陷能不能靠改代码解决。只读,不修改任何东西。
+
+        重跑(被打断后恢复、重新评估):接着上次的判断会话,AI 记得读过的代码,只需要告诉它有什么新信息。
+        判断完成后会话也**不清掉**,之后重新评估时还要用。被打断时抛出 PauseRequested。
+        """
         self._stop_if_pause_requested()
         defect = self._load_defect(state["defect_id"])
+        notes = self._notes(defect)
         comments, warning = await self._comments(defect.id)
         repo_dir = self._repo_dir
         try:
@@ -173,7 +201,23 @@ class FixNodes:
         except GitError as e:  # 取不到最新(比如断网):用上次同步的代码,并说清楚,不能悄悄用旧的
             stale = f"没能取到远端最新代码({e}),这次是基于上次同步的代码判断的"
             warning = f"{warning};{stale}" if warning else stale
-        verdict = await self._billed(self._fixer.assess(defect, repo_dir, comments))
+        key = assess_session_key(defect.id)
+        try:
+            verdict = await self._billed(
+                self._fixer.assess(
+                    defect,
+                    repo_dir,
+                    comments,
+                    notes,
+                    interrupt=self._pause,
+                    session_id=self._sessions.get(key),
+                    on_session=lambda session_id: self._sessions.save(key, session_id),
+                )
+            )
+        finally:
+            self._report_notes_used(defect, notes)
+        if verdict.interrupted:
+            raise PauseRequested
         judge = f"{verdict.reason}\n\n(注意:{warning}。)" if warning else verdict.reason
         return {
             "verdict": verdict.verdict,
@@ -202,17 +246,22 @@ class FixNodes:
         """
         self._stop_if_pause_requested()
         defect = self._load_defect(state["defect_id"])
+        notes = self._notes(defect)
         comments, _ = await self._comments(defect.id)  # 失败时的提示已经在判断那一步写进判断说明了
-        report = await self._billed(
-            self._fixer.fix(
-                defect,
-                Path(state["workdir"]),
-                session_id=self._sessions.get(defect.id),
-                on_session=lambda session_id: self._sessions.save(defect.id, session_id),
-                interrupt=self._pause,
-                comments=comments,
+        try:
+            report = await self._billed(
+                self._fixer.fix(
+                    defect,
+                    Path(state["workdir"]),
+                    session_id=self._sessions.get(defect.id),
+                    on_session=lambda session_id: self._sessions.save(defect.id, session_id),
+                    interrupt=self._pause,
+                    comments=comments,
+                    notes=notes,
+                )
             )
-        )
+        finally:
+            self._report_notes_used(defect, notes)
         if report.interrupted:
             raise PauseRequested
         return {"summary": rich_list_to_json(report.summary), "conclusion": rich_to_json(report.conclusion)}
