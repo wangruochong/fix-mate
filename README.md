@@ -16,7 +16,6 @@ backend/         后端和 AI 引擎:Python + FastAPI + LangGraph + Claude Code,
 ```bash
 ./fixmate            # 真实模式:真实的飞书、Jenkins、git 和 Claude(会花钱、会真的评论和打包)
 ./fixmate -d         # 演示模式(--demo):假的飞书、Jenkins 和改代码,带演示数据,不碰真实的系统
-./fixmate -r         # 改前端界面时加上(--hmr):另外起 vite 热更新,打开 http://localhost:5173
 ```
 
 - 打开 http://127.0.0.1:8000(第一次会自动安装前端依赖并构建,前端源码有改动时也会自动重新构建)。
