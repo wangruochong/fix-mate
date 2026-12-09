@@ -1,5 +1,7 @@
 import { queryOptions, useQuery } from '@tanstack/react-query'
 import { useMemo } from 'react'
+import { applyPatches } from '@/lib/optimistic'
+import { useOptimistic } from '@/store/optimistic'
 import type { Defect } from '@/types/defect'
 import type { AppNotification } from '@/types/events'
 import type { DefectList } from '@/types/list'
@@ -51,10 +53,13 @@ export const isStarting = (e: unknown) => e instanceof ApiError && e.status === 
 export function useAppData() {
   const defects = useQuery(defectsQuery)
   const lists = useQuery(listsQuery)
-  const defectMap = useMemo(() => new Map((defects.data ?? []).map((d) => [d.id, d])), [defects.data])
+  // 动作刚发出、后端还没回应时,先按预期结果显示(乐观更新),见 store/optimistic.ts
+  const patches = useOptimistic((s) => s.patches)
+  const shown = useMemo(() => applyPatches(defects.data ?? [], patches), [defects.data, patches])
+  const defectMap = useMemo(() => new Map(shown.map((d) => [d.id, d])), [shown])
   const starting = isStarting(defects.error) || isStarting(lists.error)
   return {
-    defects: defects.data ?? [],
+    defects: shown,
     lists: lists.data ?? [],
     defectMap,
     isPending: defects.isPending || lists.isPending,

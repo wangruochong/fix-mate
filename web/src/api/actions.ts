@@ -1,24 +1,34 @@
+import { REEVALUATE_PATCH, type DefectPatch } from '@/lib/optimistic'
 import { notify } from '@/lib/toast'
+import { useOptimistic } from '@/store/optimistic'
 import type { AppKind } from './client'
 import type { PassCategory, RejectCategory } from '@/types/defect'
 import type { AppSettings, CheckResult, SetupState } from '@/types/settings'
 import { api, upload } from './client'
 import { queryClient } from './queryClient'
 
-/** 发出请求并刷新数据;失败时弹出错误提示(quiet 时不弹,由调用方自己就地显示原因)。 */
+/**
+ * 发出请求并刷新数据;失败时弹出错误提示(quiet 时不弹,由调用方自己就地显示原因)。
+ * optimistic:点击后界面立刻按预期结果显示,不等后端回应;请求成功后等数据刷新完再撤销覆盖(不会闪回旧状态),失败则立刻撤销。
+ */
 async function call<T = unknown>(
   path: string,
   method: 'POST' | 'PUT' | 'PATCH' | 'DELETE' = 'POST',
   body?: unknown,
   quiet = false,
+  optimistic?: { id: string; patch: DefectPatch },
 ) {
+  const revert = optimistic ? useOptimistic.getState().apply(optimistic.id, optimistic.patch) : undefined
   try {
     const res = await api<T>(path, { method, body: body === undefined ? undefined : JSON.stringify(body) })
-    void queryClient.invalidateQueries()
+    if (revert) await queryClient.invalidateQueries()
+    else void queryClient.invalidateQueries()
     return res
   } catch (e) {
     if (!quiet) notify.error(e instanceof Error ? e.message : '操作失败')
     throw e
+  } finally {
+    revert?.()
   }
 }
 
@@ -38,18 +48,24 @@ export const actions = {
   addToList: (listId: string, defectId: string) => call(`/lists/${listId}/defects`, 'POST', { defectId }),
   removeFromList: (listId: string, defectId: string) => call(`/lists/${listId}/defects/${defectId}`, 'DELETE'),
 
-  resumeDefect: (id: string) => call(`/defects/${id}/resume`),
+  resumeDefect: (id: string) => call(`/defects/${id}/resume`, 'POST', undefined, false, { id, patch: { state: 'queued', pause: undefined } }),
   /** 立即处理:暂停正在处理的缺陷,把这个缺陷放到置顶列表最前面并马上开始 */
   processNow: (id: string) => call(`/defects/${id}/process-now`),
   /** 置顶/取消置顶一个缺陷:置顶的缺陷追加到置顶列表末尾,优先处理 */
-  pinDefect: (id: string) => call(`/defects/${id}/pin`),
-  unpinDefect: (id: string) => call(`/defects/${id}/pin`, 'DELETE'),
+  pinDefect: (id: string) => call(`/defects/${id}/pin`, 'POST', undefined, false, { id, patch: { pinned: true } }),
+  unpinDefect: (id: string) => call(`/defects/${id}/pin`, 'DELETE', undefined, false, { id, patch: { pinned: false } }),
   recheck: (id: string) => call(`/defects/${id}/recheck`),
   accept: (id: string, prefix = '') => call(`/defects/${id}/accept`, 'POST', { prefix }),
-  reject: (id: string, input: { keepChanges: boolean; category: RejectCategory; reason?: string }) => call(`/defects/${id}/reject`, 'POST', input),
-  pass: (id: string, input: { category: PassCategory; reason?: string }) => call(`/defects/${id}/pass`, 'POST', input),
+  reject: (id: string, input: { keepChanges: boolean; category: RejectCategory; reason?: string }) => call(`/defects/${id}/reject`, 'POST', input, false, {
+      id,
+      patch: { state: 'rejected', pause: undefined, outcome: { kind: 'rejected', category: input.category, keepChanges: input.keepChanges, reason: input.reason } },
+    }),
+  pass: (id: string, input: { category: PassCategory; reason?: string }) => call(`/defects/${id}/pass`, 'POST', input, false, {
+      id,
+      patch: { state: 'passed', pause: undefined, outcome: { kind: 'passed', auto: false, category: input.category, reason: input.reason ?? '' } },
+    }),
   /** 重新评估:保留 AI 会话、分支、费用和补充,只丢弃已有结论,回到待处理队列 */
-  reprocess: (id: string) => call(`/defects/${id}/reprocess`, 'POST'),
+  reprocess: (id: string) => call(`/defects/${id}/reprocess`, 'POST', undefined, false, { id, patch: REEVALUATE_PATCH }),
   /** 添加补充信息(文字加图片)。错误由添加框就地显示,所以不弹提示 */
   addNote: async (defectId: string, text: string, files: File[]) => {
     const form = new FormData()

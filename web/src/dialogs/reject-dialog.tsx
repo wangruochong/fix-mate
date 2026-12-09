@@ -22,16 +22,11 @@ function RejectBody({ defectId, onClose }: { defectId: string; onClose: () => vo
   const [category, setCategory] = useState<RejectCategory>()
   const [keep, setKeep] = useState(true)
   const [reason, setReason] = useState('')
-  const [busy, setBusy] = useState(false)
 
-  const submit = async () => {
-    setBusy(true)
-    try {
-      await actions.reject(defectId, { keepChanges: keep, category: category!, reason: reason.trim() || undefined })
-      onClose()
-    } catch {
-      setBusy(false)
-    }
+  // 点了就立刻关掉、界面按「已拒绝」显示(乐观更新);失败时 call 会弹出原因并把界面恢复
+  const submit = () => {
+    void actions.reject(defectId, { keepChanges: keep, category: category!, reason: reason.trim() || undefined }).catch(() => {})
+    onClose()
   }
 
   return (
@@ -43,7 +38,7 @@ function RejectBody({ defectId, onClose }: { defectId: string; onClose: () => vo
       footer={
         <>
           <Button variant="outline" onClick={onClose}>取消</Button>
-          <Button variant="danger" disabled={!category || busy} onClick={() => void submit()}>确认拒绝</Button>
+          <Button variant="danger" disabled={!category} onClick={submit}>确认拒绝</Button>
         </>
       }
     >

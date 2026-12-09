@@ -18,16 +18,11 @@ export function PassDialog() {
 function PassBody({ defectId, onClose }: { defectId: string; onClose: () => void }) {
   const [category, setCategory] = useState<PassCategory>()
   const [reason, setReason] = useState('')
-  const [busy, setBusy] = useState(false)
 
-  const submit = async () => {
-    setBusy(true)
-    try {
-      await actions.pass(defectId, { category: category!, reason: reason.trim() || undefined })
-      onClose()
-    } catch {
-      setBusy(false)
-    }
+  // 点了就立刻关掉、界面按「已跳过」显示(乐观更新);失败时 call 会弹出原因并把界面恢复
+  const submit = () => {
+    void actions.pass(defectId, { category: category!, reason: reason.trim() || undefined }).catch(() => {})
+    onClose()
   }
 
   return (
@@ -39,7 +34,7 @@ function PassBody({ defectId, onClose }: { defectId: string; onClose: () => void
       footer={
         <>
           <Button variant="outline" onClick={onClose}>取消</Button>
-          <Button disabled={!category || busy} onClick={() => void submit()}>确认跳过</Button>
+          <Button disabled={!category} onClick={submit}>确认跳过</Button>
         </>
       }
     >

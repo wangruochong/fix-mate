@@ -1,5 +1,3 @@
-import { Spinner } from '@/components/common/feedback'
-import { useState } from 'react'
 import { actions } from '@/api/actions'
 import { Button } from '@/components/ui/button'
 import { notify } from '@/lib/toast'
@@ -14,17 +12,14 @@ export function ReprocessDialog() {
 }
 
 function ReprocessBody({ defectId, onClose }: { defectId: string; onClose: () => void }) {
-  const [busy, setBusy] = useState(false)
 
-  const submit = async () => {
-    setBusy(true)
-    try {
-      await actions.reprocess(defectId)
-      notify.success('已加入待处理队列', '将结合补充信息重新评估')
-      onClose()
-    } catch {
-      setBusy(false)
-    }
+  // 点了就立刻关掉、界面按「已回到队列」显示(乐观更新);读完飞书最新内容后才算成功,失败时 call 会弹出原因并把界面恢复
+  const submit = () => {
+    actions.reprocess(defectId).then(
+      () => notify.success('已加入待处理队列', '将结合补充信息重新评估'),
+      () => {},
+    )
+    onClose()
   }
 
   return (
@@ -36,10 +31,7 @@ function ReprocessBody({ defectId, onClose }: { defectId: string; onClose: () =>
       footer={
         <>
           <Button variant="outline" onClick={onClose}>取消</Button>
-          <Button disabled={busy} onClick={() => void submit()}>
-            {busy && <Spinner className="size-3.5" />}
-            {busy ? '正在读取飞书…' : '确认重新评估'}
-          </Button>
+          <Button onClick={submit}>确认重新评估</Button>
         </>
       }
     >
