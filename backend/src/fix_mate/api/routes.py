@@ -127,6 +127,13 @@ class DevFeishuEditInput(BaseModel):
     priority: Priority | None = None
 
 
+class DevFeishuMediaInput(BaseModel):
+    id: str
+    #: 飞书里这条缺陷有几张图片、几个视频(AI 下次处理它时读到);都是 0 就是没有
+    images: int = Field(0, ge=0, le=20)
+    videos: int = Field(0, ge=0, le=20)
+
+
 class DevReplyInput(DevTargetInput):
     #: 回复的信息够不够:够就重新判断出可修复,不够就再问一轮
     enough: bool
@@ -486,6 +493,13 @@ async def dev_feishu_gone(body: DevFeishuGoneInput, runtime: RuntimeDep):
 async def dev_feishu_edit(body: DevFeishuEditInput, runtime: RuntimeDep):
     """假装有人在飞书上改了这条缺陷的标题、描述或优先级,等轮询器同步。"""
     runtime.dev_fakes.feishu_edit(body.id, title=body.title, description=body.description, priority=body.priority)
+    return OK
+
+
+@dev_router.post("/feishu-media")
+async def dev_feishu_media(body: DevFeishuMediaInput, runtime: RuntimeDep):
+    """假装这条缺陷在飞书里有图片和视频:AI 下次处理它时读到,界面显示一行说明。"""
+    runtime.dev_fakes.feishu_media(body.id, body.images, body.videos)
     return OK
 
 

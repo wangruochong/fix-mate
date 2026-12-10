@@ -136,6 +136,17 @@ async def test_dev_endpoints_bulk_and_reset(client):
     assert len((await client.get("/api/defects")).json()) == 15
 
 
+async def test_dev_feishu_media_sets_what_the_fake_feishu_has_and_reset_clears_it(client):
+    feishu = dev_feishu(client)
+    r = await client.post("/api/dev/feishu-media", json={"id": "BUG-2469", "images": 2, "videos": 1})
+    assert r.json() == {"ok": True} and feishu.media_on == {"BUG-2469": (2, 1)}
+    found = await feishu.fetch_media("BUG-2469")
+    assert len(found.images) == 2 and len(found.videos) == 1
+    assert (await client.post("/api/dev/feishu-media", json={"id": "BUG-2469", "images": -1})).status_code == 422
+    await client.post("/api/dev/reset")
+    assert feishu.media_on == {}
+
+
 async def test_dev_endpoints_are_absent_outside_dev_mode(tmp_path):
     app = create_app(Settings(data_dir=tmp_path, dev=False, seed=True), runner=StubExecutor(interval=None))
     transport = httpx.ASGITransport(app=app)

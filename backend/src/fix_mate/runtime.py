@@ -175,6 +175,7 @@ class Runtime:
         return FeishuProject(
             space=lambda: self.setup.settings().feishu_space,
             projects=lambda: [p.key for p in self.setup.settings().jenkins_projects],
+            media_dir=self._startup.data_dir / "feishu-media",  # 飞书里的图片下载到这里,AI 只读
         )
 
     # ------------------------------------------------------------ 生命周期
@@ -399,6 +400,7 @@ class Runtime:
             repo_dir=repo_dir,
             fetch_comments=feishu.fetch_comments,  # AI 处理缺陷时实时读取飞书上的评论
             note_views=self._note_views,  # 处理人的补充(文字和图片路径)也交给 AI
+            source_media=lambda defect: feishu.fetch_media(defect.id),  # 飞书里的图片(下载到本机)和视频名
         )
 
         accepter = GraphAccepter(

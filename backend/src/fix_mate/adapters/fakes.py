@@ -5,8 +5,11 @@
 """
 
 import asyncio
+import base64
 import contextlib
 import re
+import shutil
+import tempfile
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -14,7 +17,16 @@ from pathlib import Path
 
 from fix_mate.dev_data import FAKE_CREATORS, make_incoming_defect
 from fix_mate.domain.models import Defect, DefectComment, Repro
-from fix_mate.engine.external import Assessment, CodeFixerError, FeishuStatus, FixReport, NoteView, ThreadComment
+from fix_mate.engine.external import (
+    Assessment,
+    CodeFixerError,
+    FeishuStatus,
+    FixReport,
+    MediaImage,
+    NoteView,
+    SourceMedia,
+    ThreadComment,
+)
 from fix_mate.services.errors import DomainError, NotFound
 from fix_mate.store.repository import Repository
 
@@ -75,6 +87,7 @@ class FakeCodeFixer:
         comments: Sequence[DefectComment] = (),
         notes: Sequence[NoteView] = (),
         *,
+        media: SourceMedia | None = None,
         interrupt: asyncio.Event | None = None,
         session_id: str | None = None,
         on_session: Callable[[str], None] | None = None,
@@ -116,6 +129,7 @@ class FakeCodeFixer:
         interrupt: asyncio.Event,
         comments: Sequence[DefectComment] = (),
         notes: Sequence[NoteView] = (),
+        media: SourceMedia | None = None,
     ) -> FixReport:
         session_id = session_id or f"fake-{uuid.uuid4().hex[:8]}"
         on_session(session_id)
@@ -164,6 +178,12 @@ def _fake_repro(defect: Defect) -> Repro:
     )
 
 
+#: 1×1 的透明 PNG:假飞书的「图片」。是真的图片文件,文件头合格
+TINY_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+)
+
+
 def _feishu_time(at: datetime) -> str:
     """飞书评论时间的文字格式(和真实的 `comment list` 一致,按文字排序就是按时间排序)。"""
     return at.strftime("%Y-%m-%d %H:%M:%S")
@@ -173,7 +193,14 @@ class FakeFeishu:
     #: 假飞书里「我」(当前登录用户)的 userkey
     ME = "u-me"
 
-    def __init__(self, inbox: list[Defect] | None = None, *, clock: Callable[[], datetime] | None = None, me: str = ME):
+    def __init__(
+        self,
+        inbox: list[Defect] | None = None,
+        *,
+        clock: Callable[[], datetime] | None = None,
+        me: str = ME,
+        media_dir: Path | None = None,
+    ):
         #: 分配给用户的缺陷。测试和开发里往这里加,就等于「飞书上来了新缺陷」
         self.inbox: list[Defect] = list(inbox or [])
         self.clock = clock or (lambda: datetime.now(UTC))
@@ -200,6 +227,10 @@ class FakeFeishu:
         self.listed: dict[str, Defect] = {}
         #: 接受之后被重新打开的缺陷:不再算「已解决」
         self._reopened: set[str] = set()
+        #: 缺陷 -> (图片张数, 视频个数):飞书里这个缺陷有多少图片和视频。没有记录就是什么都没有
+        self.media_on: dict[str, tuple[int, int]] = {}
+        #: 假图片写在这里(第一次用到时才建临时目录)。和真实的缓存一样一个缺陷一个子目录
+        self._media_dir = media_dir
 
     def _is_resolved(self, defect_id: str) -> bool:
         """已经被 FixMate 解决(mark_resolved)、还没被重新打开:飞书上它的状态是 RESOLVED,不在待处理里。"""
@@ -254,6 +285,21 @@ class FakeFeishu:
         ]
         return sorted([*self.comments_on.get(defect_id, []), *replies], key=lambda c: c.created_at)
 
+    async def fetch_media(self, defect_id: str) -> SourceMedia:
+        """按 `media_on` 里记的张数返回:图片是真的 1×1 PNG 文件,视频只有名字。"""
+        self._maybe_fail("fetch_media")
+        images, videos = self.media_on.get(defect_id, (0, 0))
+        if self._media_dir is None:
+            self._media_dir = Path(tempfile.mkdtemp(prefix="fixmate-fake-media-"))
+        folder = self._media_dir / defect_id
+        found = []
+        for n in range(1, images + 1):
+            path = folder / f"fake-{n}.png"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(TINY_PNG)
+            found.append(MediaImage(f"描述图 {n}", path))
+        return SourceMedia(tuple(found), tuple(f"演示视频{n}.mp4" for n in range(1, videos + 1)))
+
     async def mark_resolved(self, defect_id: str) -> None:
         self._maybe_fail("mark_resolved")
         self.resolved.append(defect_id)
@@ -297,6 +343,9 @@ class FakeFeishu:
         self.edits.clear()
         self.listed.clear()
         self._reopened.clear()
+        self.media_on.clear()
+        if self._media_dir is not None:
+            shutil.rmtree(self._media_dir, ignore_errors=True)
 
     def forget_comments(self) -> None:
         self._thread.clear()
@@ -389,6 +438,10 @@ class DevFakes:
         changes = {k: v for k, v in {"title": title, "description": description, "priority": priority}.items() if v}
         self._feishu.list_defect(stored)
         self._feishu.edits.setdefault(defect_id, {}).update(changes)
+
+    def feishu_media(self, defect_id: str, images: int, videos: int) -> None:
+        """假装这条缺陷在飞书里有这么多图片和视频(AI 下次处理它时读到)。都是 0 就是没有。"""
+        self._feishu.media_on[defect_id] = (images, videos)
 
     def feishu_reopen(self, defect_id: str) -> None:
         """假装一个已接受的缺陷在飞书上被重新打开了(回到你的待处理里)。"""

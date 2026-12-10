@@ -47,7 +47,7 @@ from langgraph.graph.state import CompiledStateGraph
 from pydantic import TypeAdapter
 
 from fix_mate.adapters.git import GitError
-from fix_mate.domain.models import Defect, DefectComment, RichSegment, RichText
+from fix_mate.domain.models import Defect, DefectComment, RichSegment, RichText, SourceMediaInfo
 from fix_mate.engine.external import (
     Assessment,
     CodeFixer,
@@ -55,6 +55,7 @@ from fix_mate.engine.external import (
     FixReport,
     NoteView,
     SessionStore,
+    SourceMedia,
     Workspace,
     assess_session_key,
 )
@@ -126,7 +127,12 @@ class FixNodes:
         on_cost: Callable[[float], None] | None = None,
         note_views: Callable[[Defect], list[NoteView]] | None = None,
         mark_notes_used: Callable[[str, list[str]], None] | None = None,
+        source_media: Callable[[Defect], Awaitable[SourceMedia]] | None = None,
+        on_source_media: Callable[[str, SourceMediaInfo], None] | None = None,
     ):
+        #: 取飞书缺陷里的图片和视频(图片已下载到本机)。没有就不带;取到之后汇报摘要,界面据此显示一行说明
+        self._source_media = source_media
+        self._on_source_media = on_source_media or (lambda _id, _info: None)
         #: 缺陷上的补充信息 → 交给 AI 的样子;交给 AI 之后回调,让界面标出「已参考」。都没有就不带补充
         self._note_views = note_views or (lambda _: [])
         self._mark_notes_used = mark_notes_used or (lambda _id, _ids: None)
@@ -155,6 +161,22 @@ class FixNodes:
         except Exception as e:  # 任何原因都不能挡住修复
             log.warning("读取 %s 的飞书评论失败:%s", defect_id, e)
             return [], f"飞书评论没能读取({e}),这次判断只依据标题和描述"
+
+    async def _media(self, defect: Defect) -> tuple[SourceMedia | None, str | None]:
+        """AI 处理缺陷之前,取飞书里的图片(下载到本机)和视频名。返回(图片和视频, 读取失败时的提示)。
+
+        和评论一样是补充信息:读不到(没登录、网络)不挡住处理,失败时继续、把原因带回去提示用户,
+        免得 AI 在不知情的情况下漏看了截图。单张图片下载失败不算整体失败,只记在摘要的「失败」张数里。
+        """
+        if self._source_media is None:
+            return None, None
+        try:
+            media = await self._source_media(defect)
+        except Exception as e:  # 任何原因都不能挡住修复
+            log.warning("读取 %s 的飞书图片失败:%s", defect.id, e)
+            return None, f"飞书里的图片没能读取({e}),这次判断没有参考其中的图片和视频"
+        self._on_source_media(defect.id, media.info())
+        return media, None
 
     async def _billed[T: Assessment | FixReport](self, call: Awaitable[T], key: str, resumed: bool) -> T:
         """等一次 AI 调用结束,并立刻汇报它的花费。失败的调用也花了钱,同样汇报后再抛出。
@@ -207,6 +229,9 @@ class FixNodes:
         defect = self._load_defect(state["defect_id"])
         notes = self._notes(defect)
         comments, warning = await self._comments(defect.id)
+        media, media_warning = await self._media(defect)
+        if media_warning:
+            warning = f"{warning};{media_warning}" if warning else media_warning
         repo_dir = self._repo_dir
         try:
             repo_dir = await self._workspace.checkout_for_assess()  # 在最新的主分支代码上判断
@@ -222,6 +247,7 @@ class FixNodes:
                     repo_dir,
                     comments,
                     notes,
+                    media=media,
                     interrupt=self._pause,
                     session_id=session_id,
                     on_session=lambda new_id: self._sessions.save(key, new_id),
@@ -263,6 +289,7 @@ class FixNodes:
         defect = self._load_defect(state["defect_id"])
         notes = self._notes(defect)
         comments, _ = await self._comments(defect.id)  # 失败时的提示已经在判断那一步写进判断说明了
+        media, _ = await self._media(defect)  # 同上;图片已缓存,这次不会重复下载
         session_id = self._sessions.get(defect.id)
         try:
             report = await self._billed(
@@ -274,6 +301,7 @@ class FixNodes:
                     interrupt=self._pause,
                     comments=comments,
                     notes=notes,
+                    media=media,
                 ),
                 defect.id,
                 session_id is not None,

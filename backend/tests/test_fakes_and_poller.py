@@ -120,6 +120,30 @@ class TestFakeCodeFixerVerdicts:
         assert (await self.assess(fixer, make_defect("BUG-2"))).verdict == "fixable"
 
 
+class TestFakeFeishuMedia:
+    async def test_by_default_there_is_nothing(self):
+        assert (await FakeFeishu().fetch_media("BUG-1")).empty
+
+    async def test_images_are_real_png_files_and_videos_are_only_names(self, tmp_path):
+        from fix_mate.services.attachments import sniff_image
+
+        feishu = FakeFeishu(media_dir=tmp_path)
+        feishu.media_on["BUG-1"] = (2, 1)
+        found = await feishu.fetch_media("BUG-1")
+        assert [i.label for i in found.images] == ["描述图 1", "描述图 2"] and len(found.videos) == 1
+        assert all(
+            i.path.parent == tmp_path / "BUG-1" and sniff_image(i.path.read_bytes()) == "png" for i in found.images
+        )
+        assert (await feishu.fetch_media("BUG-2")).empty  # 只有设置过的缺陷才有
+
+    async def test_forgetting_the_changes_clears_it(self, tmp_path):
+        feishu = FakeFeishu(media_dir=tmp_path)
+        feishu.media_on["BUG-1"] = (1, 0)
+        await feishu.fetch_media("BUG-1")
+        feishu.forget_changes()
+        assert (await feishu.fetch_media("BUG-1")).empty and feishu.media_on == {}
+
+
 class TestFakeFeishuThread:
     ME = "u-me"
 

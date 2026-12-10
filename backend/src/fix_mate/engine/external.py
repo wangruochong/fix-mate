@@ -14,7 +14,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal, Protocol
 
-from fix_mate.domain.models import AcceptRecord, Defect, DefectComment, FixFile, Repro, RichText
+from fix_mate.domain.models import (
+    AcceptRecord,
+    Defect,
+    DefectComment,
+    FixFile,
+    Repro,
+    RichText,
+    SourceMediaInfo,
+)
 
 # ---------------------------------------------------------------- 改代码(Claude Code)
 
@@ -29,6 +37,44 @@ class NoteView:
     text: str
     image_paths: tuple[Path, ...]
     at: datetime
+
+
+@dataclass(frozen=True)
+class MediaImage:
+    """飞书缺陷里的一张图片:已下载到本机缓存的文件。label 说明它出自哪里(描述图 N / 附件文件名)。"""
+
+    label: str
+    path: Path
+
+
+@dataclass(frozen=True)
+class SourceMedia:
+    """飞书缺陷里的图片和视频(描述里内嵌的、「多个附件」字段里的),交给 AI 参考。
+
+    图片已下载到本机,AI 用 Read 查看;视频和其它附件只记名字(AI 看不了视频,也不读压缩包之类)。
+    """
+
+    images: tuple[MediaImage, ...] = ()
+    videos: tuple[str, ...] = ()
+    others: tuple[str, ...] = ()
+    #: 下载失败(或下载下来不是合格图片)的张数
+    failed: int = 0
+    #: 超出每个缺陷的图片数量上限、没有读取的张数
+    skipped: int = 0
+
+    @property
+    def empty(self) -> bool:
+        return not (self.images or self.videos or self.others or self.failed or self.skipped)
+
+    def info(self) -> SourceMediaInfo:
+        """存到缺陷上、给界面显示的摘要。"""
+        return SourceMediaInfo(
+            images=len(self.images),
+            videos=list(self.videos),
+            others=list(self.others),
+            failed=self.failed,
+            skipped=self.skipped,
+        )
 
 
 def assess_session_key(defect_id: str) -> str:
@@ -94,6 +140,7 @@ class CodeFixer(Protocol):
         comments: Sequence[DefectComment] = (),
         notes: Sequence[NoteView] = (),
         *,
+        media: SourceMedia | None = None,
         interrupt: asyncio.Event | None = None,
         session_id: str | None = None,
         on_session: Callable[[str], None] | None = None,
@@ -102,6 +149,7 @@ class CodeFixer(Protocol):
 
         comments 是飞书缺陷下的评论(实时读取的),里面常有补充的重现步骤和团队的最新结论,要一并参考。
         notes 是处理人自己补充的信息(文字和图片),比描述更可信。
+        media 是飞书缺陷里的图片(已下载到本机,用 Read 查看)和视频、其它附件的名字;没有就是 None。
         session_id 不为空表示接着上次判断的对话继续(有新补充、新评论,代码也可能更新了);
         拿到会话号时立刻调用 on_session。interrupt 被设置时要尽快停下并返回 interrupted=True。
         """
@@ -116,8 +164,9 @@ class CodeFixer(Protocol):
         interrupt: asyncio.Event,
         comments: Sequence[DefectComment] = (),
         notes: Sequence[NoteView] = (),
+        media: SourceMedia | None = None,
     ) -> FixReport:
-        """在 workdir 里修改代码。comments、notes 同 assess。
+        """在 workdir 里修改代码。comments、notes、media 同 assess。
 
         session_id 不为空表示接着上次的对话继续;拿到新会话的 id 时要立刻调用 on_session,
         这样即使中途被打断也不会丢。interrupt 被设置时,要尽快停下并返回 interrupted=True。
@@ -287,6 +336,11 @@ class Feishu(Protocol):
 
     async def fetch_comments(self, defect_id: str) -> list[DefectComment]:
         """缺陷下的评论,按时间从早到晚。AI 处理缺陷时实时读取,不存起来。读取失败时抛出说明原因的异常。"""
+
+    async def fetch_media(self, defect_id: str) -> SourceMedia:
+        """飞书缺陷里的图片(描述内嵌的、「多个附件」里的)和视频:图片下载到本机缓存(已下载的复用),
+        视频和其它附件只记名字。单张图片下载失败只计数、不抛出;整体读不到(没登录、网络)时抛出说明原因的异常,
+        调用方照常处理缺陷、只在判断说明里提示。不是从飞书导入的缺陷返回空。"""
 
     async def mark_resolved(self, defect_id: str) -> None:
         """把缺陷标记为已解决。"""

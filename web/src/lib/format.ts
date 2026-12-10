@@ -1,3 +1,5 @@
+import type { SourceMediaInfo } from '@/types/defect'
+
 const MIN = 60_000
 
 /** 相对时间:刚刚、N 分钟前、N 小时前、昨天、N 天前。 */
@@ -10,6 +12,25 @@ export function feishuDefectUrl(feishuUrl: string, defectId: string): string | n
   const m = /^BUG-(\d+)$/.exec(defectId)
   if (!feishuUrl || !m) return null
   return `${feishuUrl.replace(/\/+$/, '')}/issue/detail/${m[1]}`
+}
+
+/**
+ * 飞书缺陷里的图片和视频的一行说明(缺陷描述下面)。没有图片、视频,也没有失败、超限的就返回 null(什么都不显示)。
+ * 图片 AI 已经看过;视频 AI 看不了,提醒处理人需要时在「补充信息」里写几句。
+ */
+export function sourceMediaText(info: SourceMediaInfo | undefined): string | null {
+  if (!info) return null
+  const found: string[] = []
+  if (info.images > 0) found.push(`${info.images} 张图片(AI 已读取)`)
+  if (info.videos.length > 0) {
+    found.push(`${info.videos.length} 个视频 ${info.videos.join('、')}(AI 无法查看,需要时请在「补充信息」里写几句)`)
+  }
+  const notes: string[] = []
+  if (info.failed > 0) notes.push(`${info.failed} 张下载失败`)
+  if (info.skipped > 0) notes.push(`已有 ${info.skipped} 张超出数量上限未读取`)
+  const parts = [found.length > 0 ? `飞书里有 ${found.join('、')}` : '', ...notes].filter(Boolean)
+  if (parts.length === 0) return null
+  return found.length > 0 ? parts.join('。') : `飞书里的图片:${parts.join('。')}`
 }
 
 /** 是不是一个 .app 路径。只有这种才有图标可读;旧设置里手填的应用名没有,不用去请求。 */

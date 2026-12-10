@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { afterEach, beforeEach, vi } from 'vitest'
-import { appName, atLeast, feishuDefectUrl, formatCost, isAppPath } from './format'
+import { appName, atLeast, feishuDefectUrl, formatCost, isAppPath, sourceMediaText } from './format'
 
 describe('应用的显示名', () => {
   it('.app 路径显示成不带后缀的名字', () => {
@@ -82,4 +82,27 @@ describe('formatCost', () => {
     expect(formatCost(0)).toBe('$0.00')
   })
   it('不到一分钱显示 <$0.01', () => expect(formatCost(0.003)).toBe('<$0.01'))
+})
+
+describe('飞书里的图片和视频的说明', () => {
+  const none = { images: 0, videos: [], others: [], failed: 0, skipped: 0 }
+  it('什么都没有就不显示', () => {
+    expect(sourceMediaText(undefined)).toBeNull()
+    expect(sourceMediaText(none)).toBeNull()
+    expect(sourceMediaText({ ...none, others: ['a.zip'] })).toBeNull()
+  })
+  it('图片:AI 已读取', () => {
+    expect(sourceMediaText({ ...none, images: 3 })).toBe('飞书里有 3 张图片(AI 已读取)')
+  })
+  it('视频:点名,并提醒在补充信息里写几句', () => {
+    expect(sourceMediaText({ ...none, images: 3, videos: ['IMG_8460.MP4'] })).toBe(
+      '飞书里有 3 张图片(AI 已读取)、1 个视频 IMG_8460.MP4(AI 无法查看,需要时请在「补充信息」里写几句)',
+    )
+  })
+  it('下载失败和超限各补一句,为 0 的部分省略', () => {
+    expect(sourceMediaText({ ...none, images: 1, failed: 2, skipped: 4 })).toBe(
+      '飞书里有 1 张图片(AI 已读取)。2 张下载失败。已有 4 张超出数量上限未读取',
+    )
+    expect(sourceMediaText({ ...none, failed: 2 })).toBe('飞书里的图片:2 张下载失败')
+  })
 })

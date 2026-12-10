@@ -7,7 +7,7 @@ import { Tag } from '@/components/common/tag'
 import { Drawer } from '@/components/drawer'
 import { Button } from '@/components/ui/button'
 import { ProcessNowButton } from '@/components/process-now-button'
-import { feishuDefectUrl, formatCost, timeAgo } from '@/lib/format'
+import { feishuDefectUrl, formatCost, sourceMediaText, timeAgo } from '@/lib/format'
 import { useUi } from '@/store/ui'
 import { ActionBar } from './detail/action-bar'
 import { ReviewNav } from './detail/review-nav'
@@ -91,6 +91,11 @@ export function DetailDrawer() {
                   缺陷描述
                 </CardTitle>
                 <p className="opacity-90">{defect.description}</p>
+                {sourceMediaText(defect.sourceMedia) && (
+                  <p className="mt-2 text-xs text-faint" data-testid="source-media">
+                    {sourceMediaText(defect.sourceMedia)}
+                  </p>
+                )}
               </Card>
 
               <NotesSection defect={defect} />

@@ -175,6 +175,20 @@ export interface DefectNote {
   used: boolean
 }
 
+/** 飞书缺陷里的图片和视频,AI 处理时读了多少(只是摘要,图片文件在本机缓存里)。 */
+export interface SourceMediaInfo {
+  /** 交给 AI 看的图片张数 */
+  images: number
+  /** 视频的文件名(AI 无法查看) */
+  videos: string[]
+  /** 其它附件的文件名(没有读取) */
+  others: string[]
+  /** 下载失败的图片张数 */
+  failed: number
+  /** 超出数量上限、没有读取的图片张数 */
+  skipped: number
+}
+
 export interface Defect {
   id: string
   title: string
@@ -224,6 +238,8 @@ export interface Defect {
   notes: DefectNote[]
   /** 飞书上改过标题、描述、类型或需求,而这里已有结论或正在处理,结论可能过时了(只是提示,点「重新处理」才会重读并清掉) */
   sourceChanged?: boolean
+  /** AI 最近一次处理时读到的飞书图片和视频的摘要 */
+  sourceMedia?: SourceMediaInfo
 }
 
 /** AI 视角下「未处理完」的状态。 */

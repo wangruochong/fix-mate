@@ -30,6 +30,7 @@ from fix_mate.domain.models import (
     PauseInfo,
     PauseReason,
     RichText,
+    SourceMediaInfo,
 )
 from fix_mate.domain.schedule import ScheduleContext, Start, decide
 from fix_mate.domain.settings import AppSettings
@@ -85,7 +86,13 @@ class _NotesUsed:
     note_ids: tuple[str, ...]
 
 
-_Message = _StepStarted | _Rebased | _Finished | _Cost | _NotesUsed
+@dataclass(frozen=True)
+class _SourceMediaRead:
+    run: RunRef
+    info: SourceMediaInfo
+
+
+_Message = _StepStarted | _Rebased | _Finished | _Cost | _NotesUsed | _SourceMediaRead
 
 
 def plain_text(text: RichText) -> str:
@@ -215,6 +222,9 @@ class Scheduler:
     def notes_used(self, run: RunRef, note_ids: list[str]) -> None:
         self._messages.put_nowait(_NotesUsed(run, tuple(note_ids)))
 
+    def source_media_read(self, run: RunRef, info: SourceMediaInfo) -> None:
+        self._messages.put_nowait(_SourceMediaRead(run, info))
+
     def finished(self, run: RunRef, result: RunResult) -> None:
         # 结果同步登记,消息只是通知「该去处理了」。这样即使暂停请求抢在消息被处理之前到达,
         # 也不会把已经做完的修复丢掉(见 pause_now)
@@ -244,6 +254,10 @@ class Scheduler:
         if isinstance(message, _NotesUsed):
             # 补充确实交给过 AI,不管这次处理后来有没有被暂停,所以也不看 run。重新读库再改:拿到锁时数据已经是最新的
             self._mark_notes_used(message.run.defect_id, message.note_ids)
+            return
+        if isinstance(message, _SourceMediaRead):
+            # AI 确实读到过这些图片,同样不看 run;只改 source_media 这一个字段,别的字段以库里现在的为准
+            self._set_source_media(message.run.defect_id, message.info)
             return
         if message.run != self._current:
             return  # 过期的回调:这次处理早已被暂停或替换
@@ -276,6 +290,15 @@ class Scheduler:
             return
         for n in fresh:
             n.used = True
+        self._repo.save_defect(defect)
+        self._bus.changed()
+
+    def _set_source_media(self, defect_id: str, info: SourceMediaInfo) -> None:
+        defect = self._repo.get_defect(defect_id)
+        stored = info if info.model_dump(exclude_defaults=True) else None  # 飞书里什么都没有:不留摘要
+        if defect is None or defect.source_media == stored:
+            return
+        defect.source_media = stored
         self._repo.save_defect(defect)
         self._bus.changed()
 

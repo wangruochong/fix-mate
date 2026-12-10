@@ -86,6 +86,7 @@ INTERFACES = [
     ("defect.ts", "AcceptingInfo", m.AcceptingInfo),
     ("defect.ts", "DefectNote", m.DefectNote),
     ("defect.ts", "NoteImage", m.NoteImage),
+    ("defect.ts", "SourceMediaInfo", m.SourceMediaInfo),
     ("list.ts", "DefectList", m.DefectList),
     ("events.ts", "AppNotification", m.AppNotification),
     ("settings.ts", "AppSettings", AppSettings),

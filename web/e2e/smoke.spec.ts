@@ -987,6 +987,28 @@ test('接受中的缺陷:转到后台后列表和详情都有「接受中」标�
   await expect(page.getByText('接受中')).toHaveCount(0) // 已接受,标识消失(已处理组默认折叠,所以不看那一行)
 })
 
+test('飞书里的图片:AI 处理时读到,描述下面一行说明图片已读取、视频看不了', async ({ page }) => {
+  const defect = await page.evaluate(async () => {
+    const post = (path: string, body: unknown = {}) =>
+      fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    const d = (await (await post('/api/dev/feishu-new-defect')).json()) as { id: string; title: string }
+    await post('/api/sync')
+    await post('/api/dev/feishu-media', { id: d.id, images: 3, videos: 1 }) // 处理之前设好:摘要是 AI 处理时写的
+    await post(`/api/defects/${d.id}/process-now`)
+    return d
+  })
+  await expect(row(page, defect.title)).toContainText('待审核', { timeout: 30_000 })
+  await row(page, defect.title).click()
+  await expect(page.getByTestId('source-media')).toHaveText(
+    '飞书里有 3 张图片(AI 已读取)、1 个视频 演示视频1.mp4(AI 无法查看,需要时请在「补充信息」里写几句)',
+  )
+})
+
+test('飞书里没有图片和视频的缺陷:描述下面没有那一行说明', async ({ page }) => {
+  await newFeishuDefectInReview(page)
+  await expect(page.getByTestId('source-media')).toHaveCount(0)
+})
+
 test('飞书上改了缺陷内容:同步到本地并标出「飞书内容有更新」,不自动重新处理', async ({ page }) => {
   await page.evaluate(() =>
     fetch('/api/dev/feishu-edit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'BUG-2481', description: '飞书上新改的描述' }) }),

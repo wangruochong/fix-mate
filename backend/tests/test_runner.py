@@ -36,6 +36,9 @@ class Recorder:
     def notes_used(self, run, note_ids):
         self.events.append(("notes_used", tuple(note_ids)))
 
+    def source_media_read(self, run, info):
+        self.events.append(("source_media", info))
+
     def finished(self, run, result):
         self.result = result
         self.done.set()
@@ -387,6 +390,73 @@ class TestComments:
         )
         result = await rec.wait_finished()
         assert isinstance(result, Skipped) and "暂时不改" in result.reason
+
+
+class MediaSpyFixer(FakeCodeFixer):
+    """记录判断和改代码时收到的飞书图片。"""
+
+    def __init__(self):
+        super().__init__(delay=0)
+        self.assessed_media: list = []
+        self.fixed_media: list = []
+
+    async def assess(self, defect, repo_dir, comments=(), notes=(), **kw):
+        self.assessed_media.append(kw.get("media"))
+        return await super().assess(defect, repo_dir, comments, notes, **kw)
+
+    async def fix(self, defect, workdir, **kw):
+        self.fixed_media.append(kw.get("media"))
+        return await super().fix(defect, workdir, **kw)
+
+
+class TestSourceMedia:
+    """飞书里的图片:判断和改代码都要带上,摘要汇报给调度器;读不到不挡住修复,判断说明里提示。"""
+
+    @staticmethod
+    def a_media(tmp_path):
+        from fix_mate.engine.external import MediaImage, SourceMedia
+
+        return SourceMedia((MediaImage("描述图 1", tmp_path / "a.png"),), ("v.mp4",), ("a.zip",), failed=1, skipped=2)
+
+    async def test_the_media_reaches_both_calls_and_the_summary_is_reported(self, repos, tmp_path):
+        media, fixer, rec, asked = self.a_media(tmp_path), MediaSpyFixer(), Recorder(), []
+
+        async def source_media(defect):
+            asked.append(defect.id)
+            return media
+
+        make_runner(repos, fixer=fixer, source_media=source_media).start(
+            RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, rec
+        )
+        assert isinstance(await rec.wait_finished(), Fixed)
+        assert fixer.assessed_media == [media] and fixer.fixed_media == [media]
+        assert asked == ["BUG-1", "BUG-1"]  # 判断前一次,改代码前一次(第二次命中缓存,不重复下载)
+        infos = [e[1] for e in rec.events if e[0] == "source_media"]
+        assert len(infos) == 2 and infos[0] == infos[1]  # 两次汇报的摘要相同
+        info = infos[0]
+        assert (info.images, info.videos, info.others, info.failed, info.skipped) == (1, ["v.mp4"], ["a.zip"], 1, 2)
+
+    async def test_a_failure_to_read_does_not_stop_the_fix_and_the_judgement_says_so(self, repos):
+        fixer, rec = MediaSpyFixer(), Recorder()
+
+        async def source_media(defect):
+            raise RuntimeError("meegle 的登录已失效")
+
+        make_runner(repos, fixer=fixer, source_media=source_media).start(
+            RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, rec
+        )
+        result = await rec.wait_finished()
+        assert isinstance(result, Fixed)  # 修复照常完成
+        assert fixer.assessed_media == [None] and fixer.fixed_media == [None]
+        assert "飞书里的图片没能读取" in result.fix.judge and "meegle 的登录已失效" in result.fix.judge
+        assert not [e for e in rec.events if e[0] == "source_media"]  # 没读到就不汇报摘要,界面保持原样
+
+    async def test_without_a_source_nothing_is_passed_or_reported(self, repos):
+        fixer, rec = MediaSpyFixer(), Recorder()
+        make_runner(repos, fixer=fixer).start(RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, rec)
+        result = await rec.wait_finished()
+        assert fixer.assessed_media == [None] and "图片" not in result.fix.judge
+        assert not [e for e in rec.events if e[0] == "source_media"]
 
 
 class TestVerdicts:

@@ -19,18 +19,21 @@ FixMate 既不保存也不接触令牌,用户只需要在终端里登录一次(`
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 from fix_mate.adapters.shell import CommandNotFound, CommandResult, CommandTimeout, run
 from fix_mate.domain.models import Defect, DefectComment
 from fix_mate.domain.settings import CheckResult
-from fix_mate.engine.external import FeishuStatus, ThreadComment
+from fix_mate.engine.external import FeishuStatus, MediaImage, SourceMedia, ThreadComment
+from fix_mate.services import media
 
 log = logging.getLogger(__name__)
 
@@ -62,6 +65,8 @@ _FIELD_NAMES = {
     "created": "提出时间",
     "own_project": "所属项目",
     "resolve_reason": "Resolve状态",
+    #: 可选:只用来读附件里的图片和视频(multi-file 字段)。空间里没有这个字段不影响别的
+    "attachments": "多个附件",
 }
 _REQUIRED_FIELDS = ("name", "type", "priority", "requirement")
 #: 需求里标明所属项目的字段(显示名)
@@ -119,7 +124,10 @@ class FeishuProject:
         projects: Callable[[], list[str]] = list,
         runner: Runner = _run_meegle,
         page_pause: float = 0.0,
+        media_dir: Path | None = None,
     ):
+        #: 飞书里的图片下载到这里(`<目录>/<缺陷编号>/…`)。没有就不下载图片(只记名字和张数)
+        self._media_dir = media_dir
         #: 空间名或 key,每次读取最新的设置
         self._space = space
         #: 已配置的项目名(Jenkins 项目的标识)。需求名称里出现其中之一,就认为缺陷属于它
@@ -482,6 +490,103 @@ class FeishuProject:
             for key, u in (await self._user_infos(user_keys)).items()
             if u.get("name_cn") or u.get("name_en")
         }
+
+    # ------------------------------------------------------------ 图片和视频(给 AI 参考)
+
+    async def fetch_media(self, defect_id: str) -> SourceMedia:
+        """缺陷里的图片和视频。来源两处:
+
+        - 描述:查询返回的描述是纯文本、图片没了,要用 `workitem get --fields '["description"]'` 取 markdown,
+          从里面找 `![](https://project.feishu.cn/…)`;
+        - 「多个附件」字段:查询的值是 `key_label_value_list: [{key: 下载链接, label: 文件名}]`,
+          按文件名的扩展名分图片、视频、其它,不用先下载。
+
+        图片下载到本机缓存(见 services/media.py 的规则),视频和其它只记名字。单张图片失败只计数,不抛出;
+        整体读不到(没登录、网络)才抛出。评论里的附件和「缺陷附件」复合字段暂不读。
+        **未经真实飞书整体验证**:描述 markdown、附件字段的结构和下载命令各自验证过,合起来的流程没有。
+        """
+        if not defect_id.startswith(ID_PREFIX) or not defect_id[len(ID_PREFIX) :].isdigit():
+            return SourceMedia()
+        work_item = _feishu_id(defect_id)
+        project = await self._resolve_space()
+        meta = await self._meta_for(project)
+
+        candidates: list[tuple[str, str]] = []  # (标签, 下载链接),描述里的在前
+        for n, url in enumerate(media.description_image_urls(await self._description(project, work_item, meta)), 1):
+            candidates.append((f"描述图 {n}", url))
+        videos: list[str] = []
+        others: list[str] = []
+        for url, name in await self._attachments(project, work_item, meta):
+            match media.classify(name):
+                case "image":
+                    if all(url != u for _, u in candidates):
+                        candidates.append((name, url))
+                case "video":
+                    videos.append(name)
+                case _:
+                    others.append(name)
+
+        wanted, skipped = candidates[: media.MAX_IMAGES], max(len(candidates) - media.MAX_IMAGES, 0)
+        images: list[MediaImage] = []
+        failed = 0
+        for label, url in wanted:
+            path = await self._download_image(project, work_item, defect_id, url)
+            if path is None:
+                failed += 1
+            else:
+                images.append(MediaImage(label, path))
+        return SourceMedia(tuple(images), tuple(videos), tuple(others), failed, skipped)
+
+    async def _description(self, project: str, work_item: str, meta: _Meta) -> str:
+        """描述的 markdown 原文。取不到(字段没有、空)就是空字符串。"""
+        key = meta.fields.get("description", "description")
+        args = ["workitem", "get", "--work-item-id", work_item, "--project-key", project]
+        detail = await self._call([*args, "--fields", json.dumps([key])])
+        fields = detail.get("work_item_fields") if isinstance(detail, dict) else None
+        for f in fields if isinstance(fields, list) else []:
+            if isinstance(f, dict) and f.get("key") == key and isinstance(f.get("value"), str):
+                return f["value"]
+        return ""
+
+    async def _attachments(self, project: str, work_item: str, meta: _Meta) -> list[tuple[str, str]]:
+        """「多个附件」字段里的 (下载链接, 文件名)。空间里没有这个字段就是没有附件。"""
+        key = meta.fields.get("attachments")
+        if not key:
+            return []
+        table = f"`{project}`.`{WORK_ITEM_TYPE}`"
+        mql = f"SELECT `work_item_id`, `{key}` FROM {table} WHERE `work_item_id` = {int(work_item)}"
+        rows = await self._query_all(project, mql)
+        value = rows[0].get(key) if rows else None
+        if isinstance(value, dict):  # 兼容没有被展平的原始形态 {"key_label_value_list": [...]}
+            value = value.get("key_label_value_list")
+        found = []
+        for item in value if isinstance(value, list) else []:
+            if isinstance(item, dict) and item.get("key") and item.get("label"):
+                found.append((str(item["key"]), str(item["label"])))
+        return found
+
+    async def _download_image(self, project: str, work_item: str, defect_id: str, url: str) -> Path | None:
+        """下载一张图片到缓存,返回路径;失败(下载出错、不是合格图片、太大)返回 None,不抛出。"""
+        if self._media_dir is None or not media.allowed_url(url):
+            return None
+        folder = self._media_dir / defect_id
+        key = media.url_key(url)
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            if (hit := media.cached_image(folder, key)) is not None:
+                return hit
+            tmp = media.temp_path(folder, key)
+            tmp.unlink(missing_ok=True)
+            args = ["attachment", "+download", url, "--project-key", project, "--work-item-id", work_item]
+            await self._call([*args, "--output", str(tmp)], timeout=media.DOWNLOAD_TIMEOUT)
+            if (path := media.finish_download(folder, key)) is None:
+                log.warning("%s 的一张飞书图片下载后不是合格的图片(类型不对或超过大小上限),已丢弃", defect_id)
+            return path
+        except (FeishuError, OSError) as e:
+            log.warning("下载 %s 的飞书图片失败:%s", defect_id, e)
+            with contextlib.suppress(OSError):
+                media.temp_path(folder, key).unlink(missing_ok=True)
+            return None
 
     # ------------------------------------------------------------ 回写
 

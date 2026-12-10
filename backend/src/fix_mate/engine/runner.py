@@ -25,7 +25,7 @@ from pathlib import Path
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from fix_mate.domain.models import Defect, DefectComment, Fix, Repro
-from fix_mate.engine.external import CodeFixer, NoteView, SessionStore, Workspace
+from fix_mate.engine.external import CodeFixer, NoteView, SessionStore, SourceMedia, Workspace
 from fix_mate.engine.fix_graph import (
     STEP_OF_NODE,
     FixNodes,
@@ -62,7 +62,10 @@ class GraphRunner:
         pause_timeout: float = DEFAULT_PAUSE_TIMEOUT_SECONDS,
         fetch_comments: Callable[[str], Awaitable[list[DefectComment]]] | None = None,
         note_views: Callable[[Defect], list[NoteView]] | None = None,
+        source_media: Callable[[Defect], Awaitable[SourceMedia]] | None = None,
     ):
+        #: 实时取飞书缺陷里的图片和视频(图片下载到本机),交给 AI 参考。没有就不带
+        self._source_media = source_media
         #: 把缺陷上的补充信息转成交给 AI 的样子(图片换成本机路径)。没有就不带补充
         self._note_views = note_views
         #: 实时读取缺陷在飞书上的评论,交给 AI 参考(见 FixNodes._comments)
@@ -148,6 +151,8 @@ class GraphRunner:
             on_cost=lambda usd: observer.cost_spent(run, usd),
             note_views=self._note_views,
             mark_notes_used=lambda _, note_ids: observer.notes_used(run, note_ids),
+            source_media=self._source_media,
+            on_source_media=lambda _, info: observer.source_media_read(run, info),
         )
         graph = build_fix_graph(nodes, self._checkpointer)
         config = {"configurable": {"thread_id": run.defect_id}}

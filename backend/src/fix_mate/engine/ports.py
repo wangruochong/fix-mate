@@ -7,7 +7,7 @@
 from dataclasses import dataclass
 from typing import Protocol
 
-from fix_mate.domain.models import Defect, Fix, Repro
+from fix_mate.domain.models import Defect, Fix, Repro, SourceMediaInfo
 
 
 @dataclass(frozen=True)
@@ -71,6 +71,9 @@ class RunObserver(Protocol):
 
     def notes_used(self, run: RunRef, note_ids: list[str]) -> None:
         """这些补充信息已经交给 AI 了(界面据此显示「已参考」)。"""
+
+    def source_media_read(self, run: RunRef, info: SourceMediaInfo) -> None:
+        """AI 这次读了飞书里的图片和视频(摘要,界面据此显示一行说明)。"""
 
     def finished(self, run: RunRef, result: RunResult) -> None:
         """这次处理结束了。被暂停的不会调用它。"""

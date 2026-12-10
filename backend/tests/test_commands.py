@@ -1205,6 +1205,32 @@ class TestNotes:
         assert [(n.id, n.used) for n in d.notes] == [(note.id, True), (other.id, False)]
         assert d.state == "analyzing"
 
+    async def test_the_media_summary_is_written_without_touching_anything_else(self, world):
+        from fix_mate.domain.models import SourceMediaInfo
+
+        note = await world.commands.add_note("BUG-2476", "补充", [])
+        world.scheduler.notes_used(world.scheduler._current, [note.id])  # 先让别的字段有变化
+        await world.settle()
+        before = world.defect("BUG-2476")
+        info = SourceMediaInfo(images=2, videos=["a.mp4"], failed=1)
+        world.scheduler.source_media_read(world.scheduler._current, info)
+        await world.settle()
+        d = world.defect("BUG-2476")
+        assert d.source_media == info
+        assert d.model_copy(update={"source_media": None}) == before.model_copy(update={"source_media": None})
+        assert d.notes[0].used  # 前面写回的标记没被覆盖
+
+        world.scheduler.source_media_read(world.scheduler._current, SourceMediaInfo())  # 飞书里已经什么都没有了
+        await world.settle()
+        assert world.defect("BUG-2476").source_media is None
+
+    async def test_old_stored_defects_without_the_summary_still_load(self, world):
+        from fix_mate.domain.models import Defect
+
+        stored = world.defect("BUG-2481").to_json()
+        stored.pop("sourceMedia", None)
+        assert Defect.model_validate(stored).source_media is None
+
     async def test_accepted_defect_refuses_notes(self, world):
         with pytest.raises(DomainError, match="已接受的缺陷不能再添加"):
             await world.commands.add_note("BUG-2455", "补充", [])

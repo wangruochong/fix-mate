@@ -6,11 +6,13 @@
 """
 
 import json
+from pathlib import Path
 
 import pytest
 
 from fix_mate.adapters.feishu import FeishuError, FeishuProject, _build_query, _mention_comment, decide_project
 from fix_mate.adapters.shell import CommandNotFound, CommandResult, CommandTimeout
+from tests.png_samples import JPEG, PNG
 
 SPACE = "658a7b2fd64ac0c13e4b6cf8"
 ME = "7316742282626039812"
@@ -27,6 +29,7 @@ ISSUE_FIELDS = [
     {"field_key": "start_time", "field_name": "提出时间", "field_type": "date"},
     {"field_key": "field_554c7b", "field_name": "所属项目", "field_type": "workitem_related_multi_select"},
     {"field_key": "field_554c7b", "field_name": "所属项目", "field_type": "workitem_related_multi_select"},
+    {"field_key": "multi_attachment", "field_name": "多个附件", "field_type": "multi_file"},
     {
         "field_key": "field_42747f",
         "field_name": "Resolve状态",
@@ -140,6 +143,8 @@ class FakeMeegle:
 
     def __init__(self, **responses):
         self.calls: list[list[str]] = []
+        #: 每次调用传入的超时(秒),和 calls 一一对应
+        self.timeouts: list[float] = []
         self.responses: dict[str, object] = {
             "project search": ok({"projects": [PROJECT], "pagination": {"has_more": False}}),
             "user me": ok({"user_key": ME, "name_cn": "王若冲"}),
@@ -158,6 +163,7 @@ class FakeMeegle:
 
     async def __call__(self, args: list[str], timeout: float) -> CommandResult:
         self.calls.append(args)
+        self.timeouts.append(timeout)
         response = self.responses.get(" ".join(args[:2]), CommandResult(1, "", f"unexpected: {args}"))
         if isinstance(response, Exception):
             raise response
@@ -1197,3 +1203,224 @@ class TestFetchStatus:
         with pytest.raises(FeishuError, match="不是从飞书导入的"):
             await feishu(fake).fetch_status("SUG-1098")
         assert fake.calls == []
+
+
+# ---------------------------------------------------------------- 飞书里的图片和视频
+
+
+FILE_URL = "https://project.feishu.cn/goapi/v5/platform/file/stream/download/"
+ATTACHMENT_KEY = "multi_attachment"
+
+
+def md(*images: str, text="现象:红点不消失") -> str:
+    """真实的描述 markdown:图片是 `![](链接)<!-- image:{...} -->`。"""
+    return text + "".join(f'\n![]({u})<!-- image:{{"width":1334}} -->\n' for u in images)
+
+
+def attachments_result(*files: tuple[str, str]):
+    """「多个附件」的查询结果:key 是下载链接,label 是文件名(真实结构)。"""
+    value = {"key_label_value_list": [{"key": u, "label": n} for u, n in files]}
+    fields = [
+        {"key": "work_item_id", "value": {"long_value": 7062131562}, "value_type": "long_value"},
+        {"key": ATTACHMENT_KEY, "value": value, "value_type": "key_label_value_list"},
+    ]
+    return result({"moql_field_list": fields})
+
+
+def description_get(markdown: str):
+    return lambda args: ok({"work_item_fields": [{"key": "description", "name": "任务描述", "value": markdown}]})
+
+
+class MediaMeegle(FakeMeegle):
+    """在 FakeMeegle 上加 `attachment +download`:按链接给出文件内容(写到 --output),没登记的链接下载失败。"""
+
+    def __init__(self, *, markdown="", files=(), contents: dict[str, bytes] | None = None, **responses):
+        self.contents = contents or {}
+        super().__init__(
+            **{
+                "workitem get": description_get(markdown),
+                "workitem query": ok(attachments_result(*files)),
+                "attachment +download": self._download,
+                **responses,
+            }
+        )
+
+    def _download(self, args):
+        content = self.contents.get(args[2])
+        if content is None:
+            return CommandResult(1, "", '{"error":{"code":"x","message":"下载失败了"}}')
+        Path(option(args, "--output")).write_bytes(content)
+        return ok({"path": option(args, "--output"), "size": len(content), "name": "x", "mime_type": "image/png"})
+
+    def downloads(self) -> list[str]:
+        return [c[2] for c in self.args_of("attachment +download")]
+
+
+def media_feishu(fake: FakeMeegle, tmp_path) -> FeishuProject:
+    return FeishuProject(
+        space=lambda: "TP项目管理", projects=lambda: ["TP1"], runner=fake, media_dir=tmp_path / "media"
+    )
+
+
+class TestFetchMedia:
+    """AI 处理缺陷时要看的图片:描述里内嵌的、「多个附件」里的;视频只记名字。规矩见 services/media.py。"""
+
+    async def test_description_images_are_found_in_the_markdown_and_downloaded(self, tmp_path):
+        u1, u2 = FILE_URL + "tok1", FILE_URL + "tok2"
+        fake = MediaMeegle(markdown=md(u1, u2), contents={u1: PNG, u2: JPEG})
+        found = await media_feishu(fake, tmp_path).fetch_media("BUG-7062131562")
+        assert [i.label for i in found.images] == ["描述图 1", "描述图 2"]
+        assert [i.path.suffix for i in found.images] == [".png", ".jpg"]  # 扩展名由文件头决定
+        assert all(i.path.is_file() and i.path.parent == tmp_path / "media" / "BUG-7062131562" for i in found.images)
+        assert (found.failed, found.skipped, found.videos, found.others) == (0, 0, (), ())
+
+    async def test_the_commands_have_the_verified_shape(self, tmp_path):
+        url = FILE_URL + "tok1"
+        fake = MediaMeegle(markdown=md(url), contents={url: PNG})
+        await media_feishu(fake, tmp_path).fetch_media("BUG-7062131562")
+        [get] = fake.args_of("workitem get")
+        assert option(get, "--fields") == '["description"]' and option(get, "--work-item-id") == "7062131562"
+        [download] = fake.args_of("attachment +download")
+        assert download[2] == url and option(download, "--project-key") == SPACE
+        assert option(download, "--work-item-id") == "7062131562" and "--output" in download
+        assert option(download, "--format") == "json"
+        assert fake.timeouts[fake.calls.index(download)] == 120  # 图片可能几 MB,比普通调用等得久
+
+    async def test_only_the_feishu_project_host_is_downloaded(self, tmp_path):
+        good = FILE_URL + "ok"
+        evil = [
+            "https://evil.example.com/a.png",
+            "http://project.feishu.cn/a.png",  # 不是 https
+            "https://project.feishu.cn.evil.com/a.png",
+            "https://project.feishu.cn@evil.com/a.png",
+            "https://evilproject.feishu.cn/a.png",
+            "file:///etc/passwd",
+        ]
+        fake = MediaMeegle(markdown=md(*evil, good), contents={good: PNG})
+        found = await media_feishu(fake, tmp_path).fetch_media("BUG-7062131562")
+        assert fake.downloads() == [good] and [i.label for i in found.images] == ["描述图 1"]
+        assert found.failed == 0  # 被忽略的链接不算失败
+
+    async def test_links_that_are_not_images_are_ignored(self, tmp_path):
+        url = FILE_URL + "tok"
+        fake = MediaMeegle(
+            markdown=f"[文档]({url}) 和 {url} 还有 ![](  {url}  ) 和 ![](  {url}  )", contents={url: PNG}
+        )
+        found = await media_feishu(fake, tmp_path).fetch_media("BUG-7062131562")
+        assert len(found.images) == 1 and fake.downloads() == [url]  # 只认 ![](…),同一链接去重
+
+    async def test_attachments_are_classified_by_the_file_name_extension(self, tmp_path):
+        png, jpg = FILE_URL + "a", FILE_URL + "b"
+        files = [
+            (png, "截图.PNG"),
+            (jpg, "b.jpeg"),
+            (FILE_URL + "v1", "IMG_8460.MP4"),
+            (FILE_URL + "v2", "录屏.mov"),
+            (FILE_URL + "o1", "日志.zip"),
+            (FILE_URL + "o2", "照片.heic"),
+            (FILE_URL + "o3", "没有扩展名"),
+        ]
+        fake = MediaMeegle(files=files, contents={png: PNG, jpg: JPEG})
+        found = await media_feishu(fake, tmp_path).fetch_media("BUG-7062131562")
+        assert [i.label for i in found.images] == ["截图.PNG", "b.jpeg"]
+        assert found.videos == ("IMG_8460.MP4", "录屏.mov") and found.others == ("日志.zip", "照片.heic", "没有扩展名")
+        assert fake.downloads() == [png, jpg]  # 视频和其它不下载
+        mql = option(fake.args_of("workitem query")[0], "--mql")
+        assert (
+            f"`{ATTACHMENT_KEY}`" in mql and "`work_item_id` = 7062131562" in mql and f"FROM `{SPACE}`.`issue`" in mql
+        )
+
+    async def test_description_images_come_first_and_the_same_link_is_not_downloaded_twice(self, tmp_path):
+        d, a = FILE_URL + "d", FILE_URL + "a"
+        fake = MediaMeegle(markdown=md(d), files=[(a, "x.png"), (d, "同一张.png")], contents={d: PNG, a: JPEG})
+        found = await media_feishu(fake, tmp_path).fetch_media("BUG-7062131562")
+        assert [i.label for i in found.images] == ["描述图 1", "x.png"] and fake.downloads() == [d, a]
+
+    async def test_a_file_that_is_not_an_image_is_discarded_and_counted_as_failed(self, tmp_path):
+        url = FILE_URL + "fake"
+        fake = MediaMeegle(files=[(url, "x.png")], contents={url: b"<html>login</html>"})  # 扩展名骗人
+        found = await media_feishu(fake, tmp_path).fetch_media("BUG-7062131562")
+        assert found.images == () and found.failed == 1
+        assert list((tmp_path / "media" / "BUG-7062131562").iterdir()) == []  # 没留下任何文件
+
+    async def test_an_oversized_image_is_discarded(self, tmp_path):
+        url = FILE_URL + "big"
+        fake = MediaMeegle(files=[(url, "big.png")], contents={url: PNG + b"\0" * (8 * 1024 * 1024)})
+        found = await media_feishu(fake, tmp_path).fetch_media("BUG-7062131562")
+        assert found.images == () and found.failed == 1
+        assert list((tmp_path / "media" / "BUG-7062131562").iterdir()) == []
+
+    async def test_at_most_eight_images_and_the_rest_are_counted_as_skipped(self, tmp_path):
+        urls = [FILE_URL + f"t{n}" for n in range(11)]
+        fake = MediaMeegle(
+            markdown=md(*urls[:3]),
+            files=[(u, f"{n}.png") for n, u in enumerate(urls[3:])],
+            contents={u: PNG for u in urls},
+        )
+        found = await media_feishu(fake, tmp_path).fetch_media("BUG-7062131562")
+        assert len(found.images) == 8 and found.skipped == 3 and found.failed == 0
+        assert fake.downloads() == urls[:8]  # 描述里的优先,超出的不下载
+
+    async def test_a_failed_download_is_counted_and_never_raised(self, tmp_path):
+        ok_url, bad = FILE_URL + "ok", FILE_URL + "bad"
+        fake = MediaMeegle(files=[(bad, "bad.png"), (ok_url, "ok.png")], contents={ok_url: PNG})
+        found = await media_feishu(fake, tmp_path).fetch_media("BUG-7062131562")
+        assert [i.label for i in found.images] == ["ok.png"] and found.failed == 1  # 失败的不影响后面的
+
+    async def test_a_download_that_times_out_or_loses_the_login_is_just_a_failure(self, tmp_path):
+        url = FILE_URL + "slow"
+        for response in (CommandTimeout("x"), CommandResult(1, "", "no local token")):
+            fake = MediaMeegle(files=[(url, "a.png")], **{"attachment +download": response})
+            found = await media_feishu(fake, tmp_path).fetch_media("BUG-7062131562")
+            assert found.failed == 1 and found.images == ()
+
+    async def test_an_image_already_in_the_cache_is_not_downloaded_again(self, tmp_path):
+        url = FILE_URL + "tok"
+        fake = MediaMeegle(files=[(url, "a.png")], contents={url: PNG})
+        feishu_ = media_feishu(fake, tmp_path)
+        first = await feishu_.fetch_media("BUG-7062131562")
+        second = await feishu_.fetch_media("BUG-7062131562")
+        assert fake.downloads() == [url] and second.images == first.images
+
+    async def test_a_corrupt_cache_file_is_downloaded_again(self, tmp_path):
+        url = FILE_URL + "tok"
+        fake = MediaMeegle(files=[(url, "a.png")], contents={url: PNG})
+        feishu_ = media_feishu(fake, tmp_path)
+        [image] = (await feishu_.fetch_media("BUG-7062131562")).images
+        image.path.write_bytes(b"broken")
+        [again] = (await feishu_.fetch_media("BUG-7062131562")).images
+        assert fake.downloads() == [url, url] and again.path.read_bytes() == PNG
+
+    async def test_nothing_in_feishu_is_an_empty_result(self, tmp_path):
+        fake = MediaMeegle(markdown="只有文字", **{"workitem query": ok(result())})
+        found = await media_feishu(fake, tmp_path).fetch_media("BUG-7062131562")
+        assert found.empty and fake.downloads() == []
+
+    async def test_a_space_without_the_attachment_field_just_has_no_attachments(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(
+            "tests.test_feishu.ISSUE_FIELDS", [f for f in ISSUE_FIELDS if f["field_key"] != ATTACHMENT_KEY]
+        )
+        fake = MediaMeegle(markdown="x")
+        found = await media_feishu(fake, tmp_path).fetch_media("BUG-7062131562")
+        assert found.empty and fake.args_of("workitem query") == []
+
+    async def test_the_attachment_field_is_optional_for_importing_defects(self):
+        fake = FakeMeegle()
+        assert [d.id for d in await feishu(fake).fetch_assigned()] == ["BUG-7062131562"]
+        mql = option(fake.args_of("workitem query")[0], "--mql")
+        assert ATTACHMENT_KEY not in mql  # 导入缺陷时不读附件
+
+    async def test_without_a_cache_dir_images_cannot_be_kept_and_are_counted_as_failed(self):
+        url = FILE_URL + "tok"
+        fake = MediaMeegle(markdown=md(url), contents={url: PNG})
+        found = await feishu(fake).fetch_media("BUG-7062131562")
+        assert found.failed == 1 and fake.downloads() == []
+
+    async def test_a_defect_that_did_not_come_from_feishu_has_no_media_and_no_calls(self, tmp_path):
+        fake = MediaMeegle()
+        assert (await media_feishu(fake, tmp_path).fetch_media("SUG-1103")).empty and fake.calls == []
+
+    async def test_not_being_able_to_read_the_description_raises_with_the_reason(self, tmp_path):
+        fake = MediaMeegle(**{"workitem get": CommandResult(1, "", "no local token")})
+        with pytest.raises(FeishuError, match="还没有登录"):
+            await media_feishu(fake, tmp_path).fetch_media("BUG-7062131562")

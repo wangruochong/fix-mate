@@ -256,6 +256,21 @@ class DefectNote(ApiModel):
     used: bool = False
 
 
+class SourceMediaInfo(ApiModel):
+    """飞书缺陷里的图片和视频,AI 处理时读了多少(只是摘要,给界面显示一行说明;图片文件本身在本机缓存里)。"""
+
+    #: 交给 AI 看的图片张数
+    images: int = 0
+    #: 视频的文件名(AI 无法查看,只提示)
+    videos: list[str] = []
+    #: 其它附件的文件名(zip、日志等,没有读取)
+    others: list[str] = []
+    #: 下载失败的图片张数
+    failed: int = 0
+    #: 超出数量上限、没有读取的图片张数
+    skipped: int = 0
+
+
 class AcceptingInfo(ApiModel):
     """这个缺陷正在接受中(后台在做七步流程)。读取时按内存里的接受状态算出来,不存;页面刷新后靠它还原「接受中」的标识。"""
 
@@ -312,6 +327,8 @@ class Defect(ApiModel):
     #: 缺陷在飞书上被改过内容(标题、描述、类型、需求),而这里已经有结论或正在处理,结论可能过时了。
     #: 只是提示,不会自动重新处理;点「重新处理」会重读最新内容并清掉它。旧数据里没有,读出来是 None
     source_changed: bool | None = None
+    #: AI 最近一次处理时读到的飞书图片和视频的摘要。没处理过、飞书里没有图片和视频、旧数据里没有,都是 None
+    source_media: SourceMediaInfo | None = None
 
     @property
     def is_undone(self) -> bool:
