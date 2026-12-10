@@ -18,6 +18,7 @@ import logging
 import random
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import TYPE_CHECKING
 
 from fix_mate.clock import Clock
@@ -44,6 +45,10 @@ if TYPE_CHECKING:
     from fix_mate.services.staleness import Staleness
 
 log = logging.getLogger(__name__)
+
+#: 像是 AI 进程被意外掐断的失败,先自动重试几次(10 分钟内累计);再失败才转给用户
+MAX_TRANSIENT_RETRIES = 2
+TRANSIENT_WINDOW = timedelta(minutes=10)
 
 #: 没有任何事件时,调度器隔多久自己醒来看一眼
 TICK_SECONDS = 30.0
@@ -314,6 +319,12 @@ class Scheduler:
                 else:
                     await self.asker.on_needs_info(defect, questions, repro)
                 return
+            case Failed(message=message, transient=True) if self._recent_errors(defect.id) < MAX_TRANSIENT_RETRIES:
+                # 像是 AI 进程被意外掐断(程序重启、Ctrl+C):保存进度后自动重试,不打扰用户。连着出错才转给用户
+                log.warning("%s 的 AI 进程意外中断,自动重试:%s", defect.id, message)
+                self.recorder.error(defect.id)
+                self._mark_paused(defect, "preempted", note="AI 进程意外中断,已保存进度,稍后自动重试")
+                return
             case Failed(message=message):
                 # 出错的缺陷转给用户,原因留着,要用户处理后点「继续」(失败状态的完整设计还没定)
                 self._mark_paused(defect, "user", note=f"处理出错:{message}", reason="error")
@@ -411,6 +422,13 @@ class Scheduler:
         """系统处理不了,转给用户:暂停并写明原因,不会自动重试,要用户处理后点「继续」。"""
         log.info("%s 转给用户处理(%s):%s", defect.id, reason, note[:200])
         self._mark_paused(defect, "user", note=note, reason=reason)
+
+    def _recent_errors(self, defect_id: str) -> int:
+        """这个缺陷最近(10 分钟内)记下的出错次数。"""
+        since = self._clock() - TRANSIENT_WINDOW
+        return sum(
+            1 for e in self._repo.all_events() if e.defect_id == defect_id and e.kind == "error" and e.at >= since
+        )
 
     def _mark_paused(
         self, defect: Defect, cause: PauseCause, note: str | None = None, reason: PauseReason | None = None

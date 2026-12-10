@@ -48,9 +48,10 @@ class NeedsInfo:
 
 @dataclass(frozen=True)
 class Failed:
-    """处理出错了。缺陷会暂停,原因交给用户。"""
+    """处理出错了。缺陷会暂停,原因交给用户(`transient` 的先自动重试几次)。"""
 
     message: str
+    transient: bool = False
 
 
 RunResult = Fixed | Skipped | NeedsInfo | Failed

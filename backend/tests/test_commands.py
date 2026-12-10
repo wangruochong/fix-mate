@@ -420,6 +420,33 @@ class TestResume:
         await w.commands.resume(a)
         assert w.defect(a).state in ("queued", "analyzing")
 
+    async def test_a_transient_failure_is_retried_automatically_then_handed_over_if_it_keeps_failing(self, empty_world):
+        """AI 进程被意外掐断(Ctrl+C、重启)不是 AI 真的做不了:先自动重试,连着失败才转给用户。"""
+        w = empty_world
+        a, _b, _ = await three(w)
+        for attempt in (1, 2):
+            w.scheduler.finished(w.scheduler._current, Failed("没有收到 AI 的处理结果。", transient=True))
+            await w.settle()
+            assert w.defect(a).state == "analyzing"  # 暂停后马上自动恢复,不用用户点继续
+            assert kinds(w, a).count("error") == attempt
+        assert not [n for n in w.notifications() if "出错" in n.title]  # 不打扰用户
+
+        w.scheduler.finished(w.scheduler._current, Failed("没有收到 AI 的处理结果。", transient=True))
+        await w.settle()
+        d = w.defect(a)
+        assert (d.state, d.pause.cause, d.pause.reason) == ("paused", "user", "error")  # 第 3 次起转给用户
+
+    async def test_a_transient_failure_that_is_long_past_does_not_count(self, empty_world):
+        w = empty_world
+        a, _b, _ = await three(w)
+        for _ in range(2):
+            w.scheduler.finished(w.scheduler._current, Failed("x", transient=True))
+            await w.settle()
+        w.clock.advance(minutes=11)  # 10 分钟窗口过去了
+        w.scheduler.finished(w.scheduler._current, Failed("x", transient=True))
+        await w.settle()
+        assert w.defect(a).state == "analyzing"  # 仍然是自动重试,没有转给用户
+
     async def test_it_is_recorded_in_the_event_log(self, world):
         await world.commands.resume("TST-0933")
         assert kinds(world, "TST-0933") == ["resumed"]

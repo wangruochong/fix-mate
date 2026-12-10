@@ -258,7 +258,7 @@ class ClaudeCodeFixer:
         except TimeoutError as e:
             raise ClaudeError(f"AI 处理超过了 {int(self._timeout // 60)} 分钟的时间上限,已停止。") from e
         if result is None:
-            raise ClaudeError("没有收到 AI 的处理结果。")
+            raise ClaudeError("没有收到 AI 的处理结果。", transient=True)
         if interrupted:
             return result, True
         _raise_if_failed(result)

@@ -78,9 +78,12 @@ class FixReport:
 class CodeFixerError(Exception):
     """改代码的一次调用失败了。失败的调用也可能已经花了钱,带在 `cost` 里,调用方照样要记账。"""
 
-    def __init__(self, message: str, cost: float = 0.0):
+    def __init__(self, message: str, cost: float = 0.0, *, transient: bool = False):
         super().__init__(message)
         self.cost = cost
+        #: 像是 AI 进程被意外掐断(比如程序被 Ctrl+C 或重启时子进程一起被终止),不是 AI 真的没做成:
+        #: 调度器会先自动重试,不马上转给用户
+        self.transient = transient
 
 
 class CodeFixer(Protocol):

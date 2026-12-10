@@ -128,7 +128,7 @@ class GraphRunner:
         except Exception as e:  # 出错:保存已有的成果,汇报失败,原因交给用户
             log.exception("处理 %s 失败", run.defect_id)
             await self._save_progress(run)
-            observer.finished(run, Failed(str(e) or type(e).__name__))
+            observer.finished(run, Failed(str(e) or type(e).__name__, transient=bool(getattr(e, "transient", False))))
             return
         finally:
             self._active.pop(run.run_id, None)
