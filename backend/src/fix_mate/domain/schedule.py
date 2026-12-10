@@ -33,8 +33,17 @@ class ScheduleContext:
     forced: frozenset[str] = field(default_factory=frozenset)
 
 
+#: 优先级从高到低。数字小的先处理
+PRIORITY_RANK = {"Blocker": 0, "Critical": 1, "Major": 2, "Minor": 3}
+
+
+def priority_rank(defect: Defect) -> int:
+    return PRIORITY_RANK.get(defect.priority, 2)
+
+
 def queue_order(defects: DefectsById, pins: Sequence[str]) -> list[Defect]:
-    """没处理完的缺陷的处理顺序:正在处理的第一,其次是置顶列表(只要还没处理完的),其余按到达顺序(早到的在前)。
+    """没处理完的缺陷的处理顺序:正在处理的第一,其次是置顶列表(只要还没处理完的),
+    其余按优先级(Blocker > Critical > Major > Minor),同一优先级里按到达顺序(早到的在前)。
 
     已处理完的缺陷不在其中。同一时间到达的保持传入时的先后(稳定排序)。
     """
@@ -52,7 +61,7 @@ def queue_order(defects: DefectsById, pins: Sequence[str]) -> list[Defect]:
             add(d)
     for defect_id in pins:
         add(defects.get(defect_id))
-    for d in sorted(undone, key=lambda x: x.created_at):
+    for d in sorted(undone, key=lambda x: (priority_rank(x), x.created_at)):
         add(d)
     return out
 
@@ -124,5 +133,8 @@ def decide(defects: DefectsById, pins: Sequence[str], ctx: ScheduleContext) -> D
         # 暂停的、或者暂停过又被用户点了「继续」的(进度还在),接着做;否则从头开始
         return Decision(start=Start(nxt.id, resume=nxt.state == "paused" or nxt.step is not None))
     if nxt.id in pinned and current.id not in pinned:
+        return Decision(pauses=(Pause(current.id, "preempted", by=nxt.id),))
+    # Blocker 自动让位:正在处理的不是 Blocker、也没置顶(置顶的不被打断),就先让位给它,处理完自动恢复
+    if nxt.priority == "Blocker" and current.priority != "Blocker" and current.id not in pinned:
         return Decision(pauses=(Pause(current.id, "preempted", by=nxt.id),))
     return Decision()

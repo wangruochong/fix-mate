@@ -90,8 +90,8 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
           <Stepper cur={step} paused />
           {defect.pause?.cause === 'preempted' && (
             <Card tone="info">
-              <CardTitle icon={Flame}>给置顶的缺陷让位</CardTitle>
-              <p className="opacity-90">AI 去处理你置顶的缺陷了,已保存这个缺陷的进度。置顶的缺陷处理完后会自动恢复,不需要手动操作。</p>
+              <CardTitle icon={Flame}>给更紧急的缺陷让位</CardTitle>
+              <p className="opacity-90">AI 去处理你置顶的缺陷(或新来的 Blocker 级缺陷)了,已保存这个缺陷的进度。它处理完后会自动恢复,不需要手动操作。</p>
             </Card>
           )}
           {defect.pause?.note && step < 2 && (

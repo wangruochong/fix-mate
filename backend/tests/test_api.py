@@ -45,7 +45,7 @@ async def test_defects_come_in_processing_order_with_their_pin_status(client):
     data = (await client.get("/api/defects")).json()
     undone = [d for d in data if d["state"] in ("queued", "analyzing", "waiting_reply", "paused")]
     assert [d["id"] for d in data[: len(undone)]] == [d["id"] for d in undone]  # 没处理完的排在前面
-    assert [d["id"] for d in undone[:3]] == ["BUG-2476", "BUG-2469", "SUG-1098"]
+    assert [d["id"] for d in undone[:3]] == ["BUG-2476", "BUG-2469", "BUG-2420"]
     pinned = {d["id"] for d in data if d.get("pinned")}
     assert pinned == {"BUG-2476", "BUG-2469"} and all("pinned" not in d for d in data if d["id"] not in pinned)
 

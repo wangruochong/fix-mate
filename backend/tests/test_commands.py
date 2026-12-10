@@ -203,7 +203,7 @@ class TestPinDefect:
         ds = world.commands.defects()
         undone = [d for d in ds if d.is_undone]
         assert [d.id for d in ds[: len(undone)]] == [d.id for d in undone]  # 没处理完的在前面
-        assert [d.id for d in undone[:3]] == ["BUG-2476", "BUG-2469", "SUG-1098"]
+        assert [d.id for d in undone[:3]] == ["BUG-2476", "BUG-2469", "BUG-2420"]
         assert {d.id for d in ds if d.pinned} == {"BUG-2476", "BUG-2469"}
         assert world.commands.defect("BUG-2455").pinned is None
 

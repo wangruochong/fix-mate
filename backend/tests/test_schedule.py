@@ -26,6 +26,22 @@ def preempted(id, **kw):
 
 
 class TestQueueOrder:
+    def test_unpinned_defects_go_by_priority_then_arrival(self):
+        ds = by_id(
+            make_defect("minor-early", priority="Minor", created_at=at(1)),
+            make_defect("major-late", priority="Major", created_at=at(5)),
+            make_defect("blocker-latest", priority="Blocker", created_at=at(9)),
+            make_defect("major-early", priority="Major", created_at=at(2)),
+            make_defect("critical", priority="Critical", created_at=at(7)),
+        )
+        assert ids(queue_order(ds, [])) == ["blocker-latest", "critical", "major-early", "major-late", "minor-early"]
+
+    def test_pins_still_come_before_priority(self):
+        ds = by_id(
+            make_defect("blocker", priority="Blocker"), make_defect("pinned-minor", priority="Minor", created_at=at(5))
+        )
+        assert ids(queue_order(ds, ["pinned-minor"])) == ["pinned-minor", "blocker"]
+
     def test_analyzing_first_then_pins_in_order_then_arrival_order(self):
         ds = by_id(
             make_defect("a", created_at=at(1)),
@@ -57,7 +73,7 @@ class TestQueueOrder:
     def test_seed_data_order(self):
         ds = {d.id: d for d in seed_defects()}
         order = ids(queue_order(ds, seed_pins()))
-        assert order[:3] == ["BUG-2476", "BUG-2469", "SUG-1098"]  # 正在处理的、置顶的、最早到达的
+        assert order[:3] == ["BUG-2476", "BUG-2469", "BUG-2420"]  # 正在处理的、置顶的、其余里优先级最高的(Blocker)
         assert "BUG-2455" not in order  # 已处理的不在队列里
 
 
@@ -178,3 +194,44 @@ class TestDecide:
     def test_seed_needs_no_scheduling_action(self):
         ds = {d.id: d for d in seed_defects()}
         assert decide(ds, seed_pins(), self.ctx) == Decision()
+
+
+class TestBlockerPreempts:
+    """只有 Blocker 到达才自动让位:正在处理的不是 Blocker、也没置顶。"""
+
+    def ctx(self):
+        return ScheduleContext(auto_process=True)
+
+    def test_a_blocker_preempts_a_running_lower_priority_defect(self):
+        ds = by_id(
+            make_defect("run", "analyzing", priority="Minor"), make_defect("b", priority="Blocker", created_at=at(5))
+        )
+        assert decide(ds, [], self.ctx()) == Decision(pauses=(Pause("run", "preempted", by="b"),))
+
+    def test_a_critical_does_not_preempt(self):
+        ds = by_id(
+            make_defect("run", "analyzing", priority="Minor"), make_defect("c", priority="Critical", created_at=at(5))
+        )
+        assert decide(ds, [], self.ctx()) == Decision()
+
+    def test_a_blocker_does_not_preempt_another_blocker(self):
+        ds = by_id(
+            make_defect("run", "analyzing", priority="Blocker"), make_defect("b", priority="Blocker", created_at=at(5))
+        )
+        assert decide(ds, [], self.ctx()) == Decision()
+
+    def test_a_pinned_running_defect_is_not_preempted_by_a_blocker(self):
+        ds = by_id(
+            make_defect("run", "analyzing", priority="Minor"), make_defect("b", priority="Blocker", created_at=at(5))
+        )
+        assert decide(ds, ["run"], self.ctx()) == Decision()
+
+    def test_a_blocker_that_cannot_start_does_not_preempt(self):
+        ds = by_id(
+            make_defect("run", "analyzing", priority="Minor"), make_defect("b", priority="Blocker", created_at=at(5))
+        )
+        assert decide(ds, [], ScheduleContext(auto_process=False)) == Decision()
+
+    def test_the_preempted_one_resumes_after_the_blocker_is_done(self):
+        ds = by_id(preempted("low", priority="Minor"), make_defect("b", "accepted", priority="Blocker"))
+        assert decide(ds, [], self.ctx()).start == Start("low", resume=True)

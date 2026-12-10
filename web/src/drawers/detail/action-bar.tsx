@@ -187,7 +187,7 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
     case 'paused':
       if (defect.pause?.cause === 'preempted') {
         return (
-          <Bar hint="置顶的缺陷处理完后会自动恢复,无需手动操作">
+          <Bar hint="更紧急的缺陷处理完后会自动恢复,无需手动操作">
             <ReevaluateButton defect={defect} />
           </Bar>
         )
