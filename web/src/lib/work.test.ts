@@ -14,7 +14,7 @@ describe('缺陷页辅助', () => {
     expect(rowExtra(d('a', 'paused', { step: 2, pause: { cause: 'user', reason: 'error', at: '' } }))).toBe(' · 停在「修改代码并提交」,处理出错,需要你处理')
     expect(rowExtra(d('a', 'paused', { step: 0, pause: { cause: 'user', reason: 'needs_info', at: '' } }))).toBe(' · 停在「判断是否可修复」,信息不足,需要你补充')
     expect(rowExtra(d('a', 'paused', { step: 2, pause: { cause: 'user', at: '' } }))).toBe(' · 停在「修改代码并提交」,处理出错,需要你处理') // 没有原因的旧数据按出错
-    expect(rowExtra(d('a', 'paused', { pause: { cause: 'preempted', at: '' } }))).toBe(' · 让位给置顶缺陷,稍后自动恢复')
+    expect(rowExtra(d('a', 'paused', { pause: { cause: 'preempted', at: '' } }))).toBe(' · 让位给更紧急的缺陷,稍后自动恢复')
     expect(rowExtra(d('a', 'queued'))).toBe('')
   })
   it('queuePosition 只数会被轮到的缺陷:已处理、等待补充、用户暂停的不占位置', () => {
