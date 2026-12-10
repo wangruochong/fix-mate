@@ -195,7 +195,7 @@ test('AI 会自己推进:处理中的缺陷走完后进入待审核', async ({ p
 })
 
 test('接受流程:7 步完成后缺陷变为已接受', async ({ page }) => {
-  // 接受 AI 刚修好的缺陷(演示数据里的待审核缺陷带的是编造的提交号,真实引擎无法接受它们)
+  // 接受 AI 刚修好的缺陷(演示数据里的待审核缺陷现在也能接受,这里用 AI 刚修好的,更贴近真实)
   const target = row(page, '弱网下订单提交可能重复扣款')
   await expect(target).toContainText('待审核', { timeout: 20_000 })
   await target.click()
@@ -549,7 +549,7 @@ test('待审核详情的快捷键:A / R / S 只打开确认框,不会直接生�
 })
 
 test('接受确认框里按 ⌘↵ 才真正接受', async ({ page }) => {
-  // 接受 AI 刚修好的缺陷(演示数据里的待审核缺陷带的是编造的提交号,真实引擎无法接受它们)
+  // 接受 AI 刚修好的缺陷(演示数据里的待审核缺陷现在也能接受,这里用 AI 刚修好的,更贴近真实)
   const target = row(page, '弱网下订单提交可能重复扣款')
   await expect(target).toContainText('待审核', { timeout: 20_000 })
   await target.click()
@@ -1030,4 +1030,11 @@ test('缺陷在飞书上已不在你的待处理里:自动跳过并说明原因'
   await expect(page.getByText('飞书里这条缺陷已不在你的待处理里')).toBeVisible({ timeout: 20_000 })
   await expect(page.getByText('已被 张三 解决').first()).toBeVisible()
   await expect(page.getByRole('button', { name: '接受并发布' })).toHaveCount(0)
+})
+
+test('演示数据里待审核的缺陷也能完整接受(修复提交是沙盒仓库里真实存在的)', async ({ page }) => {
+  await row(page, '登录页点击「忘记密码」无响应').click()
+  await page.getByRole('button', { name: '接受并发布' }).click()
+  await page.getByRole('button', { name: '确认接受' }).click()
+  await expect(page.getByRole('heading', { name: '已接受并发布' })).toBeVisible({ timeout: 30_000 })
 })

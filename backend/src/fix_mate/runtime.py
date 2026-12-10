@@ -343,7 +343,9 @@ class Runtime:
             poller.start()
         dev = None
         if self._startup.dev and asker is not None:
-            dev = DevTools(self._repo, scheduler, asker, self._dev_feishu, self._clock, self._fake_fixer)
+            dev = DevTools(self._repo, scheduler, asker, self._dev_feishu, self._clock, self._fake_fixer, workspace)
+            await dev.materialize_demo_fixes()  # 演示数据里编造的修复提交,补成沙盒仓库里真实存在的
+            commands.after_seed = dev.materialize_demo_fixes  # 重置演示数据后也要补
         return Engine(scheduler, commands, poller, stack, asker, dev)
 
     async def _build_graph_engine(

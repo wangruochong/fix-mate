@@ -16,6 +16,7 @@ import contextlib
 import logging
 import re
 import uuid
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Literal
 
@@ -100,6 +101,8 @@ class Commands:
         self._clock = clock
         self._accepting: set[str] = set()
         self._tasks: set[asyncio.Task] = set()
+        #: 重置演示数据、灌入新数据之后(开始处理之前)要做的事,开发模式用来补上演示缺陷的真实修复提交
+        self.after_seed: Callable[[], Awaitable[object]] | None = None
         #: 飞书上的变化(被改了、被拿走、被重新打开)。没接飞书时没有,同步就只导入新缺陷
         self._sync = (
             FeishuSync(repo, scheduler, feishu, notifier, bus, lambda: self._accepting) if feishu is not None else None
@@ -711,6 +714,8 @@ class Commands:
             with self._repo.transaction():
                 self._repo.clear_all()
                 apply_seed(self._repo, self._clock.now())
+            if self.after_seed is not None:
+                await self.after_seed()  # 必须在开始处理之前:否则 AI 先开始了,重置要等这一步做完才返回
             self._scheduler.recover_interrupted()  # 演示数据里有「处理中」的缺陷,要让它真正跑起来
             await self._scheduler.reconcile()
 

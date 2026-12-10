@@ -9,6 +9,7 @@ from datetime import timedelta
 from fix_mate.adapters.fakes import ENOUGH_REPLY, INSUFFICIENT_REPLY, FakeCodeFixer, FakeFeishu
 from fix_mate.clock import Clock
 from fix_mate.domain.models import Defect, DefectState
+from fix_mate.engine.external import Workspace
 from fix_mate.services.asker import Asker
 from fix_mate.services.errors import DomainError, NotFound
 from fix_mate.services.scheduler import Scheduler
@@ -34,7 +35,9 @@ class DevTools:
         feishu: FakeFeishu,
         clock: Clock,
         fixer: FakeCodeFixer | None = None,
+        workspace: Workspace | None = None,
     ):
+        self._workspace = workspace
         self._repo = repo
         self._scheduler = scheduler
         self._asker = asker
@@ -42,6 +45,32 @@ class DevTools:
         self._clock = clock
         #: 假的改代码。没有(用的是模拟执行器或真实 Claude)时,出错直接由调度器让它暂停
         self._fixer = fixer
+
+    async def materialize_demo_fixes(self) -> int:
+        """演示数据里的待审核缺陷,修复提交号是编造的(7 位),沙盒仓库里并没有这个提交,接受时 cherry-pick 会失败。
+        这里给它们在沙盒仓库里各补一个真实的分支和提交(一个演示文件),并把缺陷里的提交号换成真的,
+        这样演示数据也能完整走通接受流程。真实提交的哈希是 40 位,已经换过的不会再动。返回处理了几个。"""
+        if self._workspace is None:
+            return 0
+        done = 0
+        for defect in self._repo.all_defects():
+            fix = defect.fix
+            if defect.state != "review" or fix is None or len(fix.commit) >= 40:
+                continue
+            await self._workspace.discard(defect.id)  # 上一次留下的同名分支(重置前的)不能挡路
+            prepared = await self._workspace.prepare(defect.id)
+            folder = prepared.path / "fixmate-demo"
+            folder.mkdir(exist_ok=True)
+            (folder / f"{defect.id}.md").write_text(f"# {defect.id} {defect.title}\n\n演示用的修复提交。\n")
+            finished = await self._workspace.finish(defect.id, f"fix: {defect.id} {defect.title}")
+            self._repo.save_fix_base(defect.id, finished.base_commit)
+            self._repo.save_defect(
+                defect.model_copy(
+                    update={"fix": fix.model_copy(update={"commit": finished.commit, "branch": prepared.branch})}
+                )
+            )
+            done += 1
+        return done
 
     def _pick(self, defect_id: str | None, state: DefectState, none_message: str, wrong_message: str) -> Defect:
         """要操作的缺陷:指定了就用它(状态不对报错),没指定就取第一个处于这个状态的。"""
