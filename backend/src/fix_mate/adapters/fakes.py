@@ -44,6 +44,8 @@ class FakeCodeFixer:
     def __init__(self, *, delay: float = 0.3, speed: float = 1.0, cost: float = FAKE_CALL_COST):
         self._delay = delay / speed
         self._cost = cost
+        #: 和真实的 Claude 一样,返回的是会话的累计费用:同一个会话每调用一次就在原来的基础上加一次
+        self._totals: dict[str, float] = {}
         self._needs_info: set[str] = set()
         self._failing: set[str] = set()
 
@@ -54,6 +56,12 @@ class FakeCodeFixer:
     def fail_next(self, defect_id: str) -> None:
         """这个缺陷的下一次 AI 调用失败一次。"""
         self._failing.add(defect_id)
+
+    def _charge(self, session_id: str) -> float:
+        """这次调用之后,这个会话的累计费用(和真实 Claude 返回的 total_cost_usd 一样是累计的)。"""
+        total = self._totals.get(session_id, 0.0) + self._cost
+        self._totals[session_id] = total
+        return total
 
     def _raise_if_failing(self, defect_id: str) -> None:
         if defect_id in self._failing:
@@ -72,16 +80,19 @@ class FakeCodeFixer:
         on_session: Callable[[str], None] | None = None,
     ) -> Assessment:
         self._raise_if_failing(defect.id)
+        session_id = session_id or f"fake-assess-{uuid.uuid4().hex[:8]}"
         if on_session:  # 和真实的 AI 一样:开始就有会话号,接着判断时沿用上次的
-            on_session(session_id or f"fake-assess-{uuid.uuid4().hex[:8]}")
+            on_session(session_id)
         if interrupt is None:
             await asyncio.sleep(self._delay)
         elif await self._interrupted(interrupt):
-            return Assessment("unfixable", 0, "", self._cost, interrupted=True)
+            return Assessment("unfixable", 0, "", self._charge(session_id), interrupted=True)
         self._raise_if_failing(defect.id)
         repro = _fake_repro(defect)
         if defect.type == "建议":  # 建议类没有确定的代码修改目标
-            return Assessment("unfixable", 70, "这是一条产品体验类建议,没有确定的代码修改目标。", self._cost)
+            return Assessment(
+                "unfixable", 70, "这是一条产品体验类建议,没有确定的代码修改目标。", self._charge(session_id)
+            )
         latest = max(comments, key=lambda c: c.created_at).content.strip() if comments else None
         if defect.id in self._needs_info or latest == INSUFFICIENT_REPLY:
             self._needs_info.discard(defect.id)
@@ -89,11 +100,11 @@ class FakeCodeFixer:
                 "needs_info",
                 40,
                 "描述里没有说明复现的平台和条件,暂时没法定位。",
-                self._cost,
+                self._charge(session_id),
                 questions=("是在 Android 还是 iOS 上出现的?什么机型和系统版本?", "能稳定复现吗?具体的操作步骤是什么?"),
                 repro=Repro(status="unclear", steps=[], note="描述里没有给出触发条件,从代码里也找不到唯一的触发路径。"),
             )
-        return Assessment("fixable", 90, "问题描述明确,可通过修改代码解决。", self._cost, repro=repro)
+        return Assessment("fixable", 90, "问题描述明确,可通过修改代码解决。", self._charge(session_id), repro=repro)
 
     async def fix(
         self,
@@ -119,13 +130,15 @@ class FakeCodeFixer:
                 f.write(f"{defect.id} 的修复,第 {part + 1} 段\n")
             last = part == _FIX_PARTS - 1
             if not last and await self._interrupted(interrupt):  # 每做完一段,检查一次是否被要求停下
-                return FixReport(summary=[], conclusion=[], session_id=session_id, interrupted=True, cost=self._cost)
+                return FixReport(
+                    summary=[], conclusion=[], session_id=session_id, interrupted=True, cost=self._charge(session_id)
+                )
         self._raise_if_failing(defect.id)  # 最后一段做完之后才要求失败的,也不能被漏掉
         return FixReport(
             summary=[[f"修改了 fixmate-demo/{defect.id}.md"], ["补充必要的说明"]],
             conclusion=["已分析根因并完成修复,详见 diff。"],
             session_id=session_id,
-            cost=self._cost,
+            cost=self._charge(session_id),
         )
 
     async def _interrupted(self, interrupt: asyncio.Event) -> bool:

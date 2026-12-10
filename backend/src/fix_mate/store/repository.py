@@ -189,8 +189,9 @@ class Repository:
         )
 
     def delete_session_id(self, key: str) -> None:
-        """键是缺陷编号(修复会话)或 `assess:<编号>`(判断会话),见 engine/external.py 的 assess_session_key。"""
-        self._conn.execute("DELETE FROM fix_sessions WHERE defect_id = ?", (key,))
+        """键是缺陷编号(修复会话)或 `assess:<编号>`(判断会话),见 engine/external.py 的 assess_session_key。
+        会话已花的累计费用(键后面加 `#cost`)跟着一起删。"""
+        self._conn.execute("DELETE FROM fix_sessions WHERE defect_id IN (?, ?)", (key, f"{key}#cost"))
 
     # ---------------------------------------------------------------- 方案的基线提交
 

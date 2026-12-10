@@ -257,3 +257,16 @@ def test_reset_checkpoints_removes_the_database_and_its_side_files(tmp_path):
     reset_checkpoints(tmp_path / "checkpoints.db")
     reset_checkpoints(tmp_path / "checkpoints.db")  # 已经没有了也不报错
     assert list(tmp_path.iterdir()) == []
+
+
+def test_deleting_a_session_also_deletes_its_accumulated_cost(tmp_path):
+    from fix_mate.store.db import open_database
+    from fix_mate.store.repository import Repository
+
+    repo = Repository(open_database(tmp_path / "x.db"))
+    repo.save_session_id("assess:BUG-1", "s1")
+    repo.save_session_id("assess:BUG-1#cost", "0.5")
+    repo.save_session_id("BUG-1", "s2")
+    repo.delete_session_id("assess:BUG-1")
+    assert repo.get_session_id("assess:BUG-1") is None and repo.get_session_id("assess:BUG-1#cost") is None
+    assert repo.get_session_id("BUG-1") == "s2"  # 别的会话不受影响

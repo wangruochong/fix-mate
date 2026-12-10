@@ -117,6 +117,37 @@ class TestNodesReportCost:
             await self.nodes(self.Failing(delay=0), spent).assess({"defect_id": "A"})
         assert spent == [0.3]
 
+    async def test_a_resumed_session_reports_only_what_this_call_added(self):
+        """Claude 返回的是会话累计费用:接着旧会话时只算这次新花的,不能把以前的再算一遍。"""
+        spent: list[float] = []
+        sessions = MemorySessions()
+        fixer = FakeCodeFixer(delay=0)  # 假的也按累计返回:第一次 0.125,第二次 0.25,第三次 0.375
+        nodes = FixNodes(
+            fixer=fixer, workspace=None, sessions=sessions, load_defect=lambda _: make_defect("A"),  # type: ignore[arg-type]
+            repo_dir=None, pause=asyncio.Event(), on_cost=spent.append,
+        )  # fmt: skip
+        await nodes._billed(
+            fixer.assess(make_defect("A"), None, session_id=None, on_session=lambda s: sessions.save("assess:A", s)),
+            "assess:A",
+            False,
+        )  # type: ignore[arg-type]
+        for _ in range(2):
+            session = sessions.get("assess:A")
+            await nodes._billed(fixer.assess(make_defect("A"), None, session_id=session), "assess:A", True)  # type: ignore[arg-type]
+        assert spent == [0.125, 0.125, 0.125]  # 每次只算新增的 0.125,合计 0.375 而不是 0.125 + 0.25 + 0.375
+
+    async def test_a_fresh_session_starts_counting_from_zero_again(self):
+        spent: list[float] = []
+        sessions = MemorySessions()
+        sessions.save("assess:A#cost", "9.0")  # 以前的会话留下的累计值
+        fixer = FakeCodeFixer(delay=0)
+        nodes = FixNodes(
+            fixer=fixer, workspace=None, sessions=sessions, load_defect=lambda _: make_defect("A"),  # type: ignore[arg-type]
+            repo_dir=None, pause=asyncio.Event(), on_cost=spent.append,
+        )  # fmt: skip
+        await nodes._billed(fixer.assess(make_defect("A"), None, session_id=None), "assess:A", False)  # type: ignore[arg-type]
+        assert spent == [0.125]  # 新会话,不减旧的累计值
+
     async def test_a_free_call_reports_nothing(self):
         spent: list[float] = []
         await self.nodes(FakeCodeFixer(delay=0, cost=0), spent).assess({"defect_id": "A"})

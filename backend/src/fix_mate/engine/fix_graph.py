@@ -156,15 +156,27 @@ class FixNodes:
             log.warning("读取 %s 的飞书评论失败:%s", defect_id, e)
             return [], f"飞书评论没能读取({e}),这次判断只依据标题和描述"
 
-    async def _billed[T: Assessment | FixReport](self, call: Awaitable[T]) -> T:
-        """等一次 AI 调用结束,并立刻汇报它的花费。失败的调用也花了钱,同样汇报后再抛出。"""
+    async def _billed[T: Assessment | FixReport](self, call: Awaitable[T], key: str, resumed: bool) -> T:
+        """等一次 AI 调用结束,并立刻汇报它的花费。失败的调用也花了钱,同样汇报后再抛出。
+
+        Claude 返回的 `total_cost_usd` 是**会话的累计费用**:接着旧会话(resume)时,它包含以前所有调用的钱
+        (用真实 Claude 验证过:同一个会话连续调用三次,返回 0.025、0.051、0.086)。所以这次花了多少,
+        要减去上次记下的累计值;累计值存在会话旁边(键加 `#cost`),新会话从 0 算。
+        """
         try:
             result = await call
         except CodeFixerError as e:
-            self._report_cost(e.cost)
+            self._report_cost(self._delta(key, e.cost, resumed))
             raise
-        self._report_cost(result.cost)
+        self._report_cost(self._delta(key, result.cost, resumed))
         return result
+
+    def _delta(self, key: str, total: float, resumed: bool) -> float:
+        cost_key = f"{key}#cost"
+        previous = float(self._sessions.get(cost_key) or 0) if resumed else 0.0
+        if total > 0:
+            self._sessions.save(cost_key, repr(total))
+        return max(total - previous, 0.0)
 
     def _report_notes_used(self, defect: Defect, notes: list[NoteView]) -> None:
         """补充已经交给 AI 了(出错、被打断的调用也算:提示词已经发出去了)。note_views 给的是缺陷上的全部补充。"""
@@ -202,6 +214,7 @@ class FixNodes:
             stale = f"没能取到远端最新代码({e}),这次是基于上次同步的代码判断的"
             warning = f"{warning};{stale}" if warning else stale
         key = assess_session_key(defect.id)
+        session_id = self._sessions.get(key)
         try:
             verdict = await self._billed(
                 self._fixer.assess(
@@ -210,9 +223,11 @@ class FixNodes:
                     comments,
                     notes,
                     interrupt=self._pause,
-                    session_id=self._sessions.get(key),
-                    on_session=lambda session_id: self._sessions.save(key, session_id),
-                )
+                    session_id=session_id,
+                    on_session=lambda new_id: self._sessions.save(key, new_id),
+                ),
+                key,
+                session_id is not None,
             )
         finally:
             self._report_notes_used(defect, notes)
@@ -248,17 +263,20 @@ class FixNodes:
         defect = self._load_defect(state["defect_id"])
         notes = self._notes(defect)
         comments, _ = await self._comments(defect.id)  # 失败时的提示已经在判断那一步写进判断说明了
+        session_id = self._sessions.get(defect.id)
         try:
             report = await self._billed(
                 self._fixer.fix(
                     defect,
                     Path(state["workdir"]),
-                    session_id=self._sessions.get(defect.id),
-                    on_session=lambda session_id: self._sessions.save(defect.id, session_id),
+                    session_id=session_id,
+                    on_session=lambda new_id: self._sessions.save(defect.id, new_id),
                     interrupt=self._pause,
                     comments=comments,
                     notes=notes,
-                )
+                ),
+                defect.id,
+                session_id is not None,
             )
         finally:
             self._report_notes_used(defect, notes)
