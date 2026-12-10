@@ -93,6 +93,8 @@ esac
 if [ "$demo" = 1 ]; then
   export FIXMATE_ENV=dev
   export FIXMATE_DATA_DIR="${FIXMATE_DATA_DIR:-$HOME/.fixmate-demo}"
+  # 演示模式的假 AI 放慢 10 倍(每个缺陷约十几秒,假 Jenkins 约 10 秒),看起来更像真实处理;想要更快或更慢:FIXMATE_STUB_SPEED=1 ./fixmate -d
+  export FIXMATE_STUB_SPEED="${FIXMATE_STUB_SPEED:-0.1}"
 fi
 
 web="$root/web"
