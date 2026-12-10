@@ -520,6 +520,7 @@ class FeishuProject:
             await self._call([*args, "--fields", json.dumps(fields)])
         args = ["workflow", "transition-state", "--project-key", project, "--work-item-id", work_item]
         await self._call([*args, "--transition-id", str(transition)])
+        log.info("已把飞书缺陷 %s 流转到 %s", defect_id, RESOLVED_STATUS)
 
     async def _work_item_status(self, project: str, work_item: str) -> str | None:
         args = ["workitem", "get", "--work-item-id", work_item, "--project-key", project]
@@ -540,6 +541,7 @@ class FeishuProject:
         await self._call(
             ["comment", "add", "--project-key", project, "--work-item-id", work_item, "--content", content]
         )
+        log.info("已在飞书 %s 评论:%s", defect_id, text[:80])
 
     async def current_user_key(self) -> str:
         return await self._current_user()
@@ -559,6 +561,7 @@ class FeishuProject:
         args = ["comment", "add", "--project-key", project, "--work-item-id", work_item, "--content", content]
         result = await self._call(args)
         found = (result.get("comment_id") or result.get("id")) if isinstance(result, dict) else None
+        log.info("已在飞书 %s 发出 @ %s 的评论", defect_id, user.get("name_cn") or user_key)
         return str(found) if found else ""
 
 

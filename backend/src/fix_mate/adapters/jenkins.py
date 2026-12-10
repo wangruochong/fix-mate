@@ -12,6 +12,7 @@
 """
 
 import asyncio
+import logging
 import time
 from collections.abc import Callable
 from urllib.parse import quote
@@ -19,6 +20,8 @@ from urllib.parse import quote
 import httpx
 
 from fix_mate.domain.settings import AppSettings, CheckResult, JenkinsProject
+
+log = logging.getLogger(__name__)
 
 #: 单次请求的超时(秒)。构建本身要多久由 build_timeout 管,这里只是网络请求
 REQUEST_TIMEOUT = 20.0
@@ -96,8 +99,12 @@ class JenkinsClient:
         job = f"{base}{job_path(config.job)}"
 
         queue_url = await self._trigger(base, job, auth, config, commit)
+        log.info("已触发 Jenkins job %s,队列项 %s", config.job, queue_url)
         number = await self._wait_in_queue(base, queue_url, auth, config.job)
-        return await self._wait_for_build(f"{job}/{number}", auth, config.job)
+        log.info("Jenkins job %s 的构建 #%s 已开始", config.job, number)
+        version = await self._wait_for_build(f"{job}/{number}", auth, config.job)
+        log.info("Jenkins job %s 的构建 #%s 成功,版本 %s", config.job, number, version)
+        return version
 
     async def _trigger(self, base: str, job: str, auth: httpx.Auth | None, config: JenkinsProject, commit: str) -> str:
         # 没有配置提交号参数时,job 自己拉最新代码,所有参数用 job 的默认值

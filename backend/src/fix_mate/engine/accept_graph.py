@@ -26,6 +26,7 @@
   提示用户先去检查是否已经生效;用户再点一次,才视为确认,继续执行。
 """
 
+import logging
 from collections.abc import Awaitable, Callable
 from itertools import pairwise
 from typing import TypedDict
@@ -35,6 +36,8 @@ from langgraph.graph.state import CompiledStateGraph
 
 from fix_mate.domain.models import AcceptRecord
 from fix_mate.engine.external import AcceptProgressStore, Feishu, Jenkins, Workspace
+
+log = logging.getLogger(__name__)
 
 #: 7 个步骤的名字,出现在失败提示里。顺序和图里的节点一一对应
 ACCEPT_STEPS = (
@@ -125,6 +128,7 @@ class AcceptNodes:
             return  # 上次已经完成,它的产出(提交号、版本号)都在 record 里,后面的步骤会读到
         self._block_if_ambiguous(defect_id, record, index)
 
+        log.info("接受 %s:开始第 %d 步「%s」", defect_id, index + 1, ACCEPT_STEPS[index])
         record.running, record.acknowledged = index, False
         self._progress.save(defect_id, record)  # 先记下「开始了」:如果在这里崩溃,重启后就知道这一步可能已经生效
 

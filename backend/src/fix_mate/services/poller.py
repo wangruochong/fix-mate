@@ -65,6 +65,8 @@ class FeishuPoller:
             self._record_failure(str(e) or type(e).__name__)
             await self._check_waiting()
             raise
+        if added:
+            log.info("从飞书同步到 %d 条新缺陷", added)
         self._last_sync_at, self._last_error = self._clock(), None
         self._on_status_change()
         await self._check_waiting()

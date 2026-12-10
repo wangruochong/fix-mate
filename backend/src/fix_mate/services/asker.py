@@ -139,6 +139,7 @@ class Asker:
         defect.state = "waiting_reply"
         self._repo.save_defect(defect)
         self._recorder.asked(defect.id, mention_count(defect))
+        log.info("%s 信息不足,已 @ %s 提问(第 %d 轮)", defect.id, name, defect.wait.round)
         if defect.wait.round == 1:
             self._notifier.notify(f"已 @ {name} 请补充信息", f"{defect.id} · {defect.title}", "ask", defect.id)
         else:

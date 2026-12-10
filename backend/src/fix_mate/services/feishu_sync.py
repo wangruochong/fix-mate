@@ -148,6 +148,7 @@ class FeishuSync:
             self._repo.delete_accept_record(defect.id)
             self._repo.delete_fix_base(defect.id)
         self._scheduler.recorder.reopened(defect.id)
+        log.info("已接受的 %s 在飞书上被重新打开,已重新排队", defect.id)
         self._notifier.notify(f"已接受的 {defect.id} 被重新打开", "已重新排队", "new", defect.id)
         return True
 
@@ -182,6 +183,7 @@ class FeishuSync:
             self._repo.save_defect(defect)
             self._repo.delete_fix_base(defect_id)
         self._scheduler.record_resolved(defect)  # 事件、去掉置顶和强制处理
+        log.info("%s 已不在飞书待处理里,自动跳过:%s", defect_id, reason)
         self._notifier.notify(f"{defect_id} 已不在你的待处理里,已自动跳过", reason, "skip", defect_id)
         return True
 

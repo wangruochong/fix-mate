@@ -273,6 +273,7 @@ class Commands:
 
         只有正在处理的缺陷会受影响:打断这一轮、带着补充接着做;其它状态只记录。
         """
+        log.info("用户给 %s 添加补充信息(文字 %d 字,图片 %d 张)", defect_id, len(text), len(images))
         store = self._need_attachments()
         async with self._scheduler.lock:
             defect = self._get_defect(defect_id)
@@ -384,6 +385,7 @@ class Commands:
     async def reject(
         self, defect_id: str, keep_changes: bool, category: RejectCategory, reason: str | None = None
     ) -> None:
+        log.info("用户拒绝 %s(类别 %s,保留修改:%s)", defect_id, category, keep_changes)
         async with self._scheduler.lock:
             defect = self._get_review_defect(defect_id)
             defect.state = "rejected"
@@ -404,6 +406,7 @@ class Commands:
         if label is None:  # 自动跳过专用的类别(ai_unfixable 等)不能由用户提交
             raise DomainError("请选择跳过的原因类别")
         reason = (reason or "").strip() or label  # 没写原因就用类别的显示名,和前端的假后端一致
+        log.info("用户跳过 %s(类别 %s)", defect_id, category)
         async with self._scheduler.lock:
             defect = self._get_defect(defect_id)
             handed_to_user = defect.state == "paused" and defect.pause is not None and defect.pause.cause == "user"
@@ -429,6 +432,7 @@ class Commands:
           4. 状态改回排队中,按既定规则排队(不加强制标记,受自动处理的额度限制)。重新开始时 `step` 为空,
              图从判断开始:判断接着上次的判断会话,建工作目录沿用已有的分支,改代码接着修复会话。
         """
+        log.info("用户对 %s 重新评估", defect_id)
         async with self._scheduler.lock:
             defect = self._get_defect(defect_id)
             if defect.state == "accepted":
@@ -519,9 +523,11 @@ class Commands:
                 self._repo.save_defect(fresh)
                 self._bus.changed()
 
+        log.info("开始接受 %s", defect.id)
         try:
             result = await self._accepter.accept(defect, progress, prefix)
         except AcceptFailed as e:
+            log.warning("接受 %s 在第 %d 步失败:%s", defect.id, e.step + 1, e.message)
             await self._record_accept_failure(defect.id, e.step, e.message)
             return
         except Exception as e:  # 别的执行器抛出的未知错误也要汇报给用户,不能让后台任务悄悄死掉
@@ -529,6 +535,7 @@ class Commands:
             await self._record_accept_failure(defect.id, 0, str(e))
             return
 
+        log.info("接受 %s 完成:OTA %s,提交 %s", defect.id, result.ota, result.commit[:10])
         async with self._scheduler.lock:
             fresh = self._get_defect(defect.id)
             fresh.state = "accepted"

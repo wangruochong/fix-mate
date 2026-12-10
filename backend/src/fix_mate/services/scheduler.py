@@ -286,6 +286,7 @@ class Scheduler:
         self._bus.changed()
 
     async def _apply_result(self, defect: Defect, result: RunResult) -> None:
+        log.info("%s 这次处理的结果:%s", defect.id, type(result).__name__)
         defect.step = None
         match result:
             case Fixed(fix=fix, base_commit=base):
@@ -408,6 +409,7 @@ class Scheduler:
 
     def hand_off(self, defect: Defect, reason: PauseReason, note: str) -> None:
         """系统处理不了,转给用户:暂停并写明原因,不会自动重试,要用户处理后点「继续」。"""
+        log.info("%s 转给用户处理(%s):%s", defect.id, reason, note[:200])
         self._mark_paused(defect, "user", note=note, reason=reason)
 
     def _mark_paused(
@@ -440,6 +442,7 @@ class Scheduler:
         self._repo.save_defect(defect)
         self._run_seq += 1
         self._current = RunRef(defect.id, self._run_seq)
+        log.info("开始处理 %s(%s)", defect.id, "从上次的进度接着做" if start.resume else "从头开始")
         self._runner.start(self._current, snapshot, start.resume, self)
         return True
 
