@@ -766,7 +766,7 @@ class TestOpenReview:
 
 
 class TestReprocess:
-    """重新评估:补充了信息后,从飞书重读最新内容,清掉上次的结论(保留会话、分支、补充、费用),重新排队。"""
+    """重新处理:补充了信息后,从飞书重读最新内容,清掉上次的结论(保留会话、分支、补充、费用),重新排队。"""
 
     @staticmethod
     def with_feishu(world, **updates):
@@ -825,7 +825,7 @@ class TestReprocess:
         """已接受的已经 push 并打了包,不能重来。"""
         self.with_feishu(world)
         assert world.defect("BUG-2455").state == "accepted"
-        with pytest.raises(DomainError, match="已接受的缺陷不能重新评估"):
+        with pytest.raises(DomainError, match="已接受的缺陷不能重新处理"):
             await world.commands.reprocess("BUG-2455")
 
     async def test_a_defect_being_accepted_cannot_be_reevaluated(self, world):
@@ -863,7 +863,7 @@ class TestReprocess:
         assert [n.id for n in d.notes] == [note.id] and d.cost == 1.5 and d.created_at == before.created_at
         assert world.repo.get_session_id("BUG-2481") == "fix-session"
         assert world.repo.get_session_id("assess:BUG-2481") == "assess-session"
-        assert world.pins() == pins and "BUG-2481" not in world.repo.forced_ids()  # 不加强制标记
+        assert world.pins() == pins
 
     async def test_when_the_branch_is_gone_the_fix_session_goes_but_the_assess_session_stays(self, world):
         self.with_feishu(world)
@@ -917,16 +917,15 @@ class TestReprocess:
         await w.commands.pin_defect("c")  # 置顶的会让正在处理的 b 让位
         assert w.order() == ["c", "a", "b"] and w.pins() == ["c"]  # 让位的 b 之后按到达顺序排在 a 后面
 
-    async def test_it_is_subject_to_the_auto_process_limits(self, empty_world):
+    async def test_it_is_forced_so_it_is_not_held_back_by_the_auto_process_switch(self, empty_world):
+        """用户主动点的重新处理,和「继续」一样不受自动处理总开关和每日额度限制(排队顺序仍照常规则)。"""
         w = empty_world
         await arrive(w, "a")
         await w.advance(3)
         assert w.defect("a").state == "review"
         w.settings.auto_process = False
         await w.commands.reprocess("a")
-        assert w.defect("a").state == "queued"  # 自动处理关着:不强制开始
-        await w.commands.pin_defect("a")
-        assert w.defect("a").state == "analyzing"  # 置顶才处理
+        assert w.defect("a").state == "analyzing"  # 自动处理关着也照样开始处理
 
     async def test_repeated_reprocess_events_fold_into_a_fresh_cycle_for_a_non_terminal_defect(self, empty_world):
         w = empty_world
@@ -1173,7 +1172,7 @@ class TestNotes:
         assert world.pins() == ["BUG-2476", "BUG-2469"]  # 顺序没变
 
     async def test_it_continues_even_when_an_earlier_arrival_is_waiting_in_the_queue(self, world):
-        """打断不是让位:刚重新评估的、到达更早的缺陷不能趁机排到前面去。"""
+        """打断不是让位:刚重新处理的、到达更早的缺陷不能趁机排到前面去。"""
         older = make_defect("BUG-1", created_at=NOW - timedelta(days=30))
         await world.commands.add_defects([older])
         assert world.defect("BUG-2476").state == "analyzing" and world.defect("BUG-1").state == "queued"

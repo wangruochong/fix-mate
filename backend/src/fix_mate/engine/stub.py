@@ -114,7 +114,7 @@ class StubExecutor:
 
     async def recheck(self, defect: Defect) -> tuple[str, str | None]:
         await self._wait(RECHECK_DELAY)
-        text = "已结合最新 main(含已合入的相关修改)与缓存结论重新评估:原方案调整为复用已有的校验函数,冲突已消除。"
+        text = "已结合最新 main(含已合入的相关修改)与缓存结论重新处理:原方案调整为复用已有的校验函数,冲突已消除。"
         return text, self._hex(7)
 
     # ---------------------------------------------------------------- 模拟一次处理
@@ -183,4 +183,4 @@ class PlaceholderRechecker:
 
     async def recheck(self, defect: Defect) -> tuple[str, str | None]:
         await asyncio.sleep(RECHECK_DELAY / self._speed)
-        return "已结合最新 main 与缓存结论重新评估,方案没有需要调整的地方。", None
+        return "已结合最新 main 与缓存结论重新处理,方案没有需要调整的地方。", None

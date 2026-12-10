@@ -29,27 +29,27 @@ function Bar({ hint, left, children }: { hint?: React.ReactNode; left?: React.Re
 }
 
 /**
- * 重新评估:结合新的补充信息,保留已有的探索(AI 会话、分支、费用、补充),只丢弃已有结论,回到待处理队列。
+ * 重新处理:结合新的补充信息,保留已有的探索(AI 会话、分支、费用、补充),只丢弃已有结论,回到待处理队列。
  * 待审核时原方案会被替换,所以先弹确认框;其它状态直接做。
  */
-function ReevaluateButton({ defect, compact = false }: { defect: Defect; compact?: boolean }) {
+function ReprocessButton({ defect, compact = false }: { defect: Defect; compact?: boolean }) {
   const openDialog = useUi((s) => s.openDialog)
   // 点了界面立刻按「回到队列」显示(乐观更新);后端读完飞书最新内容后才算成功,失败时由 call 弹出原因并恢复
   const run = () =>
     actions.reprocess(defect.id).then(
-      () => notify.success('已加入待处理队列', '将结合补充信息重新评估'),
+      () => notify.success('已加入待处理队列', '将结合补充信息重新处理'),
       () => {},
     )
   return (
     <Button
       variant="outline"
       size={compact ? 'icon' : 'default'}
-      aria-label="重新评估"
+      aria-label="重新处理"
       title="结合新的补充信息,保留已有的探索,重新判断并处理"
       onClick={() => (defect.state === 'review' ? openDialog({ kind: 'reprocess', defectId: defect.id }) : void run())}
     >
       <RotateCcw />
-      {!compact && '重新评估'}
+      {!compact && '重新处理'}
     </Button>
   )
 }
@@ -114,7 +114,7 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
   const accepting = !!useAccepting(defect)
   const id = defect.id
 
-  // 已跳过、已拒绝:补充信息后(或 AI 判断错了)可以重新评估。已接受的已经 push 并打了包,不能重来
+  // 已跳过、已拒绝:补充信息后(或 AI 判断错了)可以重新处理。已接受的已经 push 并打了包,不能重来
   const canReprocess = defect.state === 'passed' || defect.state === 'rejected'
   // 终态之后,如果还有待审核的缺陷,引导去下一个
   if (isFinal(defect)) {
@@ -124,11 +124,11 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
       <Bar
         hint={
           canReprocess || !r
-            ? '在飞书或上面的「补充信息」里补充后,点「重新评估」,会结合最新内容重新判断,已有的探索会保留'
+            ? '在飞书或上面的「补充信息」里补充后,点「重新处理」,会结合最新内容重新判断,已有的探索会保留'
             : `${r.list ? `「${r.list.name}」里` : ''}还有 ${r.count} 个待审核的缺陷`
         }
       >
-        {canReprocess && <ReevaluateButton defect={defect} />}
+        {canReprocess && <ReprocessButton defect={defect} />}
         {r && (
           <Button onClick={() => openDetail(r.next.id)}>
             下一个待审核
@@ -149,7 +149,7 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
             <>
               <ReviewLinks defectId={id} />
               {/* 待审核的底部栏已经很挤,只放图标 */}
-              <ReevaluateButton defect={defect} compact />
+              <ReprocessButton defect={defect} compact />
             </>
           }
         >
@@ -187,14 +187,17 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
     case 'paused':
       if (defect.pause?.cause === 'preempted') {
         return (
-          <Bar hint="更紧急的缺陷处理完后会自动恢复,无需手动操作">
-            <ReevaluateButton defect={defect} />
-          </Bar>
+          <Bar hint="更紧急的缺陷处理完后会自动恢复,无需手动操作" />
         )
       }
       return (
-        <Bar hint={`你处理好之后点「${continueLabel(defect)}」,它会重新排队,从「${STEPS[defect.step ?? 0]}」接着处理,不会重复已完成的步骤。不想做了可以跳过`}>
-          <ReevaluateButton defect={defect} />
+        <Bar
+          hint={
+            defect.pause?.reason === 'needs_info'
+              ? `补充好之后点「${continueLabel(defect)}」,它会带着你的补充重新判断。不想做了可以跳过`
+              : `点「${continueLabel(defect)}」,它会重新排队,从「${STEPS[defect.step ?? 0]}」接着处理,不会重复已完成的步骤。需要你先处理的问题,详情里有说明。不想做了可以跳过`
+          }
+        >
           <Button variant="outline" onClick={() => openDialog({ kind: 'pass', defectId: id })}>
             <SkipForward />
             跳过
@@ -209,7 +212,6 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
     case 'waiting_reply':
       return (
         <Bar hint="对方回复后会自动继续。等不及可以催一下,或不等了直接用现有信息判断">
-          <ReevaluateButton defect={defect} />
           <Button variant="outline" onClick={() => openDialog({ kind: 'pass', defectId: id })}>
             <SkipForward />
             跳过
@@ -232,14 +234,14 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
     case 'queued':
       return (
         <Bar hint="按处理顺序轮到它时会自动开始,想让它先做可以置顶">
-          <ReevaluateButton defect={defect} />
+          <ReprocessButton defect={defect} />
         </Bar>
       )
 
     case 'analyzing':
       return (
         <Bar hint="正在处理。补充信息后会自动打断当前这一轮,带着补充接着处理">
-          <ReevaluateButton defect={defect} />
+          <ReprocessButton defect={defect} />
         </Bar>
       )
   }

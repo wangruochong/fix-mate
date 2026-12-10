@@ -1,4 +1,4 @@
-import { REEVALUATE_PATCH, type DefectPatch } from '@/lib/optimistic'
+import { REPROCESS_PATCH, type DefectPatch } from '@/lib/optimistic'
 import { notify } from '@/lib/toast'
 import { useOptimistic } from '@/store/optimistic'
 import type { AppKind } from './client'
@@ -64,8 +64,8 @@ export const actions = {
       id,
       patch: { state: 'passed', pause: undefined, outcome: { kind: 'passed', auto: false, category: input.category, reason: input.reason ?? '' } },
     }),
-  /** 重新评估:保留 AI 会话、分支、费用和补充,只丢弃已有结论,回到待处理队列 */
-  reprocess: (id: string) => call(`/defects/${id}/reprocess`, 'POST', undefined, false, { id, patch: REEVALUATE_PATCH }),
+  /** 重新处理:保留 AI 会话、分支、费用和补充,只丢弃已有结论,回到待处理队列 */
+  reprocess: (id: string) => call(`/defects/${id}/reprocess`, 'POST', undefined, false, { id, patch: REPROCESS_PATCH }),
   /** 添加补充信息(文字加图片)。错误由添加框就地显示,所以不弹提示 */
   addNote: async (defectId: string, text: string, files: File[]) => {
     const form = new FormData()

@@ -399,7 +399,7 @@ class Scheduler:
     async def interrupt_and_continue(self, defect: Defect) -> None:
         """打断正在处理的缺陷,保存进度,然后**马上接着做**(有了新的信息要带进去)。
 
-        不能只靠暂停再 reconcile:暂停之后它不再是「正在处理」,若别的缺陷到达得更早(比如刚重新评估的),
+        不能只靠暂停再 reconcile:暂停之后它不再是「正在处理」,若别的缺陷到达得更早(比如刚重新处理的),
         会被排到前面,这次打断就变成了让位。所以暂停完直接从暂停处恢复它。
         """
         await self.pause_now(defect, "preempted")

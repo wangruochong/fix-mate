@@ -82,7 +82,7 @@ export function DetailDrawer() {
               {defect.sourceChanged && (
                 <Card tone="warn">
                   <CardTitle icon={AlertTriangle}>飞书上的内容有更新</CardTitle>
-                  <p className="opacity-90">标题、描述等已经同步到这里,但 AI 之前的结论是基于旧内容得出的。需要的话点「重新评估」,让 AI 按最新内容再判断。</p>
+                  <p className="opacity-90">标题、描述等已经同步到这里,但 AI 之前的结论是基于旧内容得出的。需要的话点「重新处理」,让 AI 按最新内容再判断。</p>
                 </Card>
               )}
 

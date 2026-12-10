@@ -7,9 +7,9 @@
          ──▶ 用 fetch_status 单独确认;确实不在了才自动跳过(类别 gone),停掉 AI,保留补充信息
     2. 列表里的缺陷,飞书上的内容变了(标题、描述、优先级、类型、需求、版本、项目)
          ──▶ 本地同步这些字段;已有结论或正在处理的,标上 `source_changed` 并安静地提示一下。
-             **从不自动重新评估**:要不要重来由用户点「重新评估」决定
+             **从不自动重新处理**:要不要重来由用户点「重新处理」决定
     3. 已接受的缺陷又出现在列表里(被重新打开)
-         ──▶ 用 fetch_status 确认后自动开新的一轮,和重新评估类似,但旧的分支、会话、接受进度都不要了
+         ──▶ 用 fetch_status 确认后自动开新的一轮,和重新处理类似,但旧的分支、会话、接受进度都不要了
              (接受之后代码已经变了)
 
 **为什么要 fetch_status 确认**:「列表里没有」和「列表里有」都可能是暂时的假象。刚接受完、我们自己把缺陷标成已解决,
@@ -111,7 +111,7 @@ class FeishuSync:
             defect.source_changed = True
             self._notifier.notify(
                 f"飞书上更新了 {defect.id} 的内容",
-                f"改了{'、'.join(_FIELD_LABEL[f] for f in content)}。需要的话点「重新评估」",
+                f"改了{'、'.join(_FIELD_LABEL[f] for f in content)}。需要的话点「重新处理」",
                 "warn",
                 defect.id,
                 quiet=True,
@@ -177,7 +177,7 @@ class FeishuSync:
         defect.outcome = Passed(
             auto=True,
             category="gone",
-            reason=f"飞书里这条缺陷已不在你的待处理里:{reason}。已自动跳过。如果它回到你手上,可以点「重新评估」。",
+            reason=f"飞书里这条缺陷已不在你的待处理里:{reason}。已自动跳过。如果它回到你手上,可以点「重新处理」。",
         )
         with self._repo.transaction():
             self._repo.save_defect(defect)

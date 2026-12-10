@@ -198,7 +198,7 @@ function RecheckCard({ defect }: { defect: Defect }) {
         方案可能已过期,需要先复核
       </CardTitle>
       <p className="opacity-90">
-        该方案生成于你审核其它缺陷期间,基于较早的代码。接受前,AI 会结合<b>最新 main</b> 与下方<b>缓存结论</b>重新评估,避免与已合入的修改冲突。
+        该方案生成于你审核其它缺陷期间,基于较早的代码。接受前,AI 会结合<b>最新 main</b> 与下方<b>缓存结论</b>重新处理,避免与已合入的修改冲突。
       </p>
       {defect.cached && (
         <div className="mt-3 rounded-lg border border-dashed bg-panel-2 px-3 py-2.5 text-[13px] text-muted-foreground">

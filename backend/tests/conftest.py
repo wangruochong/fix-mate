@@ -163,7 +163,7 @@ async def build_world(
         bus,
         notifier,
         clock,
-        feishu if commands_feishu else None,  # 接了飞书:重新评估会重读飞书,轮询会处理飞书上的变化
+        feishu if commands_feishu else None,  # 接了飞书:重新处理会重读飞书,轮询会处理飞书上的变化
         asker=asker,
         attachments=store,
     )

@@ -36,9 +36,9 @@ describe('stateLabel:已暂停按原因拆开显示', () => {
     expect(stateLabel({ state: 'queued' })).toBe('排队中')
     expect(stateLabel({ state: 'waiting_reply' })).toBe('等对方回复')
   })
-  it('继续按钮:信息不足是「已补充好,继续」,出错是「已处理好,继续」', () => {
+  it('继续按钮:信息不足是「已补充好,继续」,出错是「重试」', () => {
     expect(continueLabel({ pause: { cause: 'user', reason: 'needs_info', at: '' } })).toBe('已补充好,继续')
-    expect(continueLabel({ pause: { cause: 'user', reason: 'error', at: '' } })).toBe('已处理好,继续')
-    expect(continueLabel({})).toBe('已处理好,继续')
+    expect(continueLabel({ pause: { cause: 'user', reason: 'error', at: '' } })).toBe('重试')
+    expect(continueLabel({})).toBe('重试')
   })
 })

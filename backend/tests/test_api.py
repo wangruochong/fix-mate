@@ -224,7 +224,7 @@ async def test_reprocess_requeues_a_skipped_defect_and_refuses_an_accepted_one(c
     assert defect["state"] in ("queued", "analyzing") and "outcome" not in defect
 
     refused = await client.post("/api/defects/BUG-2455/reprocess")  # 已接受的不能重来
-    assert refused.status_code == 400 and "已接受的缺陷不能重新评估" in refused.json()["message"]
+    assert refused.status_code == 400 and "已接受的缺陷不能重新处理" in refused.json()["message"]
     assert (await client.post("/api/defects/NOPE-1/reprocess")).status_code == 404
 
 

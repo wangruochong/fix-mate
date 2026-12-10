@@ -94,7 +94,7 @@ function DefectRow({ defect: d, index }: { defect: Defect; index?: number }) {
           <span className="font-mono text-xs text-muted-foreground">{d.id}</span>
           <PriorityDot priority={d.priority} />
           <PinTag defect={d} />
-          {d.sourceChanged && <Tag tone="warn" title="飞书上改了这条缺陷的内容(已同步到这里)。需要的话点「重新评估」,让 AI 按最新内容再判断">飞书内容有更新</Tag>}
+          {d.sourceChanged && <Tag tone="warn" title="飞书上改了这条缺陷的内容(已同步到这里)。需要的话点「重新处理」,让 AI 按最新内容再判断">飞书内容有更新</Tag>}
           {d.state === 'review' && d.needsRecheck && <Tag tone="warn" title="方案生成于你审核其它缺陷期间,基于较早的代码,接受前要先复核">方案可能过期</Tag>}
         </div>
         <div className="my-0.5 truncate text-[14.5px] font-semibold">{d.title}</div>

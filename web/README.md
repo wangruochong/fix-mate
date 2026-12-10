@@ -39,10 +39,10 @@ src/
   components/ 通用组件;ui/ 是 shadcn 生成的基础组件
   layout/ pages/ drawers/ dialogs/   外壳、页面、右侧栏、弹窗
     drawers/detail/notes-section.tsx   详情里的「补充信息」卡片(输入框、粘贴/选择图片、已有补充列表);image-preview.tsx 是图片放大预览
-    dialogs/reprocess-dialog.tsx       待审核时「重新评估」的确认框(其它状态直接做,按钮在 action-bar.tsx)
+    dialogs/reprocess-dialog.tsx       待审核时「重新处理」的确认框(其它状态直接做,按钮在 action-bar.tsx)
 e2e/         端到端测试(Playwright):smoke、accept-failure 连演示模式后端,onboarding 连未就绪的后端,no-backend 连不上后端
-              smoke 里覆盖补充信息(文字、选图、粘贴截图、预览、删除、已接受只读)和重新评估(待审核确认框、已跳过直接做)。
-              重新评估要从飞书重读,演示数据里的缺陷不在假飞书里会被拒绝,所以这两条用 /api/dev/feishu-new-defect 造一条新缺陷
+              smoke 里覆盖补充信息(文字、选图、粘贴截图、预览、删除、已接受只读)和重新处理(待审核确认框、已跳过直接做)。
+              重新处理要从飞书重读,演示数据里的缺陷不在假飞书里会被拒绝,所以这两条用 /api/dev/feishu-new-defect 造一条新缺陷
 ```
 
 ## 数据约定(`src/types/*`)
@@ -71,7 +71,7 @@ e2e/         端到端测试(Playwright):smoke、accept-failure 连演示模式�
 | POST | `/api/defects/:id/continue` | 等待补充时不等了,用现有信息重新判断 |
 | POST | `/api/defects/:id/nudge` | 等待补充时催一下:再 @ 一次,不增加轮次,24 小时内限一次 |
 | POST | `/api/defects/:id/recheck` `accept` | 复核、接受(`accept` 带 `{prefix}`) |
-| POST | `/api/defects/:id/reject` `pass` `reprocess` | 拒绝 `{keepChanges, category, reason?}`、跳过 `{category, reason?}`(**category 必填**,类别见 `types/defect.ts`)、重新评估(除已接受外都可以,保留会话/分支/费用/补充,只丢结论,回到队列) |
+| POST | `/api/defects/:id/reject` `pass` `reprocess` | 拒绝 `{keepChanges, category, reason?}`、跳过 `{category, reason?}`(**category 必填**,类别见 `types/defect.ts`)、重新处理(除已接受外都可以,保留会话/分支/费用/补充,只丢结论,回到队列) |
 | POST | `/api/defects/:id/notes` | 添加补充信息(multipart:`text` + 多个 `images`,至多 5 张、每张 ≤5MB);已接受的拒绝。`DELETE .../notes/:noteId` 删除;`GET .../notes/:noteId/images/:name` 取图 |
 | POST | `/api/defects/:id/open-review` `open-editor` | 用外部 git 客户端 / 代码编辑器打开审核目录 |
 | GET | `/api/stats` | 统计页数据 `?range=7d\|30d\|90d\|all&version=…`,后端按口径汇总后返回 `Stats`(`types/stats.ts`,口径见设计文档 7.5) |

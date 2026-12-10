@@ -22,8 +22,8 @@ export function stateLabel(d: Pick<Defect, 'state' | 'pause'>) {
   return d.pause?.reason === 'needs_info' ? '信息不足' : '处理出错'
 }
 
-/** 转给你的缺陷,「继续」按钮的文字:信息不足是去补充信息,出错是去处理问题。 */
-export const continueLabel = (d: Pick<Defect, 'pause'>) => (d.pause?.reason === 'needs_info' ? '已补充好,继续' : '已处理好,继续')
+/** 转给你的缺陷,继续按钮的文字:信息不足是补充好之后继续,出错就是重试(从停下的那一步接着做)。 */
+export const continueLabel = (d: Pick<Defect, 'pause'>) => (d.pause?.reason === 'needs_info' ? '已补充好,继续' : '重试')
 
 /** 拒绝方案时可选的原因类别(顺序即界面顺序)。前两个故意分开:没解决问题是 AI 能力的问题,误解了描述是输入的问题,改进办法不同。 */
 export const REJECT_CATEGORIES: { key: RejectCategory; label: string; hint: string }[] = [

@@ -425,7 +425,7 @@ def assess_prompt(defect: Defect, comments: Sequence[DefectComment] = (), notes:
     )
 
 
-REASSESS_PROMPT = "有新的补充信息或评论,代码可能已经更新。请结合你之前的探索重新评估这个缺陷,不必重复已经看过的内容。"
+REASSESS_PROMPT = "有新的补充信息或评论,代码可能已经更新。请结合你之前的探索重新处理这个缺陷,不必重复已经看过的内容。"
 
 
 def reassess_prompt(defect: Defect, comments: Sequence[DefectComment] = (), notes: Sequence[NoteView] = ()) -> str:

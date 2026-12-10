@@ -82,7 +82,7 @@ function Composer({ defect }: { defect: Defect }) {
     defect.state === 'analyzing'
       ? '添加后会打断当前这一轮,带着补充接着处理'
       : ['review', 'passed', 'rejected'].includes(defect.state)
-        ? '点「重新评估」后才会用上这条补充'
+        ? '点「重新处理」后才会用上这条补充'
         : ''
 
   return (
@@ -166,7 +166,7 @@ function NoteItem({ defect, note, readOnly, onPreview }: { defect: Defect; note:
               已参考
             </Tag>
           ) : (
-            <Tag tone="warn" title="AI 还没有带上这条补充,下次处理或「重新评估」时才会用上">
+            <Tag tone="warn" title="AI 还没有带上这条补充,下次处理或「重新处理」时才会用上">
               还没参考
             </Tag>
           )}

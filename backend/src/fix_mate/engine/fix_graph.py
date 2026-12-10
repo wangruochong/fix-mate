@@ -200,8 +200,8 @@ class FixNodes:
     async def assess(self, state: FixState) -> FixState:
         """判断缺陷能不能靠改代码解决。只读,不修改任何东西。
 
-        重跑(被打断后恢复、重新评估):接着上次的判断会话,AI 记得读过的代码,只需要告诉它有什么新信息。
-        判断完成后会话也**不清掉**,之后重新评估时还要用。被打断时抛出 PauseRequested。
+        重跑(被打断后恢复、重新处理):接着上次的判断会话,AI 记得读过的代码,只需要告诉它有什么新信息。
+        判断完成后会话也**不清掉**,之后重新处理时还要用。被打断时抛出 PauseRequested。
         """
         self._stop_if_pause_requested()
         defect = self._load_defect(state["defect_id"])

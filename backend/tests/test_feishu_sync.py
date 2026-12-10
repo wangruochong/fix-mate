@@ -108,11 +108,11 @@ class TestContentEdits:
         await sync(sw)
         d = sw.defect("BUG-1")
         assert d.description == "新的描述" and d.source_changed is True
-        assert d.state == "review" and d.fix is not None  # 不自动重新评估:方案原样保留
+        assert d.state == "review" and d.fix is not None  # 不自动重新处理:方案原样保留
         assert events(sw, "reprocessed") == [] and sw.executor.started == ["BUG-1"]
         [t] = toasts(queue)
         assert (t.kind, t.quiet, t.system, t.defect_id) == ("warn", True, None, "BUG-1")
-        assert t.title == "飞书上更新了 BUG-1 的内容" and "重新评估" in t.body and "描述" in t.body
+        assert t.title == "飞书上更新了 BUG-1 的内容" and "重新处理" in t.body and "描述" in t.body
         assert all("飞书上更新了" not in n.title for n in sw.notifications())  # 安静:不进通知列表
 
     @pytest.mark.parametrize("field", ["title", "description", "requirement", "type"])
@@ -225,7 +225,7 @@ class TestGone:
         assert d.state == "passed" and d.step is None and d.pause is None and d.fix is None
         assert isinstance(d.outcome, Passed) and (d.outcome.auto, d.outcome.category) == (True, "gone")
         assert d.outcome.reason == (
-            f"飞书里这条缺陷已不在你的待处理里:{GONE}。已自动跳过。如果它回到你手上,可以点「重新评估」。"
+            f"飞书里这条缺陷已不在你的待处理里:{GONE}。已自动跳过。如果它回到你手上,可以点「重新处理」。"
         )
         assert [n.text for n in d.notes] == ["我的补充"]  # 补充信息保留
         assert sw.repo.get_session_id("BUG-1") is None and sw.repo.get_session_id("assess:BUG-1") is None

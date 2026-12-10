@@ -464,7 +464,7 @@ test('AI 修复出错:转给你(进「需要你处理」),不会自动重试;处
   await expect(target).toContainText('处理出错') // 按原因显示,不是笼统的「已暂停」
   await expect(target).toContainText('需要你处理')
   await expect(target.getByTitle('处理顺序')).toHaveCount(0) // 轮不到它,所以没有处理顺序
-  await target.getByTitle('已处理好,继续:重新排队').click()
+  await target.getByTitle('重试:重新排队').click()
   await expect(group(page, '需要你处理').getByText('弱网下订单提交可能重复扣款')).toHaveCount(0) // 继续后重新排队
 })
 
@@ -612,10 +612,10 @@ test('费用:顶部显示今天花了多少钱,详情里显示这个缺陷花了
   await expect(page.getByText('花费 $0.42')).toBeVisible()
 })
 
-test('转给你的缺陷,详情底部有「跳过」和「已处理好,继续」', async ({ page }) => {
+test('转给你的缺陷,详情底部有「跳过」和「重试」', async ({ page }) => {
   await row(page, '补充登录模块的单元测试').click()
   const bar = page.locator('.flex-none.border-t')
-  await expect(bar.getByRole('button', { name: '已处理好,继续' })).toBeVisible()
+  await expect(bar.getByRole('button', { name: '重试' })).toBeVisible()
   await expect(bar.getByRole('button', { name: '跳过' })).toBeVisible()
   // 真实后端只允许跳过待审核的缺陷,转给你的缺陷点「跳过」会被拒绝,所以这里只检查按钮在;跳过流程见「跳过必须选原因类别」
 })
@@ -826,7 +826,7 @@ test('300 条缺陷:搜索和编辑清单仍然流畅', async ({ page }) => {
   expect(Date.now() - start, '全选 300+ 条应在 2 秒内完成').toBeLessThan(2000)
 })
 
-// ---- 补充信息与重新评估 ----
+// ---- 补充信息与重新处理 ----
 
 const noteBox = (page: Page) => page.getByRole('textbox', { name: '补充信息' })
 const addButton = (page: Page) => page.getByRole('button', { name: '添加', exact: true })
@@ -840,7 +840,7 @@ test('补充信息:添加一条文字,出现在列表里,输入框清空', async
   await expect(page.getByText('复现时需要先退出登录')).toBeVisible()
   await expect(page.getByText('还没参考')).toBeVisible()
   await expect(noteBox(page)).toHaveValue('')
-  await expect(page.getByText('点「重新评估」后才会用上这条补充')).toBeVisible() // 待审核时的提示
+  await expect(page.getByText('点「重新处理」后才会用上这条补充')).toBeVisible() // 待审核时的提示
 })
 
 test('补充信息:⌘/Ctrl+Enter 提交', async ({ page }) => {
@@ -912,11 +912,11 @@ test('补充信息:已接受的缺陷只读,没有输入框和删除按钮', asy
   await page.locator('#row-BUG-2455').click()
   await expect(page.getByText('只保存在本机')).toBeVisible()
   await expect(noteBox(page)).toHaveCount(0)
-  await expect(page.getByRole('button', { name: '重新评估' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '重新处理' })).toHaveCount(0)
 })
 
 /**
- * 重新评估要从飞书重读最新内容,而演示数据里的缺陷不在假飞书里(会被拒绝),
+ * 重新处理要从飞书重读最新内容,而演示数据里的缺陷不在假飞书里(会被拒绝),
  * 所以这里让假飞书来一条新缺陷,同步进来并立即处理,等它出方案进入待审核。
  */
 async function newFeishuDefectInReview(page: Page) {
@@ -933,30 +933,30 @@ async function newFeishuDefectInReview(page: Page) {
   return defect
 }
 
-test('重新评估:待审核时先确认;取消什么都不变,确认后缺陷回到队列,补充保留', async ({ page }) => {
+test('重新处理:待审核时先确认;取消什么都不变,确认后缺陷回到队列,补充保留', async ({ page }) => {
   await newFeishuDefectInReview(page)
   await noteBox(page).fill('保留我')
   await addButton(page).click()
   await expect(page.getByText('保留我')).toBeVisible()
-  await page.getByRole('button', { name: '重新评估' }).click()
-  await expect(page.getByRole('button', { name: '确认重新评估' })).toBeVisible()
+  await page.getByRole('button', { name: '重新处理' }).click()
+  await expect(page.getByRole('button', { name: '确认重新处理' })).toBeVisible()
   await page.getByRole('button', { name: '取消' }).click()
   await expect(page.getByRole('button', { name: '接受并发布' })).toBeVisible() // 取消后什么都没变
-  await page.getByRole('button', { name: '重新评估' }).click()
-  await page.getByRole('button', { name: '确认重新评估' }).click()
+  await page.getByRole('button', { name: '重新处理' }).click()
+  await page.getByRole('button', { name: '确认重新处理' }).click()
   await expect(page.getByText('已加入待处理队列')).toBeVisible()
   await expect(page.getByRole('button', { name: '接受并发布' })).toHaveCount(0) // 不再是待审核(回到队列或处理中)
   await expect(page.getByText('保留我')).toBeVisible()
 })
 
-test('重新评估:已跳过的缺陷直接重新评估,不弹确认框', async ({ page }) => {
+test('重新处理:已跳过的缺陷直接重新处理,不弹确认框', async ({ page }) => {
   await newFeishuDefectInReview(page)
   await page.getByRole('button', { name: '跳过', exact: true }).click()
   await page.getByRole('radio', { name: '稍后处理' }).click()
   await page.getByRole('button', { name: '确认跳过' }).click()
   await expect(page.getByText('已跳过').first()).toBeVisible()
-  await page.getByRole('button', { name: '重新评估' }).click()
-  await expect(page.getByRole('button', { name: '确认重新评估' })).toHaveCount(0)
+  await page.getByRole('button', { name: '重新处理' }).click()
+  await expect(page.getByRole('button', { name: '确认重新处理' })).toHaveCount(0)
   await expect(page.getByText('已加入待处理队列')).toBeVisible()
   await expect(page.getByText('已有的探索会保留')).toHaveCount(0) // 终态底部栏的提示消失:不再是已跳过
 })
@@ -987,13 +987,13 @@ test('接受中的缺陷:转到后台后列表和详情都有「接受中」标�
   await expect(page.getByText('接受中')).toHaveCount(0) // 已接受,标识消失(已处理组默认折叠,所以不看那一行)
 })
 
-test('飞书上改了缺陷内容:同步到本地并标出「飞书内容有更新」,不自动重新评估', async ({ page }) => {
+test('飞书上改了缺陷内容:同步到本地并标出「飞书内容有更新」,不自动重新处理', async ({ page }) => {
   await page.evaluate(() =>
     fetch('/api/dev/feishu-edit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: 'BUG-2481', description: '飞书上新改的描述' }) }),
   )
   const target = row(page, '登录页点击「忘记密码」无响应')
   await expect(target).toContainText('飞书内容有更新', { timeout: 20_000 })
-  await expect(target).toContainText('待审核') // 状态不变,没有被自动重新评估
+  await expect(target).toContainText('待审核') // 状态不变,没有被自动重新处理
   await target.click()
   await expect(page.getByText('飞书上的内容有更新')).toBeVisible()
   await expect(page.getByText('飞书上新改的描述')).toBeVisible()

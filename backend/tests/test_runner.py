@@ -573,7 +573,7 @@ class TestNotes:
 
 
 class TestReevaluate:
-    """重新评估(runner.reset + 以 resume=False 重新开始):丢弃结论,保留判断会话、分支和修复会话。"""
+    """重新处理(runner.reset + 以 resume=False 重新开始):丢弃结论,保留判断会话、分支和修复会话。"""
 
     async def test_it_assesses_in_the_old_session_reuses_the_branch_and_continues_the_fix_session(self, repos):
         sessions, checkpointer, fixer = MemorySessions(), InMemorySaver(), SpyFixer()
