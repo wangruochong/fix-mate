@@ -140,6 +140,23 @@ class TestPinDefect:
         titles = [n.title for n in w.notifications()]
         assert "Blocker 级别的 BUG-BLOCK 马上处理" in titles and not any(t.startswith("置顶的") for t in titles)
 
+    async def test_the_ui_is_told_before_the_running_one_finishes_giving_way(self, empty_world):
+        """让位要等正在处理的停下(可能十几秒):新来的缺陷不能等到那时才出现在列表里。"""
+        w = empty_world
+        a, *_ = await three(w)
+        changes: list[int] = []
+        seen_when_pausing: list[int] = []
+        real_changed, real_pause = w.bus.changed, w.executor.pause
+        w.bus.changed = lambda: (changes.append(1), real_changed())[1]
+
+        async def pause(run):
+            seen_when_pausing.append(len(changes))  # 开始等它停下时,前端应该已经被通知过
+            await real_pause(run)
+
+        w.executor.pause = pause
+        await w.commands.add_defects([make_defect("BUG-BLOCK", priority="Blocker", created_at=NOW + timedelta(days=1))])
+        assert seen_when_pausing and seen_when_pausing[0] > 0 and w.defect(a).state == "paused"
+
     async def test_the_one_that_gave_way_resumes_from_its_step_when_the_pinned_one_is_done(self, empty_world):
         w = empty_world
         a, b, _ = await three(w)

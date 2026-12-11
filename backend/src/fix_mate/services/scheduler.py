@@ -375,6 +375,8 @@ class Scheduler:
             pins = self._repo.pin_ids()
             decision = decide(defects, pins, self._context())
             if decision.pauses:
+                # 让正在处理的停下最多要等十几秒:先通知前端,新来的缺陷(比如 Blocker)马上就能在列表里看到,不用等到停完
+                self._bus.changed()
                 for pause in decision.pauses:
                     await self.pause_now(defects[pause.defect_id], pause.cause)
                     if pause.by:
