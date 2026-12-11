@@ -36,21 +36,24 @@ function Bar({ hint, left, children }: { hint?: React.ReactNode; left?: React.Re
 function ReprocessButton({ defect, compact = false }: { defect: Defect; compact?: boolean }) {
   const openDialog = useUi((s) => s.openDialog)
   // 点了界面立刻按「回到队列」显示(乐观更新);后端读完飞书最新内容后才算成功,失败时由 call 弹出原因并恢复
+  // 排队中的缺陷还没处理过,谈不上「重新」:这个按钮是「现在就开始」(不受自动处理开关和额度限制,排进处理顺序,不打断正在处理的)
+  const queued = defect.state === 'queued'
+  const label = queued ? '开始处理' : '重新处理'
   const run = () =>
     actions.reprocess(defect.id).then(
-      () => notify.success('已加入待处理队列', '将结合补充信息重新处理'),
+      () => notify.success('已加入待处理队列', queued ? '轮到它时开始处理' : '将结合补充信息重新处理'),
       () => {},
     )
   return (
     <Button
       variant="outline"
       size={compact ? 'icon' : 'default'}
-      aria-label="重新处理"
-      title="结合新的补充信息,保留已有的探索,重新判断并处理"
+      aria-label={label}
+      title={queued ? '不等自动处理:排进处理顺序,轮到它就开始(不受自动处理开关和每日额度限制,不打断正在处理的)' : '结合新的补充信息,保留已有的探索,重新判断并处理'}
       onClick={() => (defect.state === 'review' ? openDialog({ kind: 'reprocess', defectId: defect.id }) : void run())}
     >
-      <RotateCcw />
-      {!compact && '重新处理'}
+      {queued ? <Play /> : <RotateCcw />}
+      {!compact && label}
     </Button>
   )
 }
@@ -242,7 +245,13 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
 
     case 'queued':
       return (
-        <Bar hint="按处理顺序轮到它时会自动开始,想让它先做可以置顶">
+        <Bar
+          hint={
+            autoOn
+              ? '按处理顺序轮到它时会自动开始,想让它先做可以置顶'
+              : '自动处理已关闭,不会自动开始。点「开始处理」让它排进处理顺序,或置顶它、点右上角的「立即处理」'
+          }
+        >
           <ReprocessButton defect={defect} />
         </Bar>
       )
