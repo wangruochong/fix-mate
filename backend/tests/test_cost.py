@@ -106,6 +106,26 @@ class TestNodesReportCost:
         result = await nodes.assess({"defect_id": "A"})
         assert "没能取到远端最新代码(网络不通)" in result["judge"]
 
+    async def test_a_pause_that_arrives_during_the_slow_preparation_stops_before_the_ai_starts(self):
+        """取代码、取评论这些准备工作可能要很久;期间收到的暂停要在启动 AI 之前响应。"""
+        from fix_mate.engine.fix_graph import PauseRequested
+
+        pause = asyncio.Event()
+
+        class Slow:
+            async def checkout_for_assess(self):
+                pause.set()  # 准备期间用户加了补充,要求暂停
+                return None
+
+        spent: list[float] = []
+        nodes = FixNodes(
+            fixer=FakeCodeFixer(delay=0), workspace=Slow(), sessions=MemorySessions(), load_defect=lambda _: make_defect("A"),  # type: ignore[arg-type]
+            repo_dir=None, pause=pause, on_cost=spent.append,
+        )  # fmt: skip
+        with pytest.raises(PauseRequested):
+            await nodes.assess({"defect_id": "A"})
+        assert spent == []  # AI 根本没有启动
+
     async def test_assess_reports_its_cost(self):
         spent: list[float] = []
         await self.nodes(FakeCodeFixer(delay=0), spent).assess({"defect_id": "A"})

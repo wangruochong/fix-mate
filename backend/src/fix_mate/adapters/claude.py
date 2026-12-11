@@ -9,6 +9,7 @@
 """
 
 import asyncio
+import logging
 import re
 from collections.abc import Callable, Sequence
 from contextlib import AbstractAsyncContextManager
@@ -21,6 +22,8 @@ from fix_mate.adapters.claude_guard import EDIT_TOOLS, READ_TOOLS, make_guard_ho
 from fix_mate.domain.models import BoldSegment, CodeSegment, Defect, DefectComment, Repro, RichText
 from fix_mate.domain.questions import GENERIC_QUESTION, sanitize_questions
 from fix_mate.engine.external import Assessment, CodeFixerError, FixReport, NoteView, SourceMedia
+
+log = logging.getLogger(__name__)
 
 #: 这些工具即使被别处误开启也一律禁用(第二道保险,第一道是 tools= 只开放读写文件)
 _DISABLED_TOOLS = ["Bash", "WebFetch", "WebSearch", "Agent", "Task", "NotebookEdit"]
@@ -247,7 +250,9 @@ class ClaudeCodeFixer:
                     assert interrupt is not None
                     await interrupt.wait()
                     interrupted = True
+                    log.info("已要求 AI 停下(等它汇报结果)")
                     await client.interrupt()
+                    log.info("AI 已确认收到停下的要求")
 
                 watcher = asyncio.create_task(watch()) if interrupt else None
                 try:

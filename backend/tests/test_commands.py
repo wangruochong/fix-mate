@@ -1159,6 +1159,22 @@ class TestNotes:
         world.executor.pause, world.executor.start = pause, start
         return calls
 
+    async def test_adding_a_note_returns_before_the_interrupt_finishes(self, world):
+        """打断要等 AI 停下(最多 30 秒),添加补充不能跟着等:补充存好就返回。"""
+        release = asyncio.Event()
+        real_pause = world.executor.pause
+
+        async def slow_pause(run):
+            await release.wait()
+            await real_pause(run)
+
+        world.executor.pause = slow_pause
+        note = await asyncio.wait_for(world.commands.add_note("BUG-2476", "补充", []), 1)
+        assert [n.id for n in world.defect("BUG-2476").notes] == [note.id]
+        release.set()
+        await world.settle()
+        assert world.defect("BUG-2476").state == "analyzing"
+
     async def test_a_note_on_the_running_defect_interrupts_it_and_continues_it_at_once(self, world):
         calls = self.spy_runs(world)
         before = world.defect("BUG-2476")
@@ -1178,6 +1194,7 @@ class TestNotes:
         assert world.defect("BUG-2476").state == "analyzing" and world.defect("BUG-1").state == "queued"
         calls = self.spy_runs(world)
         await world.commands.add_note("BUG-2476", "补充", [])
+        await world.settle()
         assert world.defect("BUG-2476").state == "analyzing" and world.defect("BUG-1").state == "queued"
         assert calls[-1] == ("start", "BUG-2476", True)
 
@@ -1193,6 +1210,7 @@ class TestNotes:
         run = world.scheduler._current
         world.scheduler.finished(run, Failed("x"))  # 执行器刚汇报了结果,调度器还没来得及处理
         await world.commands.add_note("BUG-2476", "补充", [])
+        await world.settle()
         d = world.defect("BUG-2476")
         assert d.state == "paused" and d.pause.cause == "user" and "处理出错" in d.pause.note  # 按已有结果处理
 

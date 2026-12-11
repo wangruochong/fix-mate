@@ -294,12 +294,22 @@ class Commands:
                 store.delete_note(defect_id, note_id)  # 没存成,图片不留孤儿文件
                 raise
             if defect.state == "analyzing":
-                # 正在处理:打断当前这一轮并马上接着做(保留已有的结论、会话和修改),让补充立刻带进去
+                # 正在处理:补充已经存好,立刻返回。打断这一轮(最多要等 AI 停下 30 秒)放到后台做,不让用户干等
+                self._spawn(self._interrupt_for_note(defect_id))
+            self._bus.changed()  # 其它状态只记录:排队中的下次处理自带,待审核、已跳过、已拒绝的点「重新处理」才生效
+            return note
+
+    async def _interrupt_for_note(self, defect_id: str) -> None:
+        """打断正在处理的缺陷并马上接着做,让刚加的补充带进去(保留已有的结论、会话和修改)。"""
+        try:
+            async with self._scheduler.lock:
+                defect = self._repo.get_defect(defect_id)
+                if defect is None or defect.state != "analyzing":  # 等锁期间已经处理完或被别的操作改了,补充只记录
+                    return
                 await self._scheduler.interrupt_and_continue(defect)
                 await self._scheduler.reconcile()
-            else:  # 其它状态只记录:排队中的下次处理自带,待审核、已跳过、已拒绝的点「重新处理」才生效
-                self._bus.changed()
-            return note
+        except Exception:
+            log.exception("为 %s 的补充信息打断处理失败", defect_id)
 
     async def delete_note(self, defect_id: str, note_id: str) -> None:
         """删除一条补充和它的图片。补充不能编辑,写错了删掉重加。"""

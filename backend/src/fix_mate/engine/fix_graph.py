@@ -238,6 +238,7 @@ class FixNodes:
         except GitError as e:  # 取不到最新(比如断网):用上次同步的代码,并说清楚,不能悄悄用旧的
             stale = f"没能取到远端最新代码({e}),这次是基于上次同步的代码判断的"
             warning = f"{warning};{stale}" if warning else stale
+        self._stop_if_pause_requested()  # 上面取评论、图片、代码都可能很慢,期间收到的暂停在这里响应,不再启动 AI
         key = assess_session_key(defect.id)
         session_id = self._sessions.get(key)
         try:
@@ -290,6 +291,7 @@ class FixNodes:
         notes = self._notes(defect)
         comments, _ = await self._comments(defect.id)  # 失败时的提示已经在判断那一步写进判断说明了
         media, _ = await self._media(defect)  # 同上;图片已缓存,这次不会重复下载
+        self._stop_if_pause_requested()  # 同上:取评论和图片期间收到的暂停,不要再去启动 AI
         session_id = self._sessions.get(defect.id)
         try:
             report = await self._billed(

@@ -88,7 +88,8 @@ class World:
             await self.settle()
 
     async def settle(self) -> None:
-        """等执行器的回调和调度都处理完。"""
+        """等命令的后台任务(比如补充信息引起的打断)、执行器的回调和调度都处理完。"""
+        await asyncio.gather(*list(self.commands._tasks))
         for _ in range(4):
             for _ in range(10):
                 await asyncio.sleep(0)

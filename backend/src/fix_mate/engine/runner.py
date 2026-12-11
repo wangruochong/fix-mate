@@ -18,6 +18,7 @@
 import asyncio
 import contextlib
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -91,8 +92,10 @@ class GraphRunner:
         if active is None:  # 这次处理已经结束了
             return
         active.pause_signal.set()
+        started = time.monotonic()
         try:
             await asyncio.wait_for(asyncio.shield(active.task), self._pause_timeout)
+            log.info("%s 已按要求停下,用了 %.1f 秒", run.defect_id, time.monotonic() - started)
         except TimeoutError:
             log.warning("%s 在 %ss 内没有停下,强制取消", run.defect_id, self._pause_timeout)
             active.task.cancel()
