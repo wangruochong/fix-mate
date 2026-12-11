@@ -378,8 +378,11 @@ class Scheduler:
                 for pause in decision.pauses:
                     await self.pause_now(defects[pause.defect_id], pause.cause)
                     if pause.by:
+                        why = (
+                            "置顶的" if pause.by in pins else f"{defects[pause.by].priority} 级别的"
+                        )  # 否则是 Blocker 让位
                         self._notifier.notify(
-                            f"置顶的 {pause.by} 马上处理",
+                            f"{why} {pause.by} 马上处理",
                             f"{pause.defect_id} 已暂停并保存进度,稍后自动恢复",
                             "warn",
                             pause.by,

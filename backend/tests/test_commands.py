@@ -131,6 +131,15 @@ class TestPinDefect:
         assert w.order() == [c, a, b]
         assert any(n.title == f"置顶的 {c} 马上处理" and a in n.body for n in w.notifications())
 
+    async def test_a_blocker_arriving_says_it_is_a_blocker_not_a_pinned_one(self, empty_world):
+        w = empty_world
+        a, *_ = await three(w)
+        await w.commands.add_defects([make_defect("BUG-BLOCK", priority="Blocker", created_at=NOW + timedelta(days=1))])
+        await w.settle()
+        assert w.defect(a).state == "paused" and w.defect("BUG-BLOCK").state == "analyzing"
+        titles = [n.title for n in w.notifications()]
+        assert "Blocker 级别的 BUG-BLOCK 马上处理" in titles and not any(t.startswith("置顶的") for t in titles)
+
     async def test_the_one_that_gave_way_resumes_from_its_step_when_the_pinned_one_is_done(self, empty_world):
         w = empty_world
         a, b, _ = await three(w)
