@@ -712,7 +712,7 @@ class Commands:
         else:
             self._notifier.notify(
                 "收到新缺陷 · 自动处理已关闭",
-                f"{body} · 置顶或点「继续」才会处理",
+                f"{body} · 置顶,或点「开始处理」才会处理",
                 "warn",
                 defect_id,
                 category="new_defect",
