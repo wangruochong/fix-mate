@@ -57,6 +57,7 @@ function highlightRow(el: HTMLElement | null) {
 function DefectRow({ defect: d, index }: { defect: Defect; index?: number }) {
   const selected = useUi((s) => s.drawer?.kind === 'detail' && s.drawer.defectId === d.id)
   const openDetail = useUi((s) => s.openDetail)
+  const autoOn = useSetup().data?.settings.autoProcess ?? true
   const ref = useRef<HTMLDivElement>(null)
 
   // 置顶或取消置顶后,这一行的位置变了:短暂显示一个淡出的背景,让用户一眼找到它。
@@ -100,7 +101,7 @@ function DefectRow({ defect: d, index }: { defect: Defect; index?: number }) {
         <div className="my-0.5 truncate text-[14.5px] font-semibold">{d.title}</div>
         <div className="truncate text-xs text-faint">
           {d.type} · {d.requirement}
-          {rowExtra(d)}
+          {rowExtra(d, autoOn)}
         </div>
       </div>
       <div className="flex flex-none items-center gap-2">

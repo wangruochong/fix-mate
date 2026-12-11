@@ -90,6 +90,8 @@ export interface PauseInfo {
   note?: string
   /** 暂停前 AI 判断出的置信度(已完成判断时才有) */
   confidence?: number
+  /** 是给别的缺陷让位才暂停的。只有这种在「自动处理缺陷」关着时不会自动恢复,要你点「继续处理」或「立即处理」 */
+  yielded?: boolean
 }
 
 /** 等待补充时的一条对话:AI 的提问,或对方的回复。多轮对话按时间排列。 */

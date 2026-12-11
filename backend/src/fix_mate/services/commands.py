@@ -221,23 +221,34 @@ class Commands:
             self._repo.add_pin_front(defect_id)
             current = next((d for d in self._repo.all_defects() if d.state == "analyzing" and d.id != defect_id), None)
             if current:
-                await self._scheduler.pause_now(current, "preempted")
+                await self._scheduler.pause_now(current, "preempted", yielded=True)
             if defect.state == "paused" and defect.pause and defect.pause.cause == "user":
                 self._requeue(defect)  # 转给用户的缺陷,用户点了立即处理就是要它现在做
+            elif defect.state == "paused":
+                self._repo.add_forced(defect_id)  # 让位的:自动处理关着时也要接着做
             await self._scheduler.reconcile()
             if current:
                 self._notifier.notify(
-                    f"立即处理 {defect_id}", f"{current.id} 已暂停并保存进度,稍后自动恢复", "warn", defect_id
+                    f"立即处理 {defect_id}",
+                    f"{current.id} 已暂停并保存进度,{self._scheduler.resume_hint()}",
+                    "warn",
+                    defect_id,
                 )
             else:
                 self._notifier.notify(f"立即处理 {defect_id}", "已放到置顶列表最前面", "ok", defect_id, quiet=True)
 
     async def resume(self, defect_id: str) -> None:
-        """转给你的缺陷(出错、信息不足),你处理后点「继续」:重新排队,不受自动处理开关和每日额度限制。"""
+        """转给你的缺陷(出错、信息不足),你处理后点「继续」:重新排队,不受自动处理开关和每日额度限制。
+        给别的缺陷让位的缺陷在自动处理关着时也点「继续处理」:强制接着做(排在处理顺序里,不打断正在处理的)。"""
         async with self._scheduler.lock:
             defect = self._get_defect(defect_id)
+            if defect.state == "paused" and defect.pause is not None and defect.pause.cause == "preempted":
+                if defect.pause.yielded and not self._scheduler.auto_process_on():  # 开着时它会自己恢复,什么都不用做
+                    self._repo.add_forced(defect_id)
+                    await self._scheduler.reconcile()
+                return
             if defect.state != "paused" or defect.pause is None or defect.pause.cause != "user":
-                return  # 让位的会自动恢复,不需要手动继续
+                return
             self._requeue(defect)
             self._scheduler.recorder.resumed(defect_id)
             await self._scheduler.reconcile()

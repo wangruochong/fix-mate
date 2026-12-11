@@ -69,13 +69,18 @@ def queue_order(defects: DefectsById, pins: Sequence[str]) -> list[Defect]:
 def can_start(defect: Defect, ctx: ScheduleContext, pinned: bool) -> bool:
     """这个缺陷现在能不能开始(或恢复)处理。
 
-    - 暂停的:只有被让位的会自动恢复;转给用户的(出错、信息不足)要等用户点「继续」,调度不能自作主张重试,
+    - 暂停的:只有被中断的会自动恢复(给别的缺陷让位的,还要自动处理开着或被强制);
+      转给用户的(出错、信息不足)要等用户点「继续」,调度不能自作主张重试,
       否则出错的缺陷会无限重试。
     - 排队中的:置顶或被强制的随时可以;其余要自动处理开着,且个数、花费都没到上限。
     - 其余状态(等待补充、待审核……)都不是 AI 现在能做的。
     """
     if defect.state == "paused":
-        return defect.pause is not None and defect.pause.cause == "preempted"
+        if defect.pause is None or defect.pause.cause != "preempted":
+            return False
+        # 给别的缺陷让位的:自动处理关着就不自动恢复(置顶也不行),要用户点「继续处理」或「立即处理」(强制)。
+        # 每日个数和花费的上限不管它:恢复不占新名额,它的钱也早算过了
+        return not defect.pause.yielded or defect.id in ctx.forced or ctx.auto_process
     if defect.state != "queued":
         return False
     if pinned or defect.id in ctx.forced:

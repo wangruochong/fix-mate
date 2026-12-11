@@ -166,6 +166,40 @@ class TestPinDefect:
         assert w.defect(b).state == "review"
         assert (w.defect(a).state, w.defect(a).step) == ("analyzing", 1)
 
+    async def test_with_auto_process_off_the_one_that_gave_way_stays_paused_until_told_to_continue(self, empty_world):
+        w = empty_world
+        a, b, _ = await three(w)
+        await w.advance(1)
+        w.settings.auto_process = False
+        await w.commands.pin_defect(b)
+        assert w.defect(a).state == "paused" and w.defect(a).pause.yielded
+        await w.advance(3)
+        assert w.defect(b).state == "review"
+        assert w.defect(a).state == "paused"  # 自动处理关着:置顶的处理完了,让位的也不自己恢复
+        await w.commands.resume(a)  # 点「继续处理」:强制接着做
+        assert (w.defect(a).state, w.defect(a).step) == ("analyzing", 1)
+
+    async def test_process_now_also_brings_back_one_that_gave_way_while_auto_process_is_off(self, empty_world):
+        w = empty_world
+        a, b, _ = await three(w)
+        await w.advance(1)
+        w.settings.auto_process = False
+        await w.commands.pin_defect(b)
+        await w.advance(3)
+        assert w.defect(a).state == "paused"
+        await w.commands.process_now(a)
+        assert w.defect(a).state == "analyzing"
+
+    async def test_an_interruption_that_is_not_a_yield_still_resumes_with_auto_process_off(self, empty_world):
+        """重启、AI 进程被掐断造成的中断不是让位,不能因为自动处理关着就卡住。"""
+        w = empty_world
+        a, *_ = await three(w)
+        w.settings.auto_process = False
+        w.scheduler.recover_interrupted()
+        assert w.defect(a).state == "paused" and not w.defect(a).pause.yielded
+        await w.commands.reconcile()
+        assert w.defect(a).state == "analyzing"
+
     async def test_pins_are_appended_so_the_first_pinned_goes_first(self, empty_world):
         w = empty_world
         _, b, c = await three(w)

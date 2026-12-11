@@ -100,6 +100,22 @@ class TestCanStart:
         assert can_start(make_defect("a"), ctx, pinned=False)
         assert not can_start(make_defect("b"), ctx, pinned=False)
 
+    def test_one_that_gave_way_waits_when_auto_process_is_off_unless_forced(self):
+        ctx = ScheduleContext(auto_process=False)
+        yielded = make_defect("a", "paused", step=1, pause=PauseInfo(cause="preempted", at=NOW, yielded=True))
+        assert not can_start(yielded, ctx, pinned=False)
+        assert not can_start(yielded, ctx, pinned=True)  # 置顶也不行
+        assert can_start(yielded, ScheduleContext(auto_process=False, forced=frozenset({"a"})), pinned=False)
+        assert can_start(yielded, ScheduleContext(), pinned=False)
+
+    def test_one_that_gave_way_is_not_held_back_by_the_daily_limits(self):
+        ctx = ScheduleContext(auto_daily_limit=1, auto_today=1, auto_daily_budget=5, cost_today=9)
+        yielded = make_defect("a", "paused", step=1, pause=PauseInfo(cause="preempted", at=NOW, yielded=True))
+        assert can_start(yielded, ctx, pinned=False)  # 恢复不占新名额,它的钱也早算过了
+
+    def test_an_interruption_that_is_not_a_yield_resumes_even_with_auto_process_off(self):
+        assert can_start(preempted("a"), ScheduleContext(auto_process=False), pinned=False)
+
     def test_daily_count_limit(self):
         ctx = ScheduleContext(auto_daily_limit=2, auto_today=1)
         assert can_start(make_defect("a"), ctx, pinned=False)

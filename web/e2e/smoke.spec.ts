@@ -680,7 +680,7 @@ test('新缺陷自动处理;AI 觉得信息不足就 @ 创建人,对方补充后
 test('设置里的「自动处理」:总开关、每天上限、信息不足时 @ 创建人', async ({ page }) => {
   await nav(page, '设置').click()
   await expect(page.getByRole('heading', { name: '自动处理' })).toBeVisible()
-  const sw = page.getByRole('switch', { name: '自动处理新缺陷' })
+  const sw = page.getByRole('switch', { name: '自动处理缺陷' })
   await expect(sw).toHaveAttribute('aria-checked', 'true')
   await expect(page.getByLabel(/每天最多自动处理/)).toHaveValue('0') // 默认不限制,发版周一天可能来几十个
   await expect(page.getByLabel(/每天最多花费/)).toHaveValue('20') // 个数和花费任何一个用完,新缺陷就留在队列里

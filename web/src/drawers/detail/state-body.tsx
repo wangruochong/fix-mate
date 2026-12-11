@@ -22,6 +22,7 @@ const SKELETON = 'my-2 h-3 animate-shimmer rounded-sm bg-[linear-gradient(90deg,
 /** 详情主体里随状态变化的部分。描述、所属清单等公共部分在 detail-drawer 里。 */
 export function StateBody({ defect, defects }: { defect: Defect; defects: Defect[] }) {
   const step = defect.step ?? 0
+  const autoOn = useSetup().data?.settings.autoProcess ?? true
   const accepting = useAccepting(defect)
   const openDialog = useUi((s) => s.openDialog)
   switch (defect.state) {
@@ -91,7 +92,10 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
           {defect.pause?.cause === 'preempted' && (
             <Card tone="info">
               <CardTitle icon={Flame}>给更紧急的缺陷让位</CardTitle>
-              <p className="opacity-90">AI 去处理你置顶的缺陷(或新来的 Blocker 级缺陷)了,已保存这个缺陷的进度。它处理完后会自动恢复,不需要手动操作。</p>
+              <p className="opacity-90">
+                AI 去处理你置顶的缺陷(或新来的 Blocker 级缺陷)了,已保存这个缺陷的进度。
+                {defect.pause.yielded && !autoOn ? '自动处理已关闭,它不会自动恢复:点「继续处理」让它接着做。' : '它处理完后会自动恢复,不需要手动操作。'}
+              </p>
             </Card>
           )}
           {defect.pause?.note && step < 2 && (

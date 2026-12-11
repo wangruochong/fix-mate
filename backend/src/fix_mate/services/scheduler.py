@@ -378,14 +378,14 @@ class Scheduler:
                 # 让正在处理的停下最多要等十几秒:先通知前端,新来的缺陷(比如 Blocker)马上就能在列表里看到,不用等到停完
                 self._bus.changed()
                 for pause in decision.pauses:
-                    await self.pause_now(defects[pause.defect_id], pause.cause)
+                    await self.pause_now(defects[pause.defect_id], pause.cause, yielded=True)
                     if pause.by:
                         why = (
                             "置顶的" if pause.by in pins else f"{defects[pause.by].priority} 级别的"
                         )  # 否则是 Blocker 让位
                         self._notifier.notify(
                             f"{why} {pause.by} 马上处理",
-                            f"{pause.defect_id} 已暂停并保存进度,稍后自动恢复",
+                            f"{pause.defect_id} 已暂停并保存进度,{self.resume_hint()}",
                             "warn",
                             pause.by,
                         )
@@ -410,8 +410,15 @@ class Scheduler:
             forced=frozenset(self._repo.forced_ids()),
         )
 
-    async def pause_now(self, defect: Defect, cause: PauseCause) -> None:
-        """立刻让一个正在处理的缺陷暂停:先让执行器停下,再记录暂停。"""
+    def auto_process_on(self) -> bool:
+        return self._context().auto_process
+
+    def resume_hint(self) -> str:
+        """让位的缺陷之后怎么恢复,通知里用。"""
+        return "稍后自动恢复" if self.auto_process_on() else "自动处理已关闭,需要你点「继续处理」"
+
+    async def pause_now(self, defect: Defect, cause: PauseCause, *, yielded: bool = False) -> None:
+        """立刻让一个正在处理的缺陷暂停:先让执行器停下,再记录暂停。yielded:是为了给别的缺陷让位。"""
         fresh = self._repo.get_defect(defect.id) or defect
         run = self._current
         if run and run.defect_id == defect.id:
@@ -422,7 +429,7 @@ class Scheduler:
             if result is not None:
                 await self._apply_result(fresh, result)
                 return
-        self._mark_paused(fresh, cause)
+        self._mark_paused(fresh, cause, yielded=yielded)
 
     async def interrupt_and_continue(self, defect: Defect) -> None:
         """打断正在处理的缺陷,保存进度,然后**马上接着做**(有了新的信息要带进去)。
@@ -459,12 +466,18 @@ class Scheduler:
         )
 
     def _mark_paused(
-        self, defect: Defect, cause: PauseCause, note: str | None = None, reason: PauseReason | None = None
+        self,
+        defect: Defect,
+        cause: PauseCause,
+        note: str | None = None,
+        reason: PauseReason | None = None,
+        yielded: bool = False,
     ) -> None:
         defect.state = "paused"
         defect.pause = PauseInfo(
             cause=cause,
             reason=reason,
+            yielded=True if yielded else None,
             at=self._clock(),
             note=note,
             confidence=86 + self._rng.randrange(10) if (defect.step or 0) >= 1 else None,

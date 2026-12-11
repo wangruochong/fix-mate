@@ -1,6 +1,7 @@
 import { BellRing, Check, ChevronRight, Code2, ExternalLink, Play, RefreshCw, RotateCcw, SkipForward, X } from 'lucide-react'
 import { cn } from 'cn'
 import { actions } from '@/api/actions'
+import { useSetup } from '@/api/queries'
 import { Spinner } from '@/components/common/feedback'
 import { Button } from '@/components/ui/button'
 import { continueLabel, isFinal, STEPS } from '@/lib/defect'
@@ -112,6 +113,7 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
   const openDetail = useUi((s) => s.openDetail)
   const viewListId = useUi((s) => s.viewListId)
   const accepting = !!useAccepting(defect)
+  const autoOn = useSetup().data?.settings.autoProcess ?? true
   const id = defect.id
 
   // 已跳过、已拒绝:补充信息后(或 AI 判断错了)可以重新处理。已接受的已经 push 并打了包,不能重来
@@ -186,8 +188,15 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
 
     case 'paused':
       if (defect.pause?.cause === 'preempted') {
-        return (
+        return autoOn || !defect.pause.yielded ? (
           <Bar hint="更紧急的缺陷处理完后会自动恢复,无需手动操作" />
+        ) : (
+          <Bar hint="自动处理已关闭,它不会自动恢复。点「继续处理」让它排进处理顺序接着做;想马上做,点右上角的「立即处理」">
+            <Button onClick={() => void actions.resumeDefect(id)}>
+              <Play />
+              继续处理
+            </Button>
+          </Bar>
         )
       }
       return (

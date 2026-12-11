@@ -142,6 +142,9 @@ class PauseInfo(ApiModel):
     note: str | None = None
     #: 暂停前 AI 判断出的置信度(已完成判断时才有)
     confidence: int | None = None
+    #: 是给别的缺陷让位(置顶、立即处理、Blocker)才暂停的。只有这种在「自动处理」关着时不会自动恢复;
+    #: 重启、设置变更、AI 进程被掐断造成的中断不算,它们始终自动恢复。旧数据没有这个字段,按否处理
+    yielded: bool | None = None
 
 
 class WaitMessage(ApiModel):

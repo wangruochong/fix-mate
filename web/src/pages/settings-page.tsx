@@ -130,7 +130,7 @@ function SettingsForm({ setup }: { setup: SetupState }) {
       <Section>
         <SettingRow
           icon={Zap}
-          title="自动处理新缺陷"
+          title="自动处理缺陷"
           desc="新缺陷到达后自动排队处理,只修到待审核,接受仍由你确认。会自动调用 Claude 产生费用。"
           below={
             saved.autoProcess && (
@@ -146,7 +146,7 @@ function SettingsForm({ setup }: { setup: SetupState }) {
             )
           }
         >
-          <Switch label="自动处理新缺陷" checked={saved.autoProcess} onCheckedChange={(v) => toggle({ autoProcess: v })} />
+          <Switch label="自动处理缺陷" checked={saved.autoProcess} onCheckedChange={(v) => toggle({ autoProcess: v })} />
         </SettingRow>
         <SettingRow
           icon={MessageCircleQuestion}
