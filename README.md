@@ -16,7 +16,8 @@ backend/         后端和 AI 引擎:Python + FastAPI + LangGraph + Claude Code,
 ```bash
 ./fixmate                 # = ./fixmate run:前台运行真实模式:真实的飞书、Jenkins、git 和 Claude(会花钱、会真的评论和打包),Ctrl+C 停止
 ./fixmate run -d          # 演示模式(--demo,也可以写成 ./fixmate -d):假的飞书、Jenkins 和改代码,带演示数据,不碰真实的系统
-./fixmate status          # 服务有没有在响应
+./fixmate run -p 8788     # 指定端口(默认 8787;也可以用环境变量 FIXMATE_PORT)
+./fixmate status [-p 8788] # 服务有没有在响应(-p 查指定端口上的)
 ./fixmate logs [-f]       # 看日志(-f 持续跟随,-n 50 指定行数)
 ```
 

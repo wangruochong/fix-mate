@@ -28,10 +28,26 @@ def apply_demo_env(environ: MutableMapping[str, str]) -> None:
     environ.setdefault("FIXMATE_STUB_SPEED", DEMO_STUB_SPEED)
 
 
+def port_number(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"端口要是数字,收到:{text}") from None
+    if not 1 <= value <= 65535:
+        raise argparse.ArgumentTypeError(f"端口要在 1 到 65535 之间,收到:{value}")
+    return value
+
+
+PORT_HELP = (
+    "指定端口(默认 8787,也可以用环境变量 FIXMATE_PORT)。端口只管怎么访问,不能用来开第二个实例:同一个数据目录只能有一个"
+)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="fixmate", description="FixMate:飞书缺陷 → Claude 修复 → 你审核 → 接受发布")
     parser.add_argument("-V", "--version", action="version", version=f"fixmate {__version__}")
     parser.add_argument("-d", "--demo", action="store_true", dest="root_demo", help="等同于 fixmate run -d")
+    parser.add_argument("-p", "--port", type=port_number, dest="root_port", help="等同于 fixmate run -p")
     sub = parser.add_subparsers(dest="command", metavar="命令")
 
     run = sub.add_parser("run", help="前台运行(默认命令),Ctrl+C 停止")
@@ -39,7 +55,10 @@ def build_parser() -> argparse.ArgumentParser:
         "-d", "--demo", action="store_true", help="演示模式:假的飞书、Jenkins 和改代码,带演示数据,不碰真实系统"
     )
 
-    sub.add_parser("status", help="看服务有没有在响应")
+    run.add_argument("-p", "--port", type=port_number, help=PORT_HELP)
+
+    status = sub.add_parser("status", help="看服务有没有在响应")
+    status.add_argument("-p", "--port", type=port_number, help="检查这个端口上的服务(默认 8787)")
 
     logs = sub.add_parser("logs", help="看日志")
     logs.add_argument("-f", "--follow", action="store_true", help="持续跟随新日志,Ctrl+C 退出")
@@ -52,10 +71,16 @@ def main(argv: Sequence[str] | None = None, environ: MutableMapping[str, str] | 
     args = build_parser().parse_args(argv)
     command = args.command or "run"
     if command == "run":
-        return cmd_run(demo=getattr(args, "demo", False) or args.root_demo, environ=environ)
-    if args.root_demo:
-        print("-d 只用于运行:fixmate run -d", file=sys.stderr)
+        return cmd_run(
+            demo=getattr(args, "demo", False) or args.root_demo,
+            port=getattr(args, "port", None) or args.root_port,
+            environ=environ,
+        )
+    if args.root_demo or args.root_port:
+        print("-d 和 -p 只用于运行:fixmate run -d -p 8788", file=sys.stderr)
         return 2
+    if command == "status" and args.port:
+        environ["FIXMATE_PORT"] = str(args.port)
     settings = Settings.from_env()
     if command == "status":
         return cmd_status(settings)
@@ -81,11 +106,15 @@ def serve(settings: Settings) -> None:
     )
 
 
-def cmd_run(*, demo: bool, environ: MutableMapping[str, str], in_use=None, serve_fn=None) -> int:
+def cmd_run(
+    *, demo: bool, environ: MutableMapping[str, str], port: int | None = None, in_use=None, serve_fn=None
+) -> int:
     in_use = in_use or local_server.port_in_use  # 到调用时才取真的实现,测试里才换得掉
     serve_fn = serve_fn or serve
     if demo:
         apply_demo_env(environ)
+    if port:
+        environ["FIXMATE_PORT"] = str(port)
     settings = Settings.from_env()
     try:
         lock = local_server.acquire_instance_lock(settings.data_dir, settings.port)  # 拿着直到进程退出

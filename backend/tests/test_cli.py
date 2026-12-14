@@ -33,7 +33,7 @@ class TestParser:
 
     def test_demo_flag_works_after_run_and_at_the_front(self, monkeypatch):
         seen = []
-        monkeypatch.setattr(cli, "cmd_run", lambda *, demo, environ: seen.append(demo) or 0)
+        monkeypatch.setattr(cli, "cmd_run", lambda *, demo, environ, port=None: seen.append(demo) or 0)
         assert cli.main(["run", "-d"], environ={}) == 0
         assert cli.main(["-d"], environ={}) == 0
         assert cli.main(["--demo", "run"], environ={}) == 0
@@ -79,6 +79,62 @@ class TestRun:
         monkeypatch.setattr(cli.os, "environ", dict(cli.os.environ))
         assert cli.cmd_run(demo=True, environ=cli.os.environ, in_use=lambda h, p: False, serve_fn=started.append) == 0
         assert started[0].dev and started[0].stub_speed == 0.1 and started[0].data_dir == tmp_path
+
+
+class TestPortOption:
+    def test_port_flag_is_accepted_on_run_status_and_at_the_front(self):
+        parse = cli.build_parser().parse_args
+        assert parse(["run", "-p", "8788"]).port == 8788
+        assert parse(["status", "--port", "8788"]).port == 8788
+        assert parse(["-p", "8788"]).root_port == 8788
+
+    @pytest.mark.parametrize("bad", ["abc", "0", "70000", "-1"])
+    def test_a_bad_port_is_an_error(self, bad):
+        with pytest.raises(SystemExit) as e:
+            cli.build_parser().parse_args(["run", "-p", bad])
+        assert e.value.code == 2
+
+    def test_run_uses_the_port_it_was_given(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("FIXMATE_DATA_DIR", str(tmp_path))
+        monkeypatch.delenv("FIXMATE_PORT", raising=False)
+        env = {"FIXMATE_DATA_DIR": str(tmp_path)}
+        started = []
+        seen = []
+        monkeypatch.setattr(
+            cli.Settings,
+            "from_env",
+            classmethod(lambda cls: cls(data_dir=tmp_path, port=int(env.get("FIXMATE_PORT", 8787)))),
+        )
+        assert (
+            cli.cmd_run(
+                demo=False, port=8788, environ=env, in_use=lambda h, p: seen.append(p) or False, serve_fn=started.append
+            )
+            == 0
+        )
+        assert started[0].port == 8788 and seen == [8788]  # 端口检查和启动用的都是指定的端口
+
+    def test_main_passes_the_port_through_and_refuses_it_on_other_commands(self, monkeypatch, capsys):
+        got = []
+        monkeypatch.setattr(cli, "cmd_run", lambda **kw: got.append(kw) or 0)
+        assert cli.main(["-p", "8788"], environ={}) == 0
+        assert cli.main(["run", "-d", "-p", "8789"], environ={}) == 0
+        assert [(k["demo"], k["port"]) for k in got] == [(False, 8788), (True, 8789)]
+        assert cli.main(["-p", "8788", "status"], environ={}) == 2
+        assert "只用于运行" in capsys.readouterr().err
+
+    def test_status_checks_the_given_port(self, monkeypatch, tmp_path):
+        env = {"FIXMATE_DATA_DIR": str(tmp_path)}
+        monkeypatch.setenv("FIXMATE_DATA_DIR", str(tmp_path))
+        monkeypatch.delenv("FIXMATE_PORT", raising=False)
+        checked = []
+        monkeypatch.setattr(local_server, "responding", lambda h, p: checked.append(p) or True)
+        monkeypatch.setattr(
+            cli.Settings,
+            "from_env",
+            classmethod(lambda cls: cls(data_dir=tmp_path, port=int(env.get("FIXMATE_PORT", 8787)))),
+        )
+        assert cli.main(["status", "-p", "8790"], environ=env) == 0
+        assert checked == [8790]
 
 
 class TestInstanceLock:
