@@ -87,6 +87,17 @@ def cmd_run(*, demo: bool, environ: MutableMapping[str, str], in_use=None, serve
     if demo:
         apply_demo_env(environ)
     settings = Settings.from_env()
+    try:
+        lock = local_server.acquire_instance_lock(settings.data_dir, settings.port)  # 拿着直到进程退出
+    except local_server.InstanceRunning as e:
+        print(
+            f"数据目录 {settings.data_dir} 已经有一个 FixMate 在用了({e}),同一个数据目录只能有一个。\n"
+            "  fixmate status   看它在不在响应\n"
+            "  要停掉它:在运行它的终端里按 Ctrl+C\n"
+            "  想同时开演示模式:fixmate run -d(用的是另一个数据目录)",
+            file=sys.stderr,
+        )
+        return 1
     if in_use(settings.host, settings.port):
         print(
             f"端口 {settings.port} 已经有程序在监听,很可能 FixMate 已经在运行了。\n"
@@ -94,6 +105,7 @@ def cmd_run(*, demo: bool, environ: MutableMapping[str, str], in_use=None, serve
             "  要停掉它:在运行它的终端里按 Ctrl+C",
             file=sys.stderr,
         )
+        lock.close()
         return 1
     where = "前端页面由本服务提供" if settings.web_root else "没有找到前端构建产物(先在 web/ 里运行 npm run build)"
     mode = "演示模式:假数据,不碰飞书、Jenkins 和 Claude" if settings.dev else "真实模式"
@@ -102,7 +114,10 @@ def cmd_run(*, demo: bool, environ: MutableMapping[str, str], in_use=None, serve
     log_file = setup_logging(settings.data_dir)
     if log_file:
         print(f"日志文件:{log_file}(自动轮转,最多约 30MB)", flush=True)
-    serve_fn(settings)
+    try:
+        serve_fn(settings)
+    finally:
+        lock.close()
     return 0
 
 

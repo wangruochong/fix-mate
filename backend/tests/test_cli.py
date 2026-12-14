@@ -56,8 +56,8 @@ class TestRun:
         cli.apply_demo_env(fresh)
         assert fresh["FIXMATE_DATA_DIR"].endswith(".fixmate-demo")
 
-    def test_a_busy_port_is_explained_and_nothing_starts(self, monkeypatch, capsys):
-        monkeypatch.setenv("FIXMATE_DATA_DIR", "/nonexistent-fixmate-test")
+    def test_a_busy_port_is_explained_and_nothing_starts(self, monkeypatch, capsys, tmp_path):
+        monkeypatch.setenv("FIXMATE_DATA_DIR", str(tmp_path))
         started = []
         code = cli.cmd_run(demo=False, environ={}, in_use=lambda h, p: True, serve_fn=started.append)
         assert code == 1 and started == []
@@ -79,6 +79,43 @@ class TestRun:
         monkeypatch.setattr(cli.os, "environ", dict(cli.os.environ))
         assert cli.cmd_run(demo=True, environ=cli.os.environ, in_use=lambda h, p: False, serve_fn=started.append) == 0
         assert started[0].dev and started[0].stub_speed == 0.1 and started[0].data_dir == tmp_path
+
+
+class TestInstanceLock:
+    def test_the_same_data_dir_cannot_be_used_by_two_instances(self, tmp_path):
+        first = local_server.acquire_instance_lock(tmp_path, 8787)
+        with pytest.raises(local_server.InstanceRunning, match="端口 8787"):
+            local_server.acquire_instance_lock(tmp_path, 8788)  # 换了端口也不行:锁的是数据目录
+        first.close()
+        local_server.acquire_instance_lock(tmp_path, 8788).close()  # 前一个退出后就放开了
+
+    def test_different_data_dirs_do_not_conflict(self, tmp_path):
+        a = local_server.acquire_instance_lock(tmp_path / "real", 8787)
+        b = local_server.acquire_instance_lock(tmp_path / "demo", 8788)  # 演示模式用另一个数据目录
+        a.close()
+        b.close()
+
+    def test_run_refuses_to_start_a_second_instance_on_the_same_data_dir(self, monkeypatch, tmp_path, capsys):
+        monkeypatch.setenv("FIXMATE_DATA_DIR", str(tmp_path))
+        monkeypatch.setenv("FIXMATE_PORT", "8791")
+        held = local_server.acquire_instance_lock(tmp_path, 8787)
+        started = []
+        code = cli.cmd_run(demo=False, environ={}, in_use=lambda h, p: False, serve_fn=started.append)
+        err = capsys.readouterr().err
+        assert code == 1 and started == [] and "已经有一个 FixMate 在用了" in err and "端口 8787" in err
+        held.close()
+        assert cli.cmd_run(demo=False, environ={}, in_use=lambda h, p: False, serve_fn=started.append) == 0
+        assert len(started) == 1
+
+    def test_the_lock_is_released_when_the_server_stops_even_by_an_error(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("FIXMATE_DATA_DIR", str(tmp_path))
+
+        def crash(settings):
+            raise RuntimeError("崩溃")
+
+        with pytest.raises(RuntimeError):
+            cli.cmd_run(demo=False, environ={}, in_use=lambda h, p: False, serve_fn=crash)
+        local_server.acquire_instance_lock(tmp_path, 8787).close()  # 没有留下假的占用
 
 
 class TestStatus:
