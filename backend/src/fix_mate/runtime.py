@@ -46,6 +46,7 @@ from fix_mate.services.errors import DomainError
 from fix_mate.services.events import EventBus
 from fix_mate.services.notifier import Notifier
 from fix_mate.services.poller import FeishuPoller
+from fix_mate.services.presence import Presence
 from fix_mate.services.recorder import Recorder
 from fix_mate.services.scheduler import Scheduler
 from fix_mate.services.setup import SetupService
@@ -138,6 +139,8 @@ class Runtime:
         self._repo = repo
         self._bus = bus
         self._clock = clock
+        #: 页面报告的现状(有没有人在看、浏览器能不能发通知);引擎重新装配时不丢
+        self.presence = Presence(clock)
         #: 补充信息的图片文件。命令层存取,AI 引擎读路径
         self._attachments = AttachmentStore(startup.data_dir / "attachments")
         #: 事件日志的写入口。调度器和设置状态共用同一个,引擎重新装配也不丢
@@ -272,7 +275,12 @@ class Runtime:
     async def _build_engine(self) -> Engine:
         settings = self.setup.settings()
         notifier = Notifier(
-            self._repo, self._bus, self._clock, preferences=self.setup.settings, desktop=self._desktop_notifier()
+            self._repo,
+            self._bus,
+            self._clock,
+            preferences=self.setup.settings,
+            desktop=self._desktop_notifier(),
+            presence=self.presence,
         )
         stack = AsyncExitStack()
         stub = StubExecutor(speed=self._startup.stub_speed)  # 没有换成真实引擎的部分,用定时器模拟

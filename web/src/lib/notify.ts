@@ -24,7 +24,7 @@ export function shouldSystemNotify(e: ToastEvent, settings: Pick<AppSettings, 's
 }
 
 /** 浏览器是否支持、用户是否已允许系统通知。 */
-export const notificationPermission = () => (typeof Notification === 'undefined' ? 'unsupported' : Notification.permission)
+export const notificationPermission = (): 'unsupported' | NotificationPermission => (typeof Notification === 'undefined' ? 'unsupported' : Notification.permission)
 
 /** 开关打开时请求授权。返回最终的授权状态。 */
 export async function requestNotificationPermission() {

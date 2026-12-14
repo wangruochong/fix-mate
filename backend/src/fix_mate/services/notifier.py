@@ -9,6 +9,7 @@ from fix_mate.adapters.desktop_notify import DesktopNotifier
 from fix_mate.domain.models import AppNotification, NotificationKind, SystemNotifyKind, ToastEvent
 from fix_mate.domain.settings import AppSettings
 from fix_mate.services.events import EventBus
+from fix_mate.services.presence import Presence
 from fix_mate.store.repository import Repository
 
 #: 用户可以在设置里单独关闭的通知类别
@@ -23,6 +24,7 @@ class Notifier:
         clock: Callable[[], datetime],
         preferences: Callable[[], AppSettings] | None = None,
         desktop: DesktopNotifier | None = None,
+        presence: Presence | None = None,
     ):
         self._repo = repo
         self._bus = bus
@@ -30,6 +32,8 @@ class Notifier:
         self._preferences = preferences
         #: 没有页面连着事件流时发系统通知。没有(测试、开发模式)就不发
         self._desktop = desktop
+        #: 页面报告的现状(有没有人在看、浏览器能不能发通知)。没有就只看有没有页面连着事件流
+        self._presence = presence
         self._tasks: set[asyncio.Task] = set()
 
     def notify(
@@ -70,10 +74,19 @@ class Notifier:
             self._send_desktop(title, body, defect_id)
 
     def _should_notify_desktop(self) -> bool:
-        """页面开着时由前端决定(它知道窗口在不在前台),后端只在没有人在看的时候补发。设置每次现读。"""
-        if self._desktop is None or self._bus.subscriber_count() > 0:
+        """后端什么时候自己发系统通知(设置每次现读,关了就不发):
+        - 没有页面连着事件流:发;
+        - 有页面连着:窗口在前台(应用内已经有提示)或浏览器已授权(前端会发)就不发,否则补发。
+          光是标签页开着不算有人在看,也不能指望没授权的浏览器发得出通知。"""
+        if self._desktop is None:
             return False
-        return self._preferences is None or self._preferences().system_notify
+        if self._preferences is not None and not self._preferences().system_notify:
+            return False
+        if self._bus.subscriber_count() == 0:
+            return True
+        if self._presence is None:
+            return False
+        return not (self._presence.watching() or self._presence.browser_can_notify())
 
     def _send_desktop(self, title: str, body: str, defect_id: str | None) -> None:
         try:

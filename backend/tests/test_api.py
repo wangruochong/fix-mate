@@ -765,3 +765,14 @@ async def test_delete_note_removes_it_and_its_image(client):
     assert (await client.delete(url)).status_code == 200
     assert (await client.get("/api/defects/BUG-2469")).json()["notes"] == []
     assert (await client.get(f"{url}/images/{note['images'][0]['name']}")).status_code == 404
+
+
+async def test_the_page_reports_its_presence_and_the_backend_remembers_it(client):
+    runtime = client.app.state.runtime
+    assert not runtime.presence.watching()
+    res = await client.post("/api/presence", json={"foreground": True, "browserNotify": True})
+    assert res.status_code == 200 and res.json() == {"ok": True}
+    assert runtime.presence.watching() and runtime.presence.browser_can_notify()
+    await client.post("/api/presence", json={"foreground": False})  # browserNotify 可以不写,当没授权
+    assert not runtime.presence.watching() and not runtime.presence.browser_can_notify()
+    assert (await client.post("/api/presence", json={})).status_code == 422

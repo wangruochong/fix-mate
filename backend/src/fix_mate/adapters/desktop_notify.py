@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 
 Runner = Callable[..., Awaitable[CommandResult]]
 
+SOUND = "Glass"
 TITLE_LIMIT = 80
 BODY_LIMIT = 200
 
@@ -65,5 +66,9 @@ class DesktopNotifier:
         if tool := self._which("terminal-notifier"):
             url = f"{self._base_url}/" + (f"?defect={quote(defect_id, safe='')}" if defect_id else "")
             return [tool, "-title", title, "-message", body, "-open", url]
-        script = f'display notification "{applescript_string(body)}" with title "{applescript_string(title)}"'
+        # 带提示音:osascript 的通知是灰色的、很不起眼(显示成「脚本编辑器」发的),光靠横幅容易错过
+        script = (
+            f'display notification "{applescript_string(body)}" with title "{applescript_string(title)}" '
+            f'sound name "{SOUND}"'
+        )
         return ["osascript", "-e", script]

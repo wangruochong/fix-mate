@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { useAppData, useSetup } from '@/api/queries'
 import { Spinner } from '@/components/common/feedback'
+import { NotifyPermissionBanner } from '@/components/notify-permission-banner'
 import { Toaster } from '@/components/ui/sonner'
 import { AcceptDialog } from '@/dialogs/accept-dialog'
 import { DeleteListDialog } from '@/dialogs/delete-list-dialog'
@@ -73,6 +74,7 @@ function Workspace() {
       <ReprocessDialog />
       <DeleteListDialog />
       <Toaster />
+      <NotifyPermissionBanner />
       {demo && <DebugPanel />}
     </div>
   )

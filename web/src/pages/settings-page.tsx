@@ -7,7 +7,8 @@ import { appIconUrl, type AppKind } from '@/api/client'
 import { useSetup } from '@/api/queries'
 import { Spinner } from '@/components/common/feedback'
 import { formatCost } from '@/lib/format'
-import { requestNotificationPermission } from '@/lib/notify'
+import { notificationPermission, requestNotificationPermission } from '@/lib/notify'
+import { reportPresence } from '@/lib/presence'
 import { Switch } from '@/components/common/switch'
 import { PageContainer, PageHeader } from '@/components/page'
 import { Button } from '@/components/ui/button'
@@ -106,8 +107,11 @@ function SettingsForm({ setup }: { setup: SetupState }) {
   const editor = useAppSetting('editor', 'editorApp', save)
   const toggle = (patch: Partial<AppSettings>) => void save(patch).catch(() => {})
   // 打开系统通知时请求浏览器授权;被拒绝或不支持时说清楚怎么办(开关仍然保存,授权后马上生效)
+  const [permission, setPermission] = useState(notificationPermission)
   const askPermission = async () => {
     const result = await requestNotificationPermission()
+    setPermission(result)
+    reportPresence() // 授权状态变了,马上告诉后端(它据此决定要不要自己发)
     if (result === 'denied') notify.error('系统拒绝了通知权限', '请在 macOS「系统设置 → 通知」里允许你用的浏览器发送通知,再回来重试')
     else if (result === 'unsupported') notify.error('这个浏览器不支持系统通知')
   }
@@ -234,7 +238,7 @@ function SettingsForm({ setup }: { setup: SetupState }) {
         <SettingRow
           icon={BellRing}
           title="系统通知"
-          desc="你没在看这个窗口时,用系统通知提醒你:方案就绪等你审核、处理不了转给你、对方已回复、收到新缺陷(受下面那个开关控制)。点通知会回到这里并打开那个缺陷。"
+          desc={`你没在看这个窗口时,用系统通知提醒你:方案就绪等你审核、处理不了转给你、对方已回复、收到新缺陷(受下面那个开关控制)。${permissionHint(permission)}`}
         >
           <Switch
             label="系统通知"
@@ -254,6 +258,20 @@ function SettingsForm({ setup }: { setup: SetupState }) {
       <ConfirmAppDialog kind="editor" path={editor.pending} onConfirm={editor.confirm} onCancel={editor.cancel} />
     </PageContainer>
   )
+}
+
+/** 浏览器通知的授权状态说明:没授权也不会收不到,由 FixMate 用 macOS 通知补发,只是点了不能跳转到缺陷。 */
+function permissionHint(permission: ReturnType<typeof notificationPermission>) {
+  switch (permission) {
+    case 'granted':
+      return '浏览器通知已授权:点通知会回到这里并打开那个缺陷。'
+    case 'denied':
+      return '浏览器拒绝了通知权限(可在 Chrome 地址栏左侧的站点设置里允许,并在 macOS「系统设置 → 通知」里允许 Chrome)。现在由 FixMate 用 macOS 通知补发,点它不能跳转。'
+    case 'unsupported':
+      return '这个浏览器不支持通知,由 FixMate 用 macOS 通知补发,点它不能跳转。'
+    default:
+      return '浏览器还没授权:先点页面上方的「开启通知」;没授权时由 FixMate 用 macOS 通知补发,点它不能跳转。'
+  }
 }
 
 /** 首次启动页:把必要的环境检查列成清单,全部通过才能开始使用。 */

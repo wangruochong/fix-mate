@@ -386,6 +386,18 @@ async def get_setup(runtime: RuntimeDep):
     return (await runtime.state()).to_json()
 
 
+class PresenceInput(ApiModel):
+    foreground: bool
+    browser_notify: bool = False
+
+
+@setup_router.post("/presence")
+async def report_presence(body: PresenceInput, runtime: RuntimeDep):
+    """页面报告现状:窗口在不在前台、浏览器能不能发系统通知。后端据此决定要不要自己发系统通知。"""
+    runtime.presence.report(foreground=body.foreground, browser_notify=body.browser_notify)
+    return OK
+
+
 @setup_router.put("/settings")
 async def put_settings(body: SettingsInput, runtime: RuntimeDep):
     state = await runtime.save_settings(
