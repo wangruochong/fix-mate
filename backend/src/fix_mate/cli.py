@@ -87,7 +87,9 @@ def serve(settings: Settings) -> None:
     )
 
 
-def cmd_run(*, demo: bool, environ: MutableMapping[str, str], in_use=service.port_in_use, serve_fn=serve) -> int:
+def cmd_run(*, demo: bool, environ: MutableMapping[str, str], in_use=None, serve_fn=None) -> int:
+    in_use = in_use or service.port_in_use  # 到调用时才取真的实现,测试里才换得掉
+    serve_fn = serve_fn or serve
     if demo:
         apply_demo_env(environ)
     settings = Settings.from_env()
@@ -114,7 +116,8 @@ def cmd_run(*, demo: bool, environ: MutableMapping[str, str], in_use=service.por
 # ------------------------------------------------------------------ status / logs
 
 
-def cmd_status(settings: Settings, *, responding=service.responding, launchctl=service.run_launchctl) -> int:
+def cmd_status(settings: Settings, *, responding=None, launchctl=None) -> int:
+    responding = responding or service.responding
     url = f"http://{settings.host}:{settings.port}"
     if responding(settings.host, settings.port):
         print(f"服务运行中:{url}")

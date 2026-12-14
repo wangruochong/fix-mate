@@ -30,8 +30,13 @@ class ServiceError(Exception):
     """消息直接展示给用户。"""
 
 
+def default_home() -> Path:
+    """服务配置放在哪个家目录下。单独成函数,测试里换成临时目录,免得写进用户真实的 LaunchAgents。"""
+    return Path.home()
+
+
 def plist_path(home: Path | None = None) -> Path:
-    return (home or Path.home()) / "Library" / "LaunchAgents" / f"{LABEL}.plist"
+    return (home or default_home()) / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 
 
 def program_arguments() -> list[str]:
@@ -98,12 +103,18 @@ def install(
     demo: bool = False,
     home: Path | None = None,
     path_env: str | None = None,
-    launchctl: Launchctl = run_launchctl,
-    in_use: Callable[[str, int], bool] = port_in_use,
+    launchctl: Launchctl | None = None,
+    in_use: Callable[[str, int], bool] | None = None,
     program: list[str] | None = None,
     uid: int | None = None,
 ) -> Path:
-    """写好配置并让 launchd 启动服务。返回配置文件路径。"""
+    """写好配置并让 launchd 启动服务。返回配置文件路径。
+
+    launchctl、in_use 默认到调用时才取真的实现(不能写成参数默认值:那样在定义时就固定了,测试里换不掉,
+    测试就可能真的往用户的系统里装一个服务)。
+    """
+    launchctl = launchctl or run_launchctl
+    in_use = in_use or port_in_use
     if demo:
         raise ServiceError("演示模式不能装成后台服务。")
     if in_use(host, port):
@@ -111,7 +122,7 @@ def install(
             f"端口 {port} 已经有程序在监听(可能是你手动运行的 fixmate,或者服务已经装好了)。"
             "请先停掉它(终端里按 Ctrl+C,或 fixmate uninstall)再安装。"
         )
-    home = home or Path.home()
+    home = home or default_home()
     path = plist_path(home)
     (data_dir / "logs").mkdir(parents=True, exist_ok=True)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -131,8 +142,9 @@ def install(
     return path
 
 
-def uninstall(*, home: Path | None = None, launchctl: Launchctl = run_launchctl, uid: int | None = None) -> bool:
+def uninstall(*, home: Path | None = None, launchctl: Launchctl | None = None, uid: int | None = None) -> bool:
     """卸载服务并删掉配置,数据不动。返回之前是否装过。"""
+    launchctl = launchctl or run_launchctl
     path = plist_path(home)
     was_installed = path.exists()
     launchctl(["bootout", f"gui/{os.getuid() if uid is None else uid}/{LABEL}"])
@@ -140,7 +152,8 @@ def uninstall(*, home: Path | None = None, launchctl: Launchctl = run_launchctl,
     return was_installed
 
 
-def status(*, home: Path | None = None, launchctl: Launchctl = run_launchctl, uid: int | None = None) -> ServiceStatus:
+def status(*, home: Path | None = None, launchctl: Launchctl | None = None, uid: int | None = None) -> ServiceStatus:
+    launchctl = launchctl or run_launchctl
     installed = plist_path(home).exists()
     code, output = launchctl(["print", f"gui/{os.getuid() if uid is None else uid}/{LABEL}"])
     if code != 0:

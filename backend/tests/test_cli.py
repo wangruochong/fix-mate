@@ -213,8 +213,10 @@ class TestService:
         assert service.program_arguments() == [sys.executable, "-m", "fix_mate", "run"]
 
     def test_cli_install_and_uninstall_messages(self, tmp_path, capsys, monkeypatch):
-        monkeypatch.setattr(service, "port_in_use", lambda h, p: True)
-        assert cli.cmd_install(settings(tmp_path)) == 1  # 端口被占:提示并失败
+        busy = lambda h, p: True  # noqa: E731
+        assert (
+            cli.cmd_install(settings(tmp_path), in_use=busy, home=tmp_path, launchctl=FakeLaunchctl()) == 1
+        )  # 端口被占:提示并失败
         assert "8787" in capsys.readouterr().err
         assert cli.cmd_uninstall(settings(tmp_path), home=tmp_path, launchctl=FakeLaunchctl(), uid=501) == 0
         assert "本来就没有安装" in capsys.readouterr().out
@@ -237,3 +239,13 @@ class TestPackaging:
         assert Settings(web_dir=tmp_path).web_root is None  # 没有 index.html
         (tmp_path / "index.html").write_text("<html></html>")
         assert Settings(web_dir=tmp_path).web_root == tmp_path
+
+
+class TestTestsNeverTouchTheRealSystem:
+    def test_launchctl_is_blocked_and_home_is_a_sandbox(self):
+        """防止再出现测试真的往用户系统里装服务:不注入假的就一定报错,而且家目录不是真的。"""
+        with pytest.raises(AssertionError, match="launchctl"):
+            service.run_launchctl(["print", "x"])
+        with pytest.raises(AssertionError, match="launchctl"):
+            service.status()  # 没注入假的 launchctl
+        assert service.default_home() != Path.home() and "pytest" in str(service.default_home())

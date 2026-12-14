@@ -24,6 +24,11 @@ dependencies = [
 fixmate = "fix_mate.cli:main"
 fix-mate = "fix_mate.cli:main"  # 旧名字,兼容用
 
+[tool.uv]
+# cryptography 从 49 起在 macOS 上只发 Apple 芯片的安装包,Intel 的 Mac 会去本地编译(要装 Rust,基本装不上)。
+# 它是间接依赖(claude-agent-sdk → mcp → pyjwt),限制在 48.x 以支持 Intel 的 Mac;以后新版重新支持 Intel 再放开
+constraint-dependencies = ["cryptography<49"]
+
 [build-system]
 requires = ["uv_build>=0.12.10,<0.13.0"]
 build-backend = "uv_build"

@@ -201,3 +201,18 @@ async def arrive(w: World, *ids: str, types: dict[str, str] | None = None) -> No
     ]
     await w.commands.add_defects(defects)
     await w.settle()
+
+
+@pytest.fixture(autouse=True)
+def _never_touch_the_real_system(monkeypatch, tmp_path_factory):
+    """任何测试都不能碰真实的系统:launchctl 一调用就报错,服务配置的家目录指向临时目录。
+
+    曾经有一条测试没有注入假的 launchctl 和端口检查,真的在用户的 Mac 上装了一个后台服务并启动了。
+    """
+    from fix_mate import service
+
+    def refuse(args):
+        raise AssertionError(f"测试里不能真的调用 launchctl:{args}(要注入假的)")
+
+    monkeypatch.setattr(service, "run_launchctl", refuse)
+    monkeypatch.setattr(service, "default_home", lambda: tmp_path_factory.mktemp("home"))
