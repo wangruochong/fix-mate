@@ -18,6 +18,7 @@ from typing import Any
 
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, HookMatcher, ResultMessage
 
+from fix_mate.adapters.claude_cli import find_claude_cli
 from fix_mate.adapters.claude_guard import EDIT_TOOLS, READ_TOOLS, make_guard_hook
 from fix_mate.domain.models import BoldSegment, CodeSegment, Defect, DefectComment, Repro, RichText
 from fix_mate.domain.questions import GENERIC_QUESTION, sanitize_questions
@@ -214,6 +215,7 @@ class ClaudeCodeFixer:
     ) -> ClaudeAgentOptions:
         return ClaudeAgentOptions(
             cwd=str(cwd),
+            cli_path=find_claude_cli(),  # 和设置页登录检查用同一个命令行;找不到时交给 SDK 报错
             model=self._model,
             system_prompt=SYSTEM_PROMPT,
             tools=list(tools),  # 只开放这些工具,其余(命令行、网络等)根本不存在

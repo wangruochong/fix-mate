@@ -10,10 +10,10 @@
 
 import json
 import re
-import shutil
 from collections.abc import Callable
 from pathlib import Path
 
+from fix_mate.adapters.claude_cli import find_claude_cli
 from fix_mate.adapters.feishu import FeishuProject
 from fix_mate.adapters.jenkins import check_jenkins
 from fix_mate.adapters.sandbox import ensure_sandbox
@@ -64,18 +64,20 @@ async def check_git(*, require_identity: bool = True) -> CheckResult:
 
 
 async def check_claude() -> CheckResult:
-    if shutil.which("claude") is None:
+    cli = find_claude_cli()  # 和实际调用 AI 用的是同一个(SDK 自带的优先)
+    if cli is None:
         return _failed("没有找到 Claude Code。请先安装它,并在终端运行 claude 完成登录。")
+    login = f'"{cli}" auth login'
     try:
-        result = await run(["claude", "auth", "status"], timeout=15)
+        result = await run([cli, "auth", "status"], timeout=15)
     except CommandTimeout:
         return _failed("检查 Claude Code 登录状态超时。")
     try:
         status = json.loads(result.out)
     except json.JSONDecodeError:
-        return _failed("无法读取 Claude Code 的登录状态。请在终端运行 claude 确认它能正常使用。")
+        return _failed(f"无法读取 Claude Code 的登录状态。请在终端运行 {login} 确认它能正常使用。")
     if not status.get("loggedIn"):
-        return _failed("Claude Code 还没有登录。请在终端运行 claude 完成登录。")
+        return _failed(f"Claude Code 还没有登录。请在终端运行 {login} 完成登录。")
     return _ok("已登录")
 
 

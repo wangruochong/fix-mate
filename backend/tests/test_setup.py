@@ -63,7 +63,7 @@ class TestGitCheck:
 
 class TestClaudeCheck:
     async def test_missing_claude(self, monkeypatch):
-        monkeypatch.setattr(setup_py.shutil, "which", lambda _: None)
+        monkeypatch.setattr(setup_py, "find_claude_cli", lambda: None)
         result = await check_claude()
         assert not result.ok and "没有找到 Claude Code" in result.detail
 
@@ -76,7 +76,7 @@ class TestClaudeCheck:
         ],
     )
     async def test_login_status(self, monkeypatch, output, ok, text):
-        monkeypatch.setattr(setup_py.shutil, "which", lambda _: "/usr/bin/claude")
+        monkeypatch.setattr(setup_py, "find_claude_cli", lambda: "/opt/claude")
 
         async def fake_run(*a, **k):
             return CommandResult(0, output, "")
@@ -84,6 +84,8 @@ class TestClaudeCheck:
         monkeypatch.setattr(setup_py, "run", fake_run)
         result = await check_claude()
         assert result.ok is ok and text in result.detail
+        if not ok:
+            assert '"/opt/claude" auth login' in result.detail or "无法读取" in result.detail  # 指明用哪个命令行登录
 
 
 class TestValidation:
@@ -320,3 +322,25 @@ class TestEditorAppValidation:
         app.mkdir()
         with pytest.raises(DomainError, match="找不到这个应用"):  # diff_tool 好的,editor_app 不存在
             validate_settings(AppSettings(diff_tool=str(app), editor_app="/Applications/NoSuch.app"))
+
+
+class TestWhichClaude:
+    def test_the_bundled_one_wins_and_the_check_and_the_call_agree(self, tmp_path, monkeypatch):
+        from fix_mate.adapters import claude_cli
+
+        bundled = tmp_path / "_bundled"
+        bundled.mkdir()
+        (bundled / "claude").write_text("#!/bin/sh\n")
+        (bundled / "claude").chmod(0o755)
+        monkeypatch.setattr(claude_cli.claude_agent_sdk, "__file__", str(tmp_path / "__init__.py"))
+        monkeypatch.setattr(claude_cli.shutil, "which", lambda _: "/usr/bin/claude")
+        assert claude_cli.find_claude_cli() == str(bundled / "claude")
+
+    def test_falls_back_to_the_one_on_path_and_then_to_nothing(self, tmp_path, monkeypatch):
+        from fix_mate.adapters import claude_cli
+
+        monkeypatch.setattr(claude_cli.claude_agent_sdk, "__file__", str(tmp_path / "__init__.py"))  # 没有自带的
+        monkeypatch.setattr(claude_cli.shutil, "which", lambda _: "/usr/bin/claude")
+        assert claude_cli.find_claude_cli() == "/usr/bin/claude"
+        monkeypatch.setattr(claude_cli.shutil, "which", lambda _: None)
+        assert claude_cli.find_claude_cli() is None
