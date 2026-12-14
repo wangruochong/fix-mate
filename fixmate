@@ -1,112 +1,26 @@
 #!/usr/bin/env bash
-# FixMate 启动命令。
-#   ./fixmate           真实模式:真实的飞书、Jenkins、git 和 Claude
-#   ./fixmate -d        演示模式(--demo):假的飞书、Jenkins 和改代码,带演示数据,用独立的数据目录,不会碰真实的系统
-#   ./fixmate --install    装成后台服务:开机登录后自动启动、崩溃自动重启,不用一直开着终端(只用于真实模式)
-#   ./fixmate --uninstall  卸载后台服务      ./fixmate --status  看后台服务和服务的运行情况
-# 前端源码有改动时,启动会自动重新构建,改完前端后重新运行一次即可。真实模式的数据在 ~/.fixmate,演示模式的数据在 ~/.fixmate-demo(可以随时删掉)。
+# FixMate 开发用启动脚本(在源码仓库里用)。真正的命令是 Python 写的 `fixmate`(见 backend/src/fix_mate/cli.py),
+# 这个脚本只多做一件事:前端源码比构建产物新时,先重新构建前端。参数原样交给 fixmate:
+#   ./fixmate                 前台运行(真实模式)          ./fixmate run -d    演示模式(也可以 ./fixmate -d)
+#   ./fixmate status | logs [-f] | install | uninstall    (用法:./fixmate -h)
+# 想在任何目录直接用 `fixmate`:cd backend && uv tool install --editable .(之后改了代码不用重装,但前端要靠本脚本构建)
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-demo=0 usage=0 action=run
-for arg in "$@"; do
-  case "$arg" in
-    --install) action=install ;;
-    --uninstall) action=uninstall ;;
-    --status) action=status ;;
-    --print-plist) action=print-plist ;;
-    --demo) demo=1 ;;
-    --help) usage=1 ;;
-    -d) demo=1 ;;
-    -h) usage=1 ;;
-    *) echo "不认识的选项:$arg(可用:-d/--demo、--install、--uninstall、--status、-h/--help)" >&2; exit 2 ;;
-  esac
-done
-if [ "$usage" = 1 ]; then
-  sed -n '2,7p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
-  exit 0
-fi
-
-port="${FIXMATE_PORT:-8787}"
-
-# ---- 后台服务(macOS launchd 的用户级 LaunchAgent):登录后自动启动,崩溃自动重启 ----
-label="com.fixmate.server"
-plist="$HOME/Library/LaunchAgents/$label.plist"
-data_dir="${FIXMATE_DATA_DIR:-$HOME/.fixmate}"
-make_plist() {
-  # launchd 的环境很干净,找不到 node、uv:把现在终端里的 PATH 记下来。输出写到 service.log(应用启动时会自动截小)
-  cat <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>$label</string>
-  <key>ProgramArguments</key><array><string>/bin/bash</string><string>$root/fixmate</string></array>
-  <key>WorkingDirectory</key><string>$root</string>
-  <key>EnvironmentVariables</key><dict>
-    <key>PATH</key><string>$PATH</string>
-    <key>HOME</key><string>$HOME</string>
-  </dict>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>ThrottleInterval</key><integer>15</integer>
-  <key>StandardOutPath</key><string>$data_dir/logs/service.log</string>
-  <key>StandardErrorPath</key><string>$data_dir/logs/service.log</string>
-</dict>
-</plist>
-PLIST
-}
-case "$action" in
-  print-plist) make_plist; exit 0 ;;
-  install)
-    if [ "$demo" = 1 ]; then echo "演示模式不装成后台服务" >&2; exit 2; fi
-    if lsof -ti "tcp:$port" -sTCP:LISTEN >/dev/null 2>&1; then
-      echo "端口 $port 已经有程序在监听(可能是你手动运行的 ./fixmate)。请先停掉它再安装后台服务。" >&2; exit 1
-    fi
-    mkdir -p "$data_dir/logs" "$HOME/Library/LaunchAgents"
-    make_plist > "$plist"
-    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-    launchctl bootstrap "gui/$(id -u)" "$plist"
-    echo "已安装并启动后台服务($label)。打开 http://127.0.0.1:$port"
-    echo "看状态:./fixmate --status    日志:$data_dir/logs/fixmate.log    卸载:./fixmate --uninstall"
-    echo "注意:电脑休眠时服务也会暂停(不会拉取新缺陷),唤醒后自动继续。"
-    exit 0 ;;
-  uninstall)
-    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-    rm -f "$plist"
-    echo "已卸载后台服务。数据(~/.fixmate)不受影响。"
-    exit 0 ;;
-  status)
-    if launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then
-      echo "后台服务:已安装并加载($label)"
-      launchctl print "gui/$(id -u)/$label" | grep -E "state =|pid =|last exit code" | sed 's/^[[:space:]]*/  /'
-    else
-      echo "后台服务:没有安装(装成后台服务:./fixmate --install)"
-    fi
-    if curl -s -m 3 -o /dev/null "http://127.0.0.1:$port/api/setup"; then
-      echo "服务运行中:http://127.0.0.1:$port   日志:$data_dir/logs/fixmate.log"
-    else
-      echo "服务没有在 http://127.0.0.1:$port 运行"
-    fi
-    exit 0 ;;
-esac
-if [ "$demo" = 1 ]; then
-  export FIXMATE_ENV=dev
-  export FIXMATE_DATA_DIR="${FIXMATE_DATA_DIR:-$HOME/.fixmate-demo}"
-  # 演示模式的假 AI 放慢 10 倍(每个缺陷约十几秒,假 Jenkins 约 10 秒),看起来更像真实处理;想要更快或更慢:FIXMATE_STUB_SPEED=1 ./fixmate -d
-  export FIXMATE_STUB_SPEED="${FIXMATE_STUB_SPEED:-0.1}"
-fi
-
 web="$root/web"
-if [ ! -d "$web/node_modules" ]; then
-  (cd "$web" && npm install)
-fi
 
-# 前端产物不存在或比源码旧时重新构建
-dist="$web/dist/index.html"
-if [ ! -f "$dist" ] || [ -n "$(find "$web/src" "$web/index.html" "$web/package.json" -newer "$dist" -print -quit)" ]; then
-  (cd "$web" && npm run build)
-fi
+# 只有会启动服务的命令才需要前端:status、logs、install、uninstall、-h 不构建
+case "${1:-run}" in
+  run | -d | --demo)
+    if [ ! -d "$web/node_modules" ]; then
+      (cd "$web" && npm install)
+    fi
+    dist="$web/dist/index.html"
+    if [ ! -f "$dist" ] || [ -n "$(find "$web/src" "$web/index.html" "$web/package.json" -newer "$dist" -print -quit)" ]; then
+      (cd "$web" && npm run build)
+    fi
+    ;;
+esac
 
 cd "$root/backend"
-uv run fix-mate
+exec uv run fixmate "$@"

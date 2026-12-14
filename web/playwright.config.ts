@@ -29,7 +29,7 @@ export default defineConfig({
     },
     {
       // 没有沙盒,所以一开始是未就绪的;每次启动都是全新的数据目录
-      command: 'cd ../backend && FIXMATE_DATA_DIR=$(mktemp -d) uv run fix-mate',
+      command: 'cd ../backend && FIXMATE_DATA_DIR=$(mktemp -d) uv run fixmate run',
       url: `http://127.0.0.1:${ONBOARDING_BACKEND_PORT}/api/setup`,
       reuseExistingServer: false,
       env: {
@@ -54,7 +54,7 @@ export default defineConfig({
     },
     {
       // 每次启动用全新的临时数据目录,保证从演示数据开始
-      command: 'cd ../backend && FIXMATE_DATA_DIR=$(mktemp -d) uv run fix-mate',
+      command: 'cd ../backend && FIXMATE_DATA_DIR=$(mktemp -d) uv run fixmate run',
       url: `http://127.0.0.1:${BACKEND_PORT}/api/lists`,
       // 后端带着状态,不复用上次遗留的进程,否则可能连到旧代码
       reuseExistingServer: false,

@@ -1,3 +1,5 @@
+import sys
+
 from fix_mate.cli import main
 
-main()
+sys.exit(main())

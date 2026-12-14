@@ -23,7 +23,7 @@ Jenkins 的 Token 保存在系统钥匙串里,不进业务库,也不会出现在
 **开发模式**(假的飞书和 Jenkins,AI 改代码默认也是假的;自动创建一个沙盒 git 仓库,不碰任何真实项目,所以不需要首次设置):
 
 ```bash
-FIXMATE_ENV=dev uv run fix-mate          # http://127.0.0.1:8787
+FIXMATE_ENV=dev uv run fixmate run          # http://127.0.0.1:8787
 # 另开一个终端启动前端,连这个后端:
 cd ../web && npm run dev
 ```
@@ -33,7 +33,7 @@ cd ../web && npm run dev
 **用真正的 Claude Code 在真实项目上试用**(会花钱,每个缺陷有费用上限):不加 `FIXMATE_ENV=dev` 直接启动,按首次启动页的引导完成设置即可。
 
 ```bash
-uv run fix-mate
+uv run fixmate run
 ```
 
 > 专属工作仓库**不是**你日常开发的目录,你的项目目录不会被改动。接受方案时会在专属仓库里切 main、cherry-pick 并 **push 到真实的 origin**。
