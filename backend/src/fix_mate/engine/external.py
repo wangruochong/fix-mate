@@ -165,8 +165,10 @@ class CodeFixer(Protocol):
         comments: Sequence[DefectComment] = (),
         notes: Sequence[NoteView] = (),
         media: SourceMedia | None = None,
+        assessment: str = "",
     ) -> FixReport:
-        """在 workdir 里修改代码。comments、notes、media 同 assess。
+        """在 workdir 里修改代码。comments、notes、media 同 assess。assessment 是判断阶段对这个缺陷的分析(理由),
+        修复是另一个会话,不给的话它得重新摸索,两个阶段还可能给出不同的方案。
 
         session_id 不为空表示接着上次的对话继续;拿到新会话的 id 时要立刻调用 on_session,
         这样即使中途被打断也不会丢。interrupt 被设置时,要尽快停下并返回 interrupted=True。

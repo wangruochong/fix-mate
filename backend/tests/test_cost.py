@@ -360,3 +360,26 @@ class TestEventsAreSelfContained:
             "resolved",
             "reprocessed",
         ]
+
+
+class TestAssessReasonReachesTheFixer:
+    async def test_the_reason_from_assess_is_passed_to_write_code(self, tmp_path):
+        seen = {}
+
+        class Capturing(FakeCodeFixer):
+            async def fix(self, defect, workdir, **kw):
+                seen.update(kw)
+                return await super().fix(defect, workdir, **kw)
+
+        class Ws:
+            async def checkout_for_assess(self):
+                return None
+
+        nodes = FixNodes(
+            fixer=Capturing(delay=0), workspace=Ws(), sessions=MemorySessions(), load_defect=lambda _: make_defect("A"),  # type: ignore[arg-type]
+            repo_dir=None, pause=asyncio.Event(), on_cost=[].append,
+        )  # fmt: skip
+        state = await nodes.assess({"defect_id": "A"})
+        assert state["reason"] and "注意" not in state["reason"]  # 理由原文,不带附注
+        await nodes.write_code({"defect_id": "A", "workdir": str(tmp_path), **state})
+        assert seen["assessment"] == state["reason"]

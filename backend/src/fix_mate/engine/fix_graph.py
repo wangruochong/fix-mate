@@ -96,6 +96,8 @@ class FixState(TypedDict, total=False):
     verdict: str  # fixable | needs_info | unfixable
     confidence: int
     judge: str
+    #: 判断阶段的理由原文(不含「注意」之类的附注),修复时交给改代码的 AI 参考
+    reason: str
     #: 信息不足时要问的问题;复现路径(Repro 的 JSON,没有就是 None)
     questions: list
     repro: dict | None
@@ -265,6 +267,7 @@ class FixNodes:
             "verdict": verdict.verdict,
             "confidence": verdict.confidence,
             "judge": judge,
+            "reason": verdict.reason,
             "questions": list(verdict.questions),
             "repro": verdict.repro.model_dump(mode="json") if verdict.repro else None,
         }
@@ -304,6 +307,7 @@ class FixNodes:
                     comments=comments,
                     notes=notes,
                     media=media,
+                    assessment=state.get("reason", ""),
                 ),
                 defect.id,
                 session_id is not None,

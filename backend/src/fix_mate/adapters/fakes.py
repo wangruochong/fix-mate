@@ -130,6 +130,7 @@ class FakeCodeFixer:
         comments: Sequence[DefectComment] = (),
         notes: Sequence[NoteView] = (),
         media: SourceMedia | None = None,
+        assessment: str = "",
     ) -> FixReport:
         session_id = session_id or f"fake-{uuid.uuid4().hex[:8]}"
         on_session(session_id)
