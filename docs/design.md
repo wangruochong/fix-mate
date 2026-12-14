@@ -392,6 +392,8 @@ AI 在后台处理,价值要靠「方案就绪了」触达用户,所以**用户�
 
 **命令行改成子命令**(2026-12-14):原来的 bash 脚本选项(`--install` 等)改成 Python 子命令 `fixmate run [-d] | status | logs [-f] | install | uninstall`(`cli.py`、`service.py`),不带子命令等于 `run`,**默认前台运行**——后台服务还没有真实验证过(launchd 环境里找不找得到 node、claude、meegle,钥匙串读不读得到 Jenkins Token),所以只标成实验性,不作默认。plist 现在用 plistlib 生成,让 launchd 执行 `fixmate run`(不再是 `bash <仓库>/fixmate`),端口检查和状态请求都用标准库。根目录 `./fixmate` 瘦身成开发包装(只负责前端构建)。
 
+**测试不能碰真实系统**(2026-12-14,事故后加的):`test_cli` 里一条测试没有注入假的 launchctl 和端口检查,而函数参数的默认值在定义时就固定了,测试里换不掉;当时 8787 端口正好空着,于是测试**真的在开发机上装了一个后台服务并启动了**(已卸载,数据没动)。现在这些依赖都在调用时才取真的实现,`tests/conftest.py` 里有一个自动生效的夹具:launchctl 一调用就报错,服务配置的家目录指向临时目录,并有一条测试守着。
+
 **打包和分发**(2026-12-14,只做 macOS):
 - **做法**:`scripts/build-release.sh` 一条命令(约 45 秒)构建前端 → PyInstaller 打成目录形式的独立程序(用户不需要装 Python)→ 用演示模式做冒烟测试(接口和页面都要响应)→ 生成压缩包和 `.pkg` 安装包,产物在 `release/`(已加入 `.gitignore`)。PyInstaller 只在构建时临时使用,不是项目依赖。
 - **交付给用户的是 `.pkg`**(`fixmate-<版本>-macos-<芯片>.zip` 是不用安装的备用):装到 `/usr/local/lib/fixmate`,命令入口是 `/usr/local/bin/fixmate` 的软链接,用户只看到 `fixmate` 命令,看不到 `_internal`。文件所有者是 root:wheel。卸载:`sudo rm -rf /usr/local/lib/fixmate /usr/local/bin/fixmate`,数据在 `~/.fixmate` 不受影响。**已在真实机器上安装并运行 `fixmate --version` 验证**。
@@ -399,7 +401,8 @@ AI 在后台处理,价值要靠「方案就绪了」触达用户,所以**用户�
 - **Claude 命令行**:`claude-agent-sdk` 自带一份(357MB,占了体积的大头),**SDK 优先用自带的**,没有才找 PATH,源码运行时也一样(所以用户原来真实处理缺陷用的就是自带的,不是 PATH 里的)。原来设置页的登录检查查的是 PATH 里的 claude,和实际调用的不是同一个;现在统一由 `adapters/claude_cli.py` 的 `find_claude_cli()` 找一次,登录检查、未登录提示(`"<路径>" auth login`)和调用 AI(明确传给 SDK 的 `cli_path`)都用它。用户不必自己装 claude 命令行,但要登录一次。
 - **已验证(打包版,真实 Claude)**:判断阶段和修复阶段都跑通(重新处理一个缺陷,50 秒左右到待审核,费用按增量记);只有 `/usr/bin:/bin` 的干净环境里能启动,页面和接口正常。**没有在打包版里验证接受流程**(会对外产生真实动作,且和打包无关,源码运行时已验证)。
 - **开发和演示代码保留在包里**(已决定):演示模式要保留,左下角的调试面板就是演示模式下调用 `/api/dev/*` 调试接口的界面,两者是一套,所以没有可拿掉的;真实模式下这些接口和面板都不存在(只有 `FIXMATE_ENV=dev` 才打开)。将来如果客户版的演示模式不想给调试面板,是单独的产品决定。
-- **还没做**(留到面向外部客户时):**源码保护**(PyInstaller 里是字节码,能被现成工具还原,只适合内部使用;面向外部客户前要换 Nuitka 或加混淆);**签名公证**(没有的话 macOS 会拦截,需要右键打开或 `xattr -dr com.apple.quarantine`);**Intel 版**(要在 Intel 的机器上另外打);`.app` 和 `.dmg`;授权和自动更新;**后台服务 `fixmate install` 的真实验证**(launchd 环境里找不找得到 node、claude、meegle,钥匙串读不读得到 Jenkins Token,崩溃后重启)。
+- **Intel 版**(2026-12-14,有开发人员用 Intel 的 Mac):`./scripts/build-release.sh x86_64` 在 Apple 芯片的 Mac 上通过 Rosetta 打出 Intel 版(用 `uv python install cpython-3.12-macos-x86_64 --no-bin` 装 Intel 的 Python,**必须带 `--no-bin`**,否则会在 `~/.local/bin` 里放一个 `python3.12` 指向 Intel 的 Python,影响平时用的 Python;依赖装在单独的 `backend/.venv-x86_64`),脚本会检查打出来的确实是 x86_64;产物 `fixmate-<版本>-macos-x86_64.pkg/zip`,Apple 芯片的是 `-arm64`。`pyproject.toml` 里加了 `constraint-dependencies = ["cryptography<49"]`:cryptography 从 49 起在 macOS 上只发 Apple 芯片的包,Intel 的 Mac 只能本地编译(要 Rust),它是间接依赖(claude-agent-sdk → mcp → pyjwt),所以锁在 48.x(48.0.1 有通用包);以后新版重新支持 Intel 再放开。Intel 包里自带的 Claude 命令行也是 x86_64。**验证:** 在 Rosetta 下运行打出来的程序通过冒烟测试(接口和页面都响应);**没有在真正的 Intel 机器上跑过**,请 Intel 的同事装一次确认。
+- **还没做**(留到面向外部客户时):**源码保护**(PyInstaller 里是字节码,能被现成工具还原,只适合内部使用;面向外部客户前要换 Nuitka 或加混淆);**签名公证**(没有的话 macOS 会拦截,需要右键打开或 `xattr -dr com.apple.quarantine`);`.app` 和 `.dmg`;授权和自动更新;**后台服务 `fixmate install` 的真实验证**(launchd 环境里找不找得到 node、claude、meegle,钥匙串读不读得到 Jenkins Token,崩溃后重启)。
 
 **判断读的是最新代码**(已确认,2026-12):AI 判断缺陷前,先 `fetch` 远端,再在一个独立的只读 worktree(`~/.fixmate/projects/<项目>/assess`,游离 HEAD,停在 `origin/<主分支>` 的最新提交)里读代码。之前判断直接读专属仓库的主工作区,而它只在「准备仓库」和接受时才前进,会在过期代码上判断,判出「信息不足/不可修复」的缺陷又走不到修复阶段(修复阶段创建分支前本来就会 fetch)。取不到最新(断网)时退回主工作区,并在判断理由里说明「这次是基于上次同步的代码判断的」。
 
