@@ -16,14 +16,12 @@ backend/         后端和 AI 引擎:Python + FastAPI + LangGraph + Claude Code,
 ```bash
 ./fixmate                 # = ./fixmate run:前台运行真实模式:真实的飞书、Jenkins、git 和 Claude(会花钱、会真的评论和打包),Ctrl+C 停止
 ./fixmate run -d          # 演示模式(--demo,也可以写成 ./fixmate -d):假的飞书、Jenkins 和改代码,带演示数据,不碰真实的系统
-./fixmate status          # 服务有没有在响应,后台服务装没装
+./fixmate status          # 服务有没有在响应
 ./fixmate logs [-f]       # 看日志(-f 持续跟随,-n 50 指定行数)
-./fixmate install         # (实验性,还没充分验证)装成 macOS 后台服务;./fixmate uninstall 卸载
 ```
 
 - **想在任何目录直接用 `fixmate`**:`cd backend && uv tool install --editable .`(之后改了后端代码不用重装;前端仍靠 `./fixmate` 构建)。
 - **同一时间只能有一个**:端口被占用时 `fixmate run` 会提示「已经有程序在监听」,不会重复启动。
-- **后台服务(实验性)**:`fixmate install` 让 macOS 的 launchd 在后台替你执行 `fixmate run`,登录后自动启动、崩溃 15 秒后自动重启,不占终端;它和前台运行是同一个程序、同一份数据,但要先停掉前台的再装。电脑休眠时服务也会暂停。node、claude、meegle 换了位置要重新 install(安装时把当时的 PATH 记进了配置)。目前日常还是建议前台运行。
 - **日志**在 `~/.fixmate/logs/fixmate.log`,自动轮转(单个 5MB、最多 5 个旧文件)并清理 30 天前的,总共不超过约 30MB。出问题先看它。
 - 打开 http://127.0.0.1:8787(第一次会自动安装前端依赖并构建,前端源码有改动时也会自动重新构建)。
 - `run -d`(`--demo`)是演示模式,不带就是真实模式。演示模式的页面左侧有「演示」标签和左下角的调试面板,真实模式没有。

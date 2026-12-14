@@ -388,11 +388,11 @@ AI 在后台处理,价值要靠「方案就绪了」触达用户,所以**用户�
 
 **演示数据也能接受**(2026-12):演示数据里待审核缺陷的修复提交原来是编造的 7 位提交号,沙盒仓库里没有,接受时 cherry-pick 会失败。现在开发模式启动、以及「重置数据」之后,`DevTools.materialize_demo_fixes` 会在沙盒仓库里给这些缺陷各补一个真实的分支和提交(一个演示文件),并把缺陷里的提交号换成真的(40 位);已经是真的不再动。页面上显示的「改了什么」仍是演示用的编造内容,和提交里的演示文件对不上。
 
-**运行日志和后台服务**(已确认,2026-12):日志写 `<数据目录>/logs/fixmate.log`(`logging_setup.py`),`RotatingFileHandler` 单个 5MB、最多 5 个旧文件,启动时再清掉 30 天前的文件并把后台服务的输出文件 `service.log` 截到 1MB 内,所以总量有上限(约 30MB);FixMate 自己的日志记 INFO(开始处理、转给用户、接受每一步、Jenkins 触发和构建、飞书评论和流转、飞书侧变化),第三方库只记 WARNING 以上。`fixmate install`(实验性,2026-12-14 起)装成 macOS 用户级 LaunchAgent(`com.fixmate.server`,登录自动启动、崩溃 15 秒后自动重启,安装时把当前终端的 PATH 写进去,否则 launchd 找不到 node 和 uv)。休眠时仍会暂停。
+**运行日志和后台服务**(已确认,2026-12):日志写 `<数据目录>/logs/fixmate.log`(`logging_setup.py`),`RotatingFileHandler` 单个 5MB、最多 5 个旧文件,启动时再清掉 30 天前的文件并把后台服务的输出文件 `service.log` 截到 1MB 内,所以总量有上限(约 30MB);FixMate 自己的日志记 INFO(开始处理、转给用户、接受每一步、Jenkins 触发和构建、飞书评论和流转、飞书侧变化),第三方库只记 WARNING 以上。**后台服务(launchd)已取消**(2026-12-14,见下面「命令行改成子命令」):原来的 `--install` 装成 macOS 用户级 LaunchAgent,2026-12-14 起整个去掉。休眠时本来就会暂停。
 
-**命令行改成子命令**(2026-12-14):原来的 bash 脚本选项(`--install` 等)改成 Python 子命令 `fixmate run [-d] | status | logs [-f] | install | uninstall`(`cli.py`、`service.py`),不带子命令等于 `run`,**默认前台运行**——后台服务还没有真实验证过(launchd 环境里找不找得到 node、claude、meegle,钥匙串读不读得到 Jenkins Token),所以只标成实验性,不作默认。plist 现在用 plistlib 生成,让 launchd 执行 `fixmate run`(不再是 `bash <仓库>/fixmate`),端口检查和状态请求都用标准库。根目录 `./fixmate` 瘦身成开发包装(只负责前端构建)。
+**命令行改成子命令**(2026-12-14):原来的 bash 脚本选项改成 Python 子命令 `fixmate run [-d] | status | logs [-f]`(`cli.py`、`local_server.py`),不带子命令等于 `run`,前台运行。**后台服务(`install`/`uninstall`)已整个去掉**:曾经做过 launchd 的 LaunchAgent,但从来没有验证过(launchd 环境里找不找得到 node、claude、meegle,钥匙串读不读得到 Jenkins Token,崩溃后重启),服务形式下很多事情都没验证,决定不做;要后台运行以后重新设计。根目录 `./fixmate` 瘦身成开发包装(只负责前端构建)。
 
-**测试不能碰真实系统**(2026-12-14,事故后加的):`test_cli` 里一条测试没有注入假的 launchctl 和端口检查,而函数参数的默认值在定义时就固定了,测试里换不掉;当时 8787 端口正好空着,于是测试**真的在开发机上装了一个后台服务并启动了**(已卸载,数据没动)。现在这些依赖都在调用时才取真的实现,`tests/conftest.py` 里有一个自动生效的夹具:launchctl 一调用就报错,服务配置的家目录指向临时目录,并有一条测试守着。
+**测试不能碰真实系统**(2026-12-14,事故记录):曾经 `test_cli` 里一条测试没有注入假的 launchctl 和端口检查,当时 8787 端口正好空着,测试**真的在开发机上装了一个后台服务并启动了**(已卸载,数据没动)。后台服务整个去掉之后,这类测试已不存在,保留这条记录作教训:凡是会改系统的动作(装服务、写系统目录、调系统命令),依赖要在调用时才取,测试里一定要换成假的。
 
 **打包和分发**(2026-12-14,只做 macOS):
 - **做法**:`./scripts/build-release.sh -a`(Apple 芯片)、`-i`(Intel 芯片)、`-a -i`(两种都打,共用同一个新版本号;单个芯片约 45 秒,两个约 3 分钟)构建前端 → PyInstaller 打成目录形式的独立程序(用户不需要装 Python)→ 用演示模式做冒烟测试(接口和页面都要响应)→ 生成压缩包和 `.pkg` 安装包,产物在 `release/`(已加入 `.gitignore`)。PyInstaller 只在构建时临时使用,不是项目依赖。
@@ -403,7 +403,7 @@ AI 在后台处理,价值要靠「方案就绪了」触达用户,所以**用户�
 - **开发和演示代码保留在包里**(已决定):演示模式要保留,左下角的调试面板就是演示模式下调用 `/api/dev/*` 调试接口的界面,两者是一套,所以没有可拿掉的;真实模式下这些接口和面板都不存在(只有 `FIXMATE_ENV=dev` 才打开)。将来如果客户版的演示模式不想给调试面板,是单独的产品决定。
 - **版本号和发版**(2026-12-14):版本号只有一处,`backend/pyproject.toml` 的 `version`(`fixmate --version`、安装包文件名都来自它)。脚本不带 `-v` 就把小版本号加 1(`0.1.0 → 0.1.1`)并**直接改 `pyproject.toml`(`uv.lock` 里的跟着变),打完要自己提交**;`-v 1.2.0` 手动指定;`-n` 不改版本号,只是试打。不带 `-a`/`-i` 会打印用法并退出(默认就改版本号,手滑一次不该多涨一个号)。**构建失败会把这两个文件还原**,版本号不会白涨;`-a -i` 在同一次命令里只加一次,两个包版本一致,分两次打时第二次要用 `-v` 指定同一个版本号。脚本还会检查打出来的程序报告的版本和芯片对不对。发版流程:改完源码 → 跑测试(脚本只做冒烟测试,不跑完整测试)→ `./scripts/build-release.sh -a -i` → 提交 `pyproject.toml` 和 `uv.lock` → 把两个 `.pkg` 发给用户,用户双击覆盖安装即可,数据不受影响。
 - **Intel 版**(2026-12-14,有开发人员用 Intel 的 Mac):`./scripts/build-release.sh -i` 在 Apple 芯片的 Mac 上通过 Rosetta 打出 Intel 版(用 `uv python install cpython-3.12-macos-x86_64 --no-bin` 装 Intel 的 Python,**必须带 `--no-bin`**,否则会在 `~/.local/bin` 里放一个 `python3.12` 指向 Intel 的 Python,影响平时用的 Python;依赖装在单独的 `backend/.venv-x86_64`),脚本会检查打出来的确实是 x86_64;产物 `fixmate-<版本>-macos-x86_64.pkg`,Apple 芯片的是 `-arm64`。`pyproject.toml` 里加了 `constraint-dependencies = ["cryptography<49"]`:cryptography 从 49 起在 macOS 上只发 Apple 芯片的包,Intel 的 Mac 只能本地编译(要 Rust),它是间接依赖(claude-agent-sdk → mcp → pyjwt),所以锁在 48.x(48.0.1 有通用包);以后新版重新支持 Intel 再放开。Intel 包里自带的 Claude 命令行也是 x86_64。**验证:** 在 Rosetta 下运行打出来的程序通过冒烟测试(接口和页面都响应);**没有在真正的 Intel 机器上跑过**,请 Intel 的同事装一次确认。
-- **还没做**(留到面向外部客户时):**源码保护**(PyInstaller 里是字节码,能被现成工具还原,只适合内部使用;面向外部客户前要换 Nuitka 或加混淆);**签名公证**(没有的话 macOS 会拦截,需要右键打开或 `xattr -dr com.apple.quarantine`);`.app` 和 `.dmg`;授权和自动更新;**后台服务 `fixmate install` 的真实验证**(launchd 环境里找不找得到 node、claude、meegle,钥匙串读不读得到 Jenkins Token,崩溃后重启)。
+- **还没做**(留到面向外部客户时):**源码保护**(PyInstaller 里是字节码,能被现成工具还原,只适合内部使用;面向外部客户前要换 Nuitka 或加混淆);**签名公证**(没有的话 macOS 会拦截,需要右键打开或 `xattr -dr com.apple.quarantine`);`.app` 和 `.dmg`;授权和自动更新;**后台运行**(以后要做的话重新设计,见上)。
 
 **判断读的是最新代码**(已确认,2026-12):AI 判断缺陷前,先 `fetch` 远端,再在一个独立的只读 worktree(`~/.fixmate/projects/<项目>/assess`,游离 HEAD,停在 `origin/<主分支>` 的最新提交)里读代码。之前判断直接读专属仓库的主工作区,而它只在「准备仓库」和接受时才前进,会在过期代码上判断,判出「信息不足/不可修复」的缺陷又走不到修复阶段(修复阶段创建分支前本来就会 fetch)。取不到最新(断网)时退回主工作区,并在判断理由里说明「这次是基于上次同步的代码判断的」。
 

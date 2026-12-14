@@ -2,14 +2,14 @@
 # FixMate 开发用启动脚本(在源码仓库里用)。真正的命令是 Python 写的 `fixmate`(见 backend/src/fix_mate/cli.py),
 # 这个脚本只多做一件事:前端源码比构建产物新时,先重新构建前端。参数原样交给 fixmate:
 #   ./fixmate                 前台运行(真实模式)          ./fixmate run -d    演示模式(也可以 ./fixmate -d)
-#   ./fixmate status | logs [-f] | install | uninstall    (用法:./fixmate -h)
+#   ./fixmate status | logs [-f]    (用法:./fixmate -h)
 # 想在任何目录直接用 `fixmate`:cd backend && uv tool install --editable .(之后改了代码不用重装,但前端要靠本脚本构建)
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 web="$root/web"
 
-# 只有会启动服务的命令才需要前端:status、logs、install、uninstall、-h 不构建
+# 只有会启动服务的命令才需要前端:status、logs、-h 不构建
 case "${1:-run}" in
   run | -d | --demo)
     if [ ! -d "$web/node_modules" ]; then

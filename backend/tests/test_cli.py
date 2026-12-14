@@ -1,12 +1,11 @@
 """命令行:子命令、演示模式的环境变量、端口占用提示、日志、后台服务(launchctl 和端口都用假的)。"""
 
-import plistlib
 import sys
 from pathlib import Path
 
 import pytest
 
-from fix_mate import cli, service
+from fix_mate import cli, local_server
 from fix_mate.config import Settings
 
 
@@ -14,32 +13,12 @@ def settings(tmp_path: Path, **kw) -> Settings:
     return Settings(data_dir=tmp_path / "data", **kw)
 
 
-class FakeLaunchctl:
-    def __init__(self, *, loaded=False, fail_bootstrap=False):
-        self.calls: list[list[str]] = []
-        self.loaded = loaded
-        self.fail_bootstrap = fail_bootstrap
-
-    def __call__(self, args):
-        self.calls.append(args)
-        if args[0] == "bootstrap":
-            return (1, "Bootstrap failed: 5") if self.fail_bootstrap else (0, "")
-        if args[0] == "print":
-            if not self.loaded:
-                return 113, "Could not find service"
-            return (
-                0,
-                "com.fixmate.server = {\n\tstate = running\n\tpid = 4242\n\tlast exit code = (never exited)\n\tpath = x\n}",
-            )
-        return 0, ""
-
-
 class TestParser:
     def test_bare_command_is_run(self):
         args = cli.build_parser().parse_args([])
         assert args.command is None and not args.root_demo
 
-    @pytest.mark.parametrize("command", ["run", "status", "logs", "install", "uninstall"])
+    @pytest.mark.parametrize("command", ["run", "status", "logs"])
     def test_every_subcommand_exists(self, command):
         assert cli.build_parser().parse_args([command]).command == command
 
@@ -103,18 +82,18 @@ class TestRun:
 
 
 class TestStatus:
-    def test_running_and_not_installed(self, tmp_path, capsys, monkeypatch):
-        monkeypatch.setattr(service, "plist_path", lambda home=None: tmp_path / "none.plist")
-        cli.cmd_status(settings(tmp_path), responding=lambda h, p: True, launchctl=FakeLaunchctl())
+    def test_running(self, tmp_path, capsys):
+        cli.cmd_status(settings(tmp_path), responding=lambda h, p: True)
         out = capsys.readouterr().out
-        assert "服务运行中:http://127.0.0.1:8787" in out and "没有安装" in out and "fixmate.log" in out
+        assert "服务运行中:http://127.0.0.1:8787" in out and "fixmate.log" in out
 
-    def test_not_running_but_loaded_shows_what_launchd_says(self, tmp_path, capsys, monkeypatch):
-        monkeypatch.setattr(service, "plist_path", lambda home=None: tmp_path / "x.plist")
-        cli.cmd_status(settings(tmp_path), responding=lambda h, p: False, launchctl=FakeLaunchctl(loaded=True))
-        out = capsys.readouterr().out
-        assert "没有在 http://127.0.0.1:8787 运行" in out and "已安装并加载" in out
-        assert "state = running" in out and "pid = 4242" in out and "path = x" not in out
+    def test_not_running(self, tmp_path, capsys):
+        cli.cmd_status(settings(tmp_path), responding=lambda h, p: False)
+        assert "没有在 http://127.0.0.1:8787 运行" in capsys.readouterr().out
+
+    def test_the_real_checks_see_a_free_port_as_not_in_use_and_not_responding(self):
+        assert local_server.port_in_use("127.0.0.1", 1) is False  # 端口 1 没人监听
+        assert local_server.responding("127.0.0.1", 1) is False
 
 
 class TestLogs:
@@ -151,77 +130,6 @@ class TestLogs:
         assert "还没有日志文件" in capsys.readouterr().err
 
 
-class TestService:
-    def install(self, tmp_path, **kw):
-        launchctl = kw.pop("launchctl", FakeLaunchctl())
-        path = service.install(
-            data_dir=tmp_path / "data", host="127.0.0.1", port=8787, home=tmp_path, path_env="/opt/node/bin:/usr/bin",
-            launchctl=launchctl, in_use=kw.pop("in_use", lambda h, p: False), program=["/usr/local/bin/fixmate", "run"],
-            uid=501, **kw,
-        )  # fmt: skip
-        return path, launchctl
-
-    def test_install_writes_the_plist_and_starts_it(self, tmp_path):
-        path, launchctl = self.install(tmp_path)
-        assert path == tmp_path / "Library" / "LaunchAgents" / "com.fixmate.server.plist"
-        plist = plistlib.loads(path.read_bytes())
-        assert plist["Label"] == "com.fixmate.server"
-        assert plist["ProgramArguments"] == ["/usr/local/bin/fixmate", "run"]  # 不再是 bash 脚本
-        assert plist["EnvironmentVariables"] == {"PATH": "/opt/node/bin:/usr/bin", "HOME": str(tmp_path)}
-        assert plist["RunAtLoad"] and plist["KeepAlive"] and plist["ThrottleInterval"] == 15
-        assert plist["StandardOutPath"] == str(tmp_path / "data" / "logs" / "service.log")
-        assert [c[0] for c in launchctl.calls] == ["bootout", "bootstrap"]  # 先卸旧的再装
-        assert launchctl.calls[1] == ["bootstrap", "gui/501", str(path)]
-
-    def test_install_refuses_a_busy_port(self, tmp_path):
-        with pytest.raises(service.ServiceError, match="8787"):
-            self.install(tmp_path, in_use=lambda h, p: True)
-        assert not (tmp_path / "Library").exists()
-
-    def test_install_refuses_demo_mode(self, tmp_path):
-        with pytest.raises(service.ServiceError, match="演示"):
-            self.install(tmp_path, demo=True)
-
-    def test_a_launchd_failure_is_reported(self, tmp_path):
-        with pytest.raises(service.ServiceError, match="Bootstrap failed"):
-            self.install(tmp_path, launchctl=FakeLaunchctl(fail_bootstrap=True))
-
-    def test_uninstall_removes_the_plist_and_keeps_data(self, tmp_path):
-        path, _ = self.install(tmp_path)
-        (tmp_path / "data" / "keep.txt").write_text("x")
-        launchctl = FakeLaunchctl()
-        assert service.uninstall(home=tmp_path, launchctl=launchctl, uid=501) is True
-        assert not path.exists() and (tmp_path / "data" / "keep.txt").exists()
-        assert launchctl.calls == [["bootout", "gui/501/com.fixmate.server"]]
-        assert service.uninstall(home=tmp_path, launchctl=launchctl, uid=501) is False  # 没装过也不报错
-
-    def test_status_reads_only_the_useful_lines(self, tmp_path):
-        self.install(tmp_path)
-        state = service.status(home=tmp_path, launchctl=FakeLaunchctl(loaded=True), uid=501)
-        assert state.installed and state.loaded
-        assert state.details == ["state = running", "pid = 4242", "last exit code = (never exited)"]
-        gone = service.status(home=tmp_path / "other", launchctl=FakeLaunchctl(), uid=501)
-        assert not gone.installed and not gone.loaded
-
-    def test_program_arguments(self, monkeypatch):
-        monkeypatch.setattr(sys, "frozen", True, raising=False)
-        assert service.program_arguments() == [sys.executable, "run"]  # 打包成独立程序:就是它自己
-        monkeypatch.delattr(sys, "frozen")
-        monkeypatch.setattr(service.shutil, "which", lambda _: "/opt/bin/fixmate")
-        assert service.program_arguments()[1] == "run" and service.program_arguments()[0].endswith("fixmate")
-        monkeypatch.setattr(service.shutil, "which", lambda _: None)
-        assert service.program_arguments() == [sys.executable, "-m", "fix_mate", "run"]
-
-    def test_cli_install_and_uninstall_messages(self, tmp_path, capsys, monkeypatch):
-        busy = lambda h, p: True  # noqa: E731
-        assert (
-            cli.cmd_install(settings(tmp_path), in_use=busy, home=tmp_path, launchctl=FakeLaunchctl()) == 1
-        )  # 端口被占:提示并失败
-        assert "8787" in capsys.readouterr().err
-        assert cli.cmd_uninstall(settings(tmp_path), home=tmp_path, launchctl=FakeLaunchctl(), uid=501) == 0
-        assert "本来就没有安装" in capsys.readouterr().out
-
-
 class TestPackaging:
     def test_version_flag(self, capsys):
         with pytest.raises(SystemExit) as e:
@@ -239,13 +147,3 @@ class TestPackaging:
         assert Settings(web_dir=tmp_path).web_root is None  # 没有 index.html
         (tmp_path / "index.html").write_text("<html></html>")
         assert Settings(web_dir=tmp_path).web_root == tmp_path
-
-
-class TestTestsNeverTouchTheRealSystem:
-    def test_launchctl_is_blocked_and_home_is_a_sandbox(self):
-        """防止再出现测试真的往用户系统里装服务:不注入假的就一定报错,而且家目录不是真的。"""
-        with pytest.raises(AssertionError, match="launchctl"):
-            service.run_launchctl(["print", "x"])
-        with pytest.raises(AssertionError, match="launchctl"):
-            service.status()  # 没注入假的 launchctl
-        assert service.default_home() != Path.home() and "pytest" in str(service.default_home())
