@@ -594,7 +594,12 @@ class TestAssessSessions:
         await fixer.assess(DEFECT, tmp_path, (cmt("新评论"),), [a_note("新补充")], session_id="sess-A")
         assert options[1].resume == "sess-A"
         again = clients[1].prompts[0]
-        assert "不必重复已经看过的内容" in again and "新评论" in again and "新补充" in again
+        assert (
+            "必须重新用 Read 查看现在的内容" in again
+            and "代码可能已经被改动过" in again
+            and "新评论" in again
+            and "新补充" in again
+        )
         assert "verdict" in again  # 输出要求仍然在:结构化结果的格式不能丢
 
     async def test_an_interrupt_returns_an_interrupted_assessment_and_keeps_the_cost(self, tmp_path):
@@ -615,3 +620,21 @@ class TestAssessSessions:
     async def test_without_an_interrupt_event_assessing_works_as_before(self, tmp_path):
         fixer, _, _ = fixer_with([result(structured=self.DATA)])
         assert (await fixer.assess(DEFECT, tmp_path)).interrupted is False
+
+
+class TestAssessPromptsFightStaleCode:
+    """真实事故(BUG-7205194850):之前的修复被人回退后重新处理,AI 接着旧会话,只搜了一次 Grep(结果被 head_limit 截断,
+    关键的那一行恰好被截掉),又被告知「不必重复已经看过的内容」,于是沿用之前「代码里没有」的旧结论,判成无法修复。"""
+
+    def test_the_resumed_prompt_forces_rereading_instead_of_trusting_memory(self):
+        from fix_mate.adapters.claude import reassess_prompt
+
+        text = reassess_prompt(DEFECT)
+        assert "必须重新用 Read" in text and "不要凭之前的记忆下结论" in text
+        assert "不必重复已经看过的内容" not in text
+
+    def test_both_prompts_warn_that_a_truncated_search_proves_nothing(self):
+        from fix_mate.adapters.claude import assess_prompt, reassess_prompt
+
+        for text in (assess_prompt(DEFECT), reassess_prompt(DEFECT)):
+            assert "被截断" in text and "head_limit" in text and "Read 最相关的那几个文件" in text
