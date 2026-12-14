@@ -140,6 +140,22 @@ build_one() {
     --add-data "$root/web/dist:web_dist" \
     "$work/entry.py" > "$build/pyinstaller.log" 2>&1) || { tail -30 "$build/pyinstaller.log"; return 1; }
 
+  # 包里不能带个人信息:包的元数据里有 pyproject.toml 的作者姓名和邮箱,direct_url.json 里有源码在本机的路径(含用户名)。
+  # 都只是 pip 用的信息,程序运行不用,打完直接去掉;再扫一遍,发现还有就算失败
+  local meta
+  for meta in "$dist"/fixmate/_internal/fix_mate-*.dist-info; do
+    rm -f "$meta/direct_url.json"
+    sed -i.bak -E '/^(Author|Author-email|Maintainer|Maintainer-email):/d' "$meta/METADATA" && rm -f "$meta/METADATA.bak"
+    sed -i.bak '/direct_url.json/d' "$meta/RECORD" && rm -f "$meta/RECORD.bak"
+  done
+  local leaks
+  leaks="$(grep -rIl -e "$(id -un)" -e "$(git -C "$root" config user.email || echo no-email)" -e "$(git -C "$root" config user.name || echo no-name)" "$dist/fixmate" 2>/dev/null | head -5 || true)"
+  if [ -n "$leaks" ]; then
+    echo "包里发现了本机的用户名、git 姓名或邮箱,下面这些文件里有:" >&2
+    echo "$leaks" >&2
+    return 1
+  fi
+
   # 确认真的是要的芯片、版本号对(装错环境会打出另一个芯片的程序;版本号来自安装的包信息)
   local built
   built="$(file "$dist/fixmate/fixmate" | grep -o 'arm64\|x86_64' | head -1)"
