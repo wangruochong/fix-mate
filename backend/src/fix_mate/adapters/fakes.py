@@ -207,7 +207,7 @@ class FakeFeishu:
         #: 当前登录用户的 userkey。创建人是它就是「创建人是你自己」
         self.me = me
         #: userkey -> 姓名。给假缺陷的创建人用
-        self.users: dict[str, str] = {me: "王若冲", **FAKE_CREATORS}
+        self.users: dict[str, str] = {me: "演示用户", **FAKE_CREATORS}
         self.resolved: list[str] = []
         self.comments: list[tuple[str, str]] = []
         #: 发过的 @ 评论:(缺陷, 正文, 被 @ 的 userkey)

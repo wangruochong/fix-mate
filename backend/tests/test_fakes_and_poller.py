@@ -161,8 +161,8 @@ class TestFakeFeishuThread:
 
         thread = await feishu.fetch_thread("BUG-1")
         assert [(c.is_own, c.author_name) for c in thread] == [
-            (True, "王若冲"),
-            (True, "王若冲"),
+            (True, "演示用户"),
+            (True, "演示用户"),
             (False, "王梅"),
         ]  # 按评论时间
         own, theirs = thread[0], thread[2]
