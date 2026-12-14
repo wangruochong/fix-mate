@@ -22,6 +22,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -420,18 +421,18 @@ class FeishuProject:
         """
         if not defect_id.startswith(ID_PREFIX) or not defect_id[len(ID_PREFIX) :].isdigit():
             return []
-        wanted = [c for c in await self._raw_comments(defect_id) if _is_useful_comment(c)]
+        wanted = _useful_comments_by_time(await self._raw_comments(defect_id))
         names = await self._user_names({str(c.get("creator")) for c in wanted if c.get("creator")})
-        found = [
+        texts, _ = _render_comment_images(wanted)  # 截图的链接换成「[截图:评论图 N]」,图片本身由 fetch_media 交给 AI
+        return [
             DefectComment(
                 author=names.get(str(c.get("creator")), UNKNOWN_AUTHOR),
                 created_at=str(c.get("created_at") or ""),
-                content=str(c.get("content") or "").strip(),
+                content=text,
                 has_attachment=bool(c.get("file_url")),
             )
-            for c in wanted
+            for c, text in zip(wanted, texts, strict=True)
         ]
-        return sorted(found, key=lambda c: c.created_at)  # 时间格式是 YYYY-MM-DD HH:MM:SS,按文字排就是按时间排
 
     async def _raw_comments(self, defect_id: str) -> list[dict[str, Any]]:
         """评论区的原始评论(最多 MAX_COMMENT_PAGES 页)。"""
@@ -494,15 +495,17 @@ class FeishuProject:
     # ------------------------------------------------------------ 图片和视频(给 AI 参考)
 
     async def fetch_media(self, defect_id: str) -> SourceMedia:
-        """缺陷里的图片和视频。来源两处:
+        """缺陷里的图片和视频。来源三处:
 
         - 描述:查询返回的描述是纯文本、图片没了,要用 `workitem get --fields '["description"]'` 取 markdown,
           从里面找 `![](https://project.feishu.cn/…)`;
         - 「多个附件」字段:查询的值是 `key_label_value_list: [{key: 下载链接, label: 文件名}]`,
-          按文件名的扩展名分图片、视频、其它,不用先下载。
+          按文件名的扩展名分图片、视频、其它,不用先下载;
+        - **评论里的截图**:评论内容是 markdown,`![](链接)`(和描述一样,真实飞书验证过能下载),标签「评论图 N」,
+          编号和读评论时正文里的「[截图:评论图 N]」对得上(见 `_render_comment_images`)。
 
         图片下载到本机缓存(见 services/media.py 的规则),视频和其它只记名字。单张图片失败只计数,不抛出;
-        整体读不到(没登录、网络)才抛出。评论里的附件和「缺陷附件」复合字段暂不读。
+        整体读不到(没登录、网络)才抛出。评论里的 `file_url` 附件(不透明、没有文件名)和「缺陷附件」复合字段暂不读。
         **未经真实飞书整体验证**:描述 markdown、附件字段的结构和下载命令各自验证过,合起来的流程没有。
         """
         if not defect_id.startswith(ID_PREFIX) or not defect_id[len(ID_PREFIX) :].isdigit():
@@ -525,6 +528,16 @@ class FeishuProject:
                     videos.append(name)
                 case _:
                     others.append(name)
+
+        # 评论里的截图,排在描述图后面;评论读不到不影响描述和附件里的图片(评论本身由 fetch_comments 读,失败时它会提示)
+        try:
+            _, comment_images = _render_comment_images(_useful_comments_by_time(await self._raw_comments(defect_id)))
+        except Exception as e:
+            log.warning("读取 %s 评论里的截图失败:%s", defect_id, e)
+            comment_images = []
+        for label, url in comment_images:
+            if all(url != u for _, u in candidates):
+                candidates.append((label, url))
 
         wanted, skipped = candidates[: media.MAX_IMAGES], max(len(candidates) - media.MAX_IMAGES, 0)
         images: list[MediaImage] = []
@@ -671,6 +684,37 @@ class FeishuProject:
 
 
 # ---------------------------------------------------------------- 编号
+
+
+#: 评论里的截图:内容是 markdown,`![](链接)<!-- 编号 -->`,和描述里的一样(真实飞书验证过,能用 attachment +download 下载)
+_COMMENT_IMAGE = re.compile(r"!\[[^\]]*\]\(\s*(https?://[^)\s]+)\s*\)(?:[ \t]*<!--.*?-->)?", re.S)
+
+
+def _useful_comments_by_time(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """交给 AI 看的评论,按时间从早到晚(时间格式是 YYYY-MM-DD HH:MM:SS,按文字排就是按时间排)。"""
+    return sorted((c for c in raw if _is_useful_comment(c)), key=lambda c: str(c.get("created_at") or ""))
+
+
+def _render_comment_images(comments: list[dict[str, Any]]) -> tuple[list[str], list[tuple[str, str]]]:
+    """每条评论的正文(截图的 markdown 换成「[截图:评论图 N]」),以及按出现顺序编号的 (标签, 下载链接)。
+
+    评论读取和图片下载两处都用它,编号才对得上:传入的评论必须是同一批、同样的顺序。
+    不是飞书域名的图片不下载,正文里写明。
+    """
+    labels: dict[str, str] = {}
+    images: list[tuple[str, str]] = []
+
+    def replace(match: re.Match[str]) -> str:
+        url = match.group(1)
+        if not media.allowed_url(url):
+            return "[图片:不是飞书里的链接,未读取]"
+        if url not in labels:
+            labels[url] = f"评论图 {len(labels) + 1}"
+            images.append((labels[url], url))
+        return f"[截图:{labels[url]}]"
+
+    texts = [_COMMENT_IMAGE.sub(replace, str(c.get("content") or "")).strip() for c in comments]
+    return texts, images
 
 
 def _is_useful_comment(comment: dict[str, Any]) -> bool:

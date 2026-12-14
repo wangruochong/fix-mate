@@ -1424,3 +1424,77 @@ class TestFetchMedia:
         fake = MediaMeegle(**{"workitem get": CommandResult(1, "", "no local token")})
         with pytest.raises(FeishuError, match="还没有登录"):
             await media_feishu(fake, tmp_path).fetch_media("BUG-7062131562")
+
+
+class TestCommentImages:
+    """评论里的截图(真实飞书验证过:评论内容是 markdown `![](链接)<!-- 编号 -->`,链接能下载)要读给 AI 看。"""
+
+    def feishu_with(self, tmp_path, comments, *, contents=None, markdown="", **extra):
+        fake = MediaMeegle(
+            markdown=markdown,
+            contents=contents or {},
+            **{"comment list": comments_page(*comments), "user search": users(u1="张三"), **extra},
+        )
+        return media_feishu(fake, tmp_path), fake
+
+    async def test_an_image_only_comment_becomes_a_placeholder_and_the_image_is_downloaded(self, tmp_path):
+        url = FILE_URL + "tok1"
+        real = f"![]({url})<!-- 94F2DFBD-1772-4542-80E0-7C47071EE519 -->\n"  # 真实评论的形状
+        feishu_, fake = self.feishu_with(tmp_path, [comment(real)], contents={url: PNG})
+        [c] = await feishu_.fetch_comments("BUG-7062131562")
+        assert c.content == "[截图:评论图 1]" and url not in c.content and "94F2DFBD" not in c.content
+        found = await feishu_.fetch_media("BUG-7062131562")
+        assert [i.label for i in found.images] == ["评论图 1"] and found.images[0].path.read_bytes() == PNG
+        assert fake.downloads() == [url]
+
+    async def test_text_is_kept_next_to_the_image(self, tmp_path):
+        url = FILE_URL + "tok1"
+        feishu_, _ = self.feishu_with(
+            tmp_path, [comment(f"点开就这样\n![]({url})<!-- x -->\n再没别的了")], contents={url: PNG}
+        )
+        [c] = await feishu_.fetch_comments("BUG-7062131562")
+        assert c.content == "点开就这样\n[截图:评论图 1]\n再没别的了"
+
+    async def test_numbers_follow_time_order_and_match_between_comments_and_images(self, tmp_path):
+        a, b = FILE_URL + "a", FILE_URL + "b"
+        comments = [  # 飞书返回的顺序和时间顺序不一样
+            comment(f"![]({b})", created="2026-08-03 16:00:00", comment_id="c2"),
+            comment(f"![]({a})", created="2026-08-03 15:00:00", comment_id="c1"),
+        ]
+        feishu_, _ = self.feishu_with(tmp_path, comments, contents={a: PNG, b: JPEG})
+        texts = [c.content for c in await feishu_.fetch_comments("BUG-7062131562")]
+        assert texts == ["[截图:评论图 1]", "[截图:评论图 2]"]  # 早的是 1
+        found = await feishu_.fetch_media("BUG-7062131562")
+        assert [(i.label, i.path.suffix) for i in found.images] == [("评论图 1", ".png"), ("评论图 2", ".jpg")]
+
+    async def test_the_same_image_in_two_comments_is_one_image(self, tmp_path):
+        url = FILE_URL + "same"
+        comments = [
+            comment(f"![]({url})", comment_id="c1"),
+            comment(f"又一次 ![]({url})", created="2026-08-03 16:00:00", comment_id="c2"),
+        ]
+        feishu_, fake = self.feishu_with(tmp_path, comments, contents={url: PNG})
+        texts = [c.content for c in await feishu_.fetch_comments("BUG-7062131562")]
+        assert texts == ["[截图:评论图 1]", "又一次 [截图:评论图 1]"]
+        assert len((await feishu_.fetch_media("BUG-7062131562")).images) == 1 and fake.downloads() == [url]
+
+    async def test_description_images_come_first_then_comment_images(self, tmp_path):
+        d, c = FILE_URL + "desc", FILE_URL + "cmt"
+        feishu_, _ = self.feishu_with(tmp_path, [comment(f"![]({c})")], contents={d: PNG, c: JPEG}, markdown=md(d))
+        found = await feishu_.fetch_media("BUG-7062131562")
+        assert [i.label for i in found.images] == ["描述图 1", "评论图 1"]
+
+    async def test_a_link_outside_feishu_is_not_downloaded_and_says_so(self, tmp_path):
+        evil = "https://evil.example.com/a.png"
+        feishu_, fake = self.feishu_with(tmp_path, [comment(f"![]({evil})")])
+        [c] = await feishu_.fetch_comments("BUG-7062131562")
+        assert "未读取" in c.content and evil not in c.content
+        assert (await feishu_.fetch_media("BUG-7062131562")).empty and fake.downloads() == []
+
+    async def test_unreadable_comments_do_not_cost_the_description_images(self, tmp_path):
+        d = FILE_URL + "desc"
+        feishu_, _ = self.feishu_with(
+            tmp_path, [], contents={d: PNG}, markdown=md(d), **{"comment list": CommandResult(1, "", "boom")}
+        )
+        found = await feishu_.fetch_media("BUG-7062131562")
+        assert [i.label for i in found.images] == ["描述图 1"]
