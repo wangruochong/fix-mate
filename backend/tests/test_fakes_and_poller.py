@@ -259,6 +259,24 @@ class TestPoller:
         assert await FeishuPoller(feishu, world.commands, interval=60).poll_once() == 5
         assert len(world.notifications()) == before + 1
 
+    async def test_a_failure_is_notified_but_not_when_meegle_was_just_cancelled_by_shutdown(self, world):
+        """Ctrl+C 会把信号连同子进程一起发出去:正在拉取的 meegle 被掐断,这不是飞书的问题,不能报「同步失败」。"""
+        feishu = FakeFeishu()
+        poller = FeishuPoller(feishu, world.commands, interval=60, notifier=world.scheduler._notifier)
+        title = "从飞书同步缺陷失败"
+
+        feishu.failures["fetch_assigned"] = RuntimeError('飞书操作失败:Post "https://x": context canceled')
+        with pytest.raises(RuntimeError):
+            await poller.poll_once()
+        assert not any(n.title == title for n in world.notifications())
+        assert poller.status().last_error  # 状态里还是记下来了
+
+        poller = FeishuPoller(feishu, world.commands, interval=60, notifier=world.scheduler._notifier)
+        feishu.failures["fetch_assigned"] = RuntimeError("网络不通")
+        with pytest.raises(RuntimeError):
+            await poller.poll_once()
+        assert any(n.title == title for n in world.notifications())  # 真的失败照常通知
+
     async def test_failures_do_not_kill_the_polling_task(self, world):
         feishu = FakeFeishu()
         feishu.failures["fetch_assigned"] = RuntimeError("网络不通")

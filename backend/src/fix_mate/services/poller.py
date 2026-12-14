@@ -20,6 +20,8 @@ from fix_mate.services.commands import Commands
 from fix_mate.services.errors import DomainError
 from fix_mate.services.notifier import Notifier
 
+CANCELLED_BY_SHUTDOWN = "context canceled"
+
 log = logging.getLogger(__name__)
 
 #: 失败后重试间隔的上限
@@ -90,7 +92,9 @@ class FeishuPoller:
     def _record_failure(self, message: str) -> None:
         first_in_a_row = self._last_error is None
         self._last_error = message
-        if first_in_a_row and self._notifier:  # 连续失败只通知第一次
+        # 连续失败只通知第一次。meegle 被「取消」不是飞书出了问题:关闭 FixMate(Ctrl+C)时信号会连同子进程一起发出去,
+        # 正在拉取的 meegle 被掐断,这时通知用户同步失败是假警报
+        if first_in_a_row and self._notifier and CANCELLED_BY_SHUTDOWN not in message:
             self._notifier.notify("从飞书同步缺陷失败", message, "warn")
         self._on_status_change()
 
