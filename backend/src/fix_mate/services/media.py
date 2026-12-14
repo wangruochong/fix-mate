@@ -8,6 +8,7 @@
 """
 
 import hashlib
+import json
 import re
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -94,3 +95,22 @@ def finish_download(folder: Path, key: str) -> Path | None:
     final = folder / f"{key}.{ext}"
     tmp.replace(final)
     return final
+
+
+def _marker_path(folder: Path, key: str) -> Path:
+    return folder / f"{key}.meta"
+
+
+def write_marker(folder: Path, key: str, kind: str, name: str) -> None:
+    """不是图片的评论附件(视频等)不留文件,只记它是什么,免得每次处理都再下载一遍。"""
+    _marker_path(folder, key).write_text(json.dumps({"kind": kind, "name": name}, ensure_ascii=False), encoding="utf-8")
+
+
+def read_marker(folder: Path, key: str) -> tuple[str, str] | None:
+    """之前下载过、不是图片的评论附件:(video 或 other, 文件名)。没有或损坏就是 None。"""
+    try:
+        data = json.loads(_marker_path(folder, key).read_text(encoding="utf-8"))
+        kind, name = data["kind"], data["name"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return (kind, name) if kind in ("video", "other") and isinstance(name, str) else None

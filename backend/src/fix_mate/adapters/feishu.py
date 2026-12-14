@@ -429,7 +429,6 @@ class FeishuProject:
                 author=names.get(str(c.get("creator")), UNKNOWN_AUTHOR),
                 created_at=str(c.get("created_at") or ""),
                 content=text,
-                has_attachment=bool(c.get("file_url")),
             )
             for c, text in zip(wanted, texts, strict=True)
         ]
@@ -514,16 +513,16 @@ class FeishuProject:
         project = await self._resolve_space()
         meta = await self._meta_for(project)
 
-        candidates: list[tuple[str, str]] = []  # (标签, 下载链接),描述里的在前
+        candidates: list[tuple[str, str, str]] = []  # (标签, 下载链接, 种类),描述里的在前;种类见 _render_comment_images
         for n, url in enumerate(media.description_image_urls(await self._description(project, work_item, meta)), 1):
-            candidates.append((f"描述图 {n}", url))
+            candidates.append((f"描述图 {n}", url, "image"))
         videos: list[str] = []
         others: list[str] = []
         for url, name in await self._attachments(project, work_item, meta):
             match media.classify(name):
                 case "image":
-                    if all(url != u for _, u in candidates):
-                        candidates.append((name, url))
+                    if all(url != u for _, u, _ in candidates):
+                        candidates.append((name, url, "image"))
                 case "video":
                     videos.append(name)
                 case _:
@@ -535,14 +534,23 @@ class FeishuProject:
         except Exception as e:
             log.warning("读取 %s 评论里的截图失败:%s", defect_id, e)
             comment_images = []
-        for label, url in comment_images:
-            if all(url != u for _, u in candidates):
-                candidates.append((label, url))
+        for label, url, kind in comment_images:
+            if all(url != u for _, u, _ in candidates):
+                candidates.append((label, url, kind))
 
         wanted, skipped = candidates[: media.MAX_IMAGES], max(len(candidates) - media.MAX_IMAGES, 0)
         images: list[MediaImage] = []
         failed = 0
-        for label, url in wanted:
+        for label, url, kind in wanted:
+            if kind == "attachment":  # 不知道是什么:下载后按文件头和文件名分
+                found = await self._download_attachment(project, work_item, defect_id, url)
+                if found is None:
+                    failed += 1
+                elif isinstance(found, Path):
+                    images.append(MediaImage(label, found))
+                else:
+                    (videos if found[0] == "video" else others).append(f"{label}({found[1]})")
+                continue
             path = await self._download_image(project, work_item, defect_id, url)
             if path is None:
                 failed += 1
@@ -597,6 +605,43 @@ class FeishuProject:
             return path
         except (FeishuError, OSError) as e:
             log.warning("下载 %s 的飞书图片失败:%s", defect_id, e)
+            with contextlib.suppress(OSError):
+                media.temp_path(folder, key).unlink(missing_ok=True)
+            return None
+
+    async def _download_attachment(
+        self, project: str, work_item: str, defect_id: str, url: str
+    ) -> Path | tuple[str, str] | None:
+        """下载评论里以附件形式发的文件(不知道是图片还是视频)。
+
+        返回:图片 → 缓存路径;视频或其它 → (video 或 other, 文件名),文件不留(太大,AI 也看不了),
+        但记一个小标记文件,下次不用再下载一遍;失败(下载出错、命令不可用)→ None。
+        """
+        if self._media_dir is None or not media.allowed_url(url):
+            return None
+        folder = self._media_dir / defect_id
+        key = media.url_key(url)
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            if (hit := media.cached_image(folder, key)) is not None:
+                return hit
+            if (known := media.read_marker(folder, key)) is not None:
+                return known
+            tmp = media.temp_path(folder, key)
+            tmp.unlink(missing_ok=True)
+            args = ["attachment", "+download", url, "--project-key", project, "--work-item-id", work_item]
+            result = await self._call([*args, "--output", str(tmp)], timeout=media.DOWNLOAD_TIMEOUT)
+            name = str(result.get("name") or "") if isinstance(result, dict) else ""
+            if (path := media.finish_download(folder, key)) is not None:
+                return path
+            kind = media.classify(name)
+            if kind == "image":  # 名字说是图片,但文件头不对或太大:当失败算,不当成视频
+                log.warning("%s 的一个评论附件(%s)不是合格的图片(类型不对或超过大小上限),已丢弃", defect_id, name)
+                return None
+            media.write_marker(folder, key, kind, name or "未知文件")
+            return (kind, name or "未知文件")
+        except (FeishuError, OSError) as e:
+            log.warning("下载 %s 的评论附件失败:%s", defect_id, e)
             with contextlib.suppress(OSError):
                 media.temp_path(folder, key).unlink(missing_ok=True)
             return None
@@ -695,32 +740,49 @@ def _useful_comments_by_time(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted((c for c in raw if _is_useful_comment(c)), key=lambda c: str(c.get("created_at") or ""))
 
 
-def _render_comment_images(comments: list[dict[str, Any]]) -> tuple[list[str], list[tuple[str, str]]]:
-    """每条评论的正文(截图的 markdown 换成「[截图:评论图 N]」),以及按出现顺序编号的 (标签, 下载链接)。
+def _render_comment_images(comments: list[dict[str, Any]]) -> tuple[list[str], list[tuple[str, str, str]]]:
+    """每条评论的正文,以及按出现顺序编号的要下载的 (标签, 下载链接, 种类)。
 
-    评论读取和图片下载两处都用它,编号才对得上:传入的评论必须是同一批、同样的顺序。
-    不是飞书域名的图片不下载,正文里写明。
+    - 内嵌的截图(markdown `![](链接)`):换成「[截图:评论图 N]」,种类 image,一定是图片;
+    - 以附件形式发的(`file_url`,常常是 content 为空的单独一条):正文里写「[附件:评论附件 N]」,种类 attachment,
+      没有文件名、不知道是图片还是视频,要下载后才知道。
+
+    评论读取和下载两处都用它,编号才对得上:传入的评论必须是同一批、同样的顺序。不是飞书域名的链接不下载,正文里写明。
     """
     labels: dict[str, str] = {}
-    images: list[tuple[str, str]] = []
+    items: list[tuple[str, str, str]] = []
+
+    def label_for(url: str, prefix: str, kind: str) -> str:
+        if url not in labels:
+            labels[url] = f"{prefix} {sum(1 for _, _, k in items if k == kind) + 1}"
+            items.append((labels[url], url, kind))
+        return labels[url]
 
     def replace(match: re.Match[str]) -> str:
         url = match.group(1)
         if not media.allowed_url(url):
             return "[图片:不是飞书里的链接,未读取]"
-        if url not in labels:
-            labels[url] = f"评论图 {len(labels) + 1}"
-            images.append((labels[url], url))
-        return f"[截图:{labels[url]}]"
+        return f"[截图:{label_for(url, '评论图', 'image')}]"
 
-    texts = [_COMMENT_IMAGE.sub(replace, str(c.get("content") or "")).strip() for c in comments]
-    return texts, images
+    texts = []
+    for c in comments:
+        text = _COMMENT_IMAGE.sub(replace, str(c.get("content") or "")).strip()
+        if file_url := str(c.get("file_url") or ""):
+            note = (
+                f"[附件:{label_for(file_url, '评论附件', 'attachment')}]"
+                if media.allowed_url(file_url)
+                else "[附件:不是飞书里的链接,未读取]"
+            )
+            text = f"{text}\n{note}" if text else note
+        texts.append(text)
+    return texts, items
 
 
 def _is_useful_comment(comment: dict[str, Any]) -> bool:
-    """交给 AI 看的评论:有内容,且不是 FixMate 自己发的。"""
+    """交给 AI 看的评论:有内容或有附件(带附件发的评论,飞书会拆成两条:一条文字、一条 content 为空只有 file_url),
+    且不是 FixMate 自己发的。"""
     content = str(comment.get("content") or "").strip()
-    return bool(content) and not content.startswith(OWN_COMMENT_MARK)
+    return bool(content or comment.get("file_url")) and not content.startswith(OWN_COMMENT_MARK)
 
 
 def _comment_time(value: Any) -> datetime | None:

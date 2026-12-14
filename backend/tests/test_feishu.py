@@ -667,9 +667,9 @@ class TestFetchComments:
         found, _ = await self.fetch(page)
         assert [c.content for c in found] == ["有用的补充"]
 
-    async def test_a_comment_with_an_attachment_is_marked(self):
+    async def test_a_comment_with_an_attachment_outside_feishu_is_noted_and_not_read(self):
         found, _ = await self.fetch(comments_page(comment("看截图", file_url="https://x/y.png")))
-        assert found[0].has_attachment is True
+        assert found[0].content == "看截图\n[附件:不是飞书里的链接,未读取]"
 
     async def test_reads_further_pages_but_not_endlessly(self):
         pages = [comments_page(comment(f"第{n}页", comment_id=f"c{n}"), page=n, pages=9) for n in range(1, 10)]
@@ -1234,8 +1234,9 @@ def description_get(markdown: str):
 class MediaMeegle(FakeMeegle):
     """在 FakeMeegle 上加 `attachment +download`:按链接给出文件内容(写到 --output),没登记的链接下载失败。"""
 
-    def __init__(self, *, markdown="", files=(), contents: dict[str, bytes] | None = None, **responses):
+    def __init__(self, *, markdown="", files=(), contents: dict[str, bytes] | None = None, names=None, **responses):
         self.contents = contents or {}
+        self.names = names or {}  # 下载结果里的文件名(真实的会给,如 christmas_cheer.png)
         super().__init__(
             **{
                 "workitem get": description_get(markdown),
@@ -1250,7 +1251,8 @@ class MediaMeegle(FakeMeegle):
         if content is None:
             return CommandResult(1, "", '{"error":{"code":"x","message":"下载失败了"}}')
         Path(option(args, "--output")).write_bytes(content)
-        return ok({"path": option(args, "--output"), "size": len(content), "name": "x", "mime_type": "image/png"})
+        name = self.names.get(args[2], "x")
+        return ok({"path": option(args, "--output"), "size": len(content), "name": name, "mime_type": "x/y"})
 
     def downloads(self) -> list[str]:
         return [c[2] for c in self.args_of("attachment +download")]
@@ -1498,3 +1500,76 @@ class TestCommentImages:
         )
         found = await feishu_.fetch_media("BUG-7062131562")
         assert [i.label for i in found.images] == ["描述图 1"]
+
+
+class TestCommentAttachments:
+    """以附件形式发的评论文件。真实形状(BUG-7207896569):带附件发的评论被飞书拆成两条,
+    一条文字「活动截图」,一条 content 为空、只有 file_url;下载结果里有文件名(christmas_cheer.png)。"""
+
+    def feishu_with(self, tmp_path, comments, **kw):
+        fake = MediaMeegle(**{"comment list": comments_page(*comments), "user search": users(u1="张三"), **kw})
+        return media_feishu(fake, tmp_path), fake
+
+    async def test_an_attachment_only_comment_is_not_dropped_and_its_image_is_read(self, tmp_path):
+        url = FILE_URL + "att1"
+        comments = [
+            comment("活动截图\n", created="2026-12-14 18:38:06", comment_id="c1"),
+            comment("", file_url=url, created="2026-12-14 18:38:06", comment_id="c2"),
+        ]
+        feishu_, _ = self.feishu_with(tmp_path, comments, contents={url: PNG}, names={url: "christmas_cheer.png"})
+        texts = [c.content for c in await feishu_.fetch_comments("BUG-7062131562")]
+        assert texts == ["活动截图", "[附件:评论附件 1]"]
+        found = await feishu_.fetch_media("BUG-7062131562")
+        assert [i.label for i in found.images] == ["评论附件 1"] and found.images[0].path.read_bytes() == PNG
+        assert (found.videos, found.others, found.failed) == ((), (), 0)
+
+    async def test_a_video_attachment_is_named_not_kept_and_not_downloaded_again(self, tmp_path):
+        url = FILE_URL + "vid"
+        feishu_, fake = self.feishu_with(
+            tmp_path,
+            [comment("", file_url=url)],
+            contents={url: b"\x00\x00\x00\x18ftypmp42" + b"\0" * 64},
+            names={url: "bug.mp4"},
+        )
+        found = await feishu_.fetch_media("BUG-7062131562")
+        assert found.images == () and found.videos == ("评论附件 1(bug.mp4)",) and found.failed == 0
+        assert not list((tmp_path / "media" / "BUG-7062131562").glob("*.part"))  # 临时文件没留下
+        again = await feishu_.fetch_media("BUG-7062131562")
+        assert again.videos == found.videos and fake.downloads() == [url]  # 第二次靠标记,没有再下载
+
+    async def test_other_files_are_listed_by_name(self, tmp_path):
+        url = FILE_URL + "log"
+        feishu_, _ = self.feishu_with(
+            tmp_path, [comment("", file_url=url)], contents={url: b"hello"}, names={url: "run.log"}
+        )
+        found = await feishu_.fetch_media("BUG-7062131562")
+        assert found.others == ("评论附件 1(run.log)",) and found.videos == ()
+
+    async def test_a_failed_download_is_counted_and_retried_next_time(self, tmp_path):
+        url = FILE_URL + "gone"
+        feishu_, fake = self.feishu_with(tmp_path, [comment("", file_url=url)], contents={})  # 下载会失败
+        assert (await feishu_.fetch_media("BUG-7062131562")).failed == 1
+        assert (await feishu_.fetch_media("BUG-7062131562")).failed == 1 and len(fake.downloads()) == 2  # 失败不记标记
+
+    async def test_a_picture_with_an_image_name_but_wrong_content_is_a_failure_not_a_video(self, tmp_path):
+        url = FILE_URL + "fake"
+        feishu_, _ = self.feishu_with(
+            tmp_path, [comment("", file_url=url)], contents={url: b"not an image"}, names={url: "a.png"}
+        )
+        found = await feishu_.fetch_media("BUG-7062131562")
+        assert found.images == () and found.videos == () and found.failed == 1
+
+    async def test_inline_screenshots_and_attachments_are_numbered_separately(self, tmp_path):
+        inline, att = FILE_URL + "inline", FILE_URL + "att"
+        comments = [
+            comment(f"![]({inline})", created="2026-12-14 18:00:00", comment_id="c1"),
+            comment("", file_url=att, created="2026-12-14 18:30:00", comment_id="c2"),
+        ]
+        feishu_, _ = self.feishu_with(tmp_path, comments, contents={inline: PNG, att: JPEG}, names={att: "b.jpg"})
+        texts = [c.content for c in await feishu_.fetch_comments("BUG-7062131562")]
+        assert texts == ["[截图:评论图 1]", "[附件:评论附件 1]"]
+        assert [i.label for i in (await feishu_.fetch_media("BUG-7062131562")).images] == ["评论图 1", "评论附件 1"]
+
+    async def test_an_own_fixmate_comment_is_still_skipped_even_with_a_file(self, tmp_path):
+        feishu_, _ = self.feishu_with(tmp_path, [comment("【FixMate】\n@张三 请补充", file_url=FILE_URL + "x")])
+        assert await feishu_.fetch_comments("BUG-7062131562") == []
