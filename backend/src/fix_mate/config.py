@@ -1,6 +1,7 @@
 """运行配置。全部来自环境变量,都有适合本地使用的默认值。"""
 
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -55,8 +56,13 @@ class Settings:
 
     @property
     def web_root(self) -> Path | None:
-        """前端构建产物目录:显式指定的,否则取仓库里的 web/dist(存在才算)。"""
-        candidate = self.web_dir or Path(__file__).resolve().parents[3] / "web" / "dist"
+        """前端构建产物目录:显式指定的;打包成独立程序时是包里的 web_dist;否则取仓库里的 web/dist(存在才算)。"""
+        if self.web_dir:
+            candidate = self.web_dir
+        elif getattr(sys, "frozen", False):
+            candidate = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent)) / "web_dist"
+        else:
+            candidate = Path(__file__).resolve().parents[3] / "web" / "dist"
         return candidate if (candidate / "index.html").is_file() else None
 
     @classmethod

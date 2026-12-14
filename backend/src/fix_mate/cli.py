@@ -13,7 +13,7 @@ import time
 from collections.abc import MutableMapping, Sequence
 from pathlib import Path
 
-from fix_mate import service
+from fix_mate import __version__, service
 from fix_mate.config import Settings
 from fix_mate.logging_setup import LOG_NAME, log_dir, setup_logging
 
@@ -31,6 +31,7 @@ def apply_demo_env(environ: MutableMapping[str, str]) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="fixmate", description="FixMate:飞书缺陷 → Claude 修复 → 你审核 → 接受发布")
+    parser.add_argument("-V", "--version", action="version", version=f"fixmate {__version__}")
     parser.add_argument("-d", "--demo", action="store_true", dest="root_demo", help="等同于 fixmate run -d")
     sub = parser.add_subparsers(dest="command", metavar="命令")
 

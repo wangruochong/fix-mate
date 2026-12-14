@@ -6,3 +6,6 @@
 
 # 本地环境配置
 .env
+
+# 打包产物(scripts/build-release.sh)
+release/

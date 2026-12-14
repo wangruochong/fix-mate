@@ -1,7 +1,7 @@
 [project]
 name = "fix-mate"
 version = "0.1.0"
-description = "Add your description here"
+description = "FixMate:自动拉取飞书缺陷,让 AI 修复,用户审核后接受发布"
 readme = "README.md"
 authors = [
     { name = "王若冲", email = "ruochong.wang@me2zen.com" }

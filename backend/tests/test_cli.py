@@ -218,3 +218,22 @@ class TestService:
         assert "8787" in capsys.readouterr().err
         assert cli.cmd_uninstall(settings(tmp_path), home=tmp_path, launchctl=FakeLaunchctl(), uid=501) == 0
         assert "本来就没有安装" in capsys.readouterr().out
+
+
+class TestPackaging:
+    def test_version_flag(self, capsys):
+        with pytest.raises(SystemExit) as e:
+            cli.main(["--version"], environ={})
+        assert e.value.code == 0 and capsys.readouterr().out.startswith("fixmate ")
+
+    def test_frozen_program_finds_its_front_end_next_to_itself(self, tmp_path, monkeypatch):
+        (tmp_path / "web_dist").mkdir()
+        (tmp_path / "web_dist" / "index.html").write_text("<html></html>")
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+        assert Settings().web_root == tmp_path / "web_dist"
+
+    def test_an_explicit_web_dir_wins_and_a_missing_one_means_no_front_end(self, tmp_path):
+        assert Settings(web_dir=tmp_path).web_root is None  # 没有 index.html
+        (tmp_path / "index.html").write_text("<html></html>")
+        assert Settings(web_dir=tmp_path).web_root == tmp_path
