@@ -638,3 +638,16 @@ class TestAssessPromptsFightStaleCode:
 
         for text in (assess_prompt(DEFECT), reassess_prompt(DEFECT)):
             assert "被截断" in text and "head_limit" in text and "Read 最相关的那几个文件" in text
+
+
+class TestAssessPromptLeansTowardAReviewableGuess:
+    """真实事故后的改进(BUG-7205194850):标题只说「位置不对」,代码里恰好有一行手工的坐标偏移,AI 却只问用户、没有推测去修。
+    修复要经过用户审核,猜错的代价小于追问,所以有明显最可能的改法就该先修,并如实标明是推测。"""
+
+    def test_both_assess_prompts_ask_for_a_flagged_guess_before_asking_the_user(self):
+        from fix_mate.adapters.claude import assess_prompt, reassess_prompt
+
+        for text in (assess_prompt(DEFECT), reassess_prompt(DEFECT)):
+            assert "带着推测去修,好过反复追问" in text and "明显最可能" in text
+            assert "以「推测:」开头" in text and "40 到 60" in text  # 推测要如实标出来、置信度写低
+            assert "几个同样可能" in text and "只有创建人才知道" in text  # 什么时候仍然该问
