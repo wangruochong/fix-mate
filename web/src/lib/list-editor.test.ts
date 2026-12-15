@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Defect } from '@/types/defect'
 import {
   distinctValues,
+  matchesText,
   emptyFilter,
   filterCount,
   filterDefects,
@@ -71,5 +72,39 @@ describe('已选集合运算', () => {
   })
   it('统计被筛选隐藏的已选数量', () => {
     expect(hiddenSelectedCount(new Set(['A', 'Z', 'Y']), [{ id: 'A' }])).toBe(2)
+  })
+})
+
+
+describe('matchesText(版本、需求的模糊匹配)', () => {
+  const target = '【Journey】赛季31-圣诞欢乐(Christmas Cheer)mini3棋盘'
+  it('关键词是目标的一部分就匹配,不用输完整', () => {
+    for (const q of ['圣诞', 'cheer', 'Christmas', 'mini3', '31', '赛季31']) expect(matchesText(q, target)).toBe(true)
+  })
+  it('不分大小写,_ - 空格括号都不影响:christmas_cheer 能找到 Christmas Cheer', () => {
+    for (const q of ['christmas_cheer', 'CHRISTMAS-CHEER', 'christmas cheer', 'christmascheer', '（Christmas Cheer）']) {
+      expect(matchesText(q, target)).toBe(true)
+    }
+  })
+  it('多个词要同时出现,顺序随意', () => {
+    expect(matchesText('圣诞 mini3', target)).toBe(true)
+    expect(matchesText('mini3 圣诞', target)).toBe(true)
+    expect(matchesText('圣诞 万圣节', target)).toBe(false)
+  })
+  it('不相关的不匹配;空关键词和只有符号的关键词不限制', () => {
+    expect(matchesText('万圣节', target)).toBe(false)
+    expect(matchesText('', target)).toBe(true)
+    expect(matchesText(' _ - ', target)).toBe(true)
+  })
+})
+
+describe('版本、需求筛选是模糊匹配,不再要求完全一致', () => {
+  it('只输入一部分关键词也能筛出来', () => {
+    expect(filterDefects(defects, { ...emptyFilter(), requirement: '账号' }, lists).map((d) => d.id)).toEqual(['A', 'B'])
+    expect(filterDefects(defects, { ...emptyFilter(), requirement: '报表' }, lists).map((d) => d.id)).toEqual(['C'])
+    expect(filterDefects(defects, { ...emptyFilter(), version: '3.7' }, lists).map((d) => d.id)).toEqual(['B'])
+  })
+  it('筛选个数仍然按「填了关键词」算一个', () => {
+    expect(filterCount({ ...emptyFilter(), version: '3.8', requirement: '账号' })).toBe(2)
   })
 })

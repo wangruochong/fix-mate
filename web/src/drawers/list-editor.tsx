@@ -17,6 +17,7 @@ import {
   filterCount,
   filterDefects,
   hiddenSelectedCount,
+  matchesText,
   selectAllVisible,
   toggleItem,
   type EditorFilter,
@@ -240,8 +241,8 @@ function FilterPanel({
   defects: Defect[]
   count: number
 }) {
-  const versions = useMemo(() => distinctValues(defects, 'version'), [defects])
-  const requirements = useMemo(() => distinctValues(defects, 'requirement'), [defects])
+  const versions = useMemo(() => distinctValues(defects, 'version').filter(Boolean), [defects])
+  const requirements = useMemo(() => distinctValues(defects, 'requirement').filter(Boolean), [defects])
 
   return (
     <div className="flex flex-none flex-col gap-[11px] border-y bg-panel-2 px-[22px] py-3">
@@ -277,8 +278,8 @@ function FilterPanel({
             ))}
           </FilterRow>
           <div className="flex items-center gap-2.5">
-            <AutoFilter label="版本" placeholder="规划版本,如 3.8" options={versions} value={filter.version} onChange={(version) => onChange({ ...filter, version })} />
-            <AutoFilter label="需求" placeholder="关联需求,如 账号" options={requirements} value={filter.requirement} onChange={(requirement) => onChange({ ...filter, requirement })} />
+            <AutoFilter label="版本" placeholder="规划版本,输入关键词即可,如 3.8" options={versions} value={filter.version} onChange={(version) => onChange({ ...filter, version })} />
+            <AutoFilter label="需求" placeholder="关联需求,输入关键词即可,如 圣诞 或 cheer" options={requirements} value={filter.requirement} onChange={(requirement) => onChange({ ...filter, requirement })} />
           </div>
           <label className="flex items-center gap-2.5 text-[13px]">
             <Switch label="只看还没加入任何清单的缺陷" checked={filter.unlistedOnly} onCheckedChange={(unlistedOnly) => onChange({ ...filter, unlistedOnly })} />
@@ -315,7 +316,10 @@ function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; chi
   )
 }
 
-/** 带模糊补全的筛选输入。选中后变成可移除的标记。 */
+/**
+ * 版本、需求的筛选输入:边输入边筛选(模糊匹配,见 matchesText),不用输完整;
+ * 点进输入框就列出候选值,输入时候选值也跟着缩小,点一个候选值会填进输入框。
+ */
 function AutoFilter({
   label,
   placeholder,
@@ -329,44 +333,43 @@ function AutoFilter({
   value: string
   onChange: (v: string) => void
 }) {
-  const [query, setQuery] = useState('')
   const [focused, setFocused] = useState(false)
+  const q = value.trim()
+  // 候选值:先放包含关键词的,再放字母顺序模糊匹配的;最多列 30 个,多了让用户继续输入缩小范围
+  const hits = useMemo(() => {
+    if (!q) return options.slice(0, MAX_SUGGESTIONS)
+    const exact = options.filter((o) => matchesText(q, o))
+    const loose = options.filter((o) => !exact.includes(o) && fuzzy(q, o))
+    return [...exact, ...loose].slice(0, MAX_SUGGESTIONS)
+  }, [options, q])
 
-  if (value) {
-    return (
-      <div className="min-w-0 flex-1">
-        <span className="inline-flex h-7 max-w-full items-center gap-1 rounded-full bg-primary-soft pr-1.5 pl-2.5 text-[12.5px] text-primary-text">
-          <span className="truncate">
-            {label} {value}
-          </span>
-          <button
-            type="button"
-            aria-label={`清除${label}筛选`}
-            onClick={() => onChange('')}
-            className="grid size-[18px] flex-none place-items-center rounded-full opacity-70 hover:bg-primary/20 hover:opacity-100"
-          >
-            <X className="size-2.5" />
-          </button>
-        </span>
-      </div>
-    )
-  }
-
-  const q = query.trim()
-  const hits = q ? options.filter((o) => fuzzy(q, o)) : []
   return (
     <div className="relative min-w-0 flex-1">
       <Input
-        className="h-8 rounded-md bg-card px-2.5 text-[13px] md:text-[13px] dark:bg-card"
+        className={cn('h-8 rounded-md bg-card px-2.5 text-[13px] md:text-[13px] dark:bg-card', value && 'pr-7')}
         placeholder={placeholder}
         aria-label={`${label}筛选`}
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
       />
-      {focused && q && (
-        <div className="absolute top-full right-0 left-0 z-10 mt-1 overflow-hidden rounded-md border bg-popover shadow-pop">
+      {value && (
+        <button
+          type="button"
+          aria-label={`清除${label}筛选`}
+          // 用 mousedown:避免输入框先失焦
+          onMouseDown={(e) => {
+            e.preventDefault()
+            onChange('')
+          }}
+          className="absolute top-1/2 right-1.5 grid size-[18px] -translate-y-1/2 place-items-center rounded-full text-muted-foreground hover:bg-subtle hover:text-foreground"
+        >
+          <X className="size-3" />
+        </button>
+      )}
+      {focused && options.length > 0 && (
+        <div className="absolute top-full right-0 left-0 z-10 mt-1 max-h-60 overflow-auto rounded-md border bg-popover shadow-pop">
           {hits.length ? (
             hits.map((h) => (
               <button
@@ -376,11 +379,10 @@ function AutoFilter({
                 onMouseDown={(e) => {
                   e.preventDefault()
                   onChange(h)
-                  setQuery('')
                 }}
                 className="block w-full px-[11px] py-[7px] text-left text-[13px] hover:bg-primary-soft"
               >
-                {h}
+                {h || '(空)'}
               </button>
             ))
           ) : (
@@ -391,3 +393,6 @@ function AutoFilter({
     </div>
   )
 }
+
+/** 候选值最多列几个 */
+const MAX_SUGGESTIONS = 30

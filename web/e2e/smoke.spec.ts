@@ -1049,3 +1049,22 @@ test('设置页底部显示版本号和运行环境,可以复制;侧边栏 logo 
   const copied = await page.evaluate(() => navigator.clipboard.readText())
   expect(copied).toMatch(/^FixMate \d+\.\d+\.\d+ · /)
 })
+
+test('新建清单的筛选:版本、需求输入一部分关键词就能筛(模糊匹配),点输入框列出候选值', async ({ page }) => {
+  await openLists(page)
+  await page.getByRole('button', { name: '新建清单' }).click()
+  const matching = () => page.getByText(/^符合筛选 \d+ 条$/)
+  const total = Number(((await matching().textContent()) ?? '').match(/\d+/)?.[0])
+  const req = page.getByRole('textbox', { name: '需求筛选' })
+  await req.click() // 一个字还没输入,候选值就列出来了
+  await expect(page.getByRole('button', { name: /^账号体系改版$/ })).toBeVisible()
+  await req.fill('账号') // 只输入一部分
+  await expect(matching()).not.toHaveText(`符合筛选 ${total} 条`)
+  const filtered = Number(((await matching().textContent()) ?? '').match(/\d+/)?.[0])
+  expect(filtered).toBeGreaterThan(0)
+  expect(filtered).toBeLessThan(total)
+  await req.fill('zhanghao-不存在') // 不匹配的关键词:没有结果
+  await expect(matching()).toHaveText('符合筛选 0 条')
+  await page.getByRole('button', { name: '清除需求筛选' }).click() // 输入框里的清除按钮
+  await expect(matching()).toHaveText(`符合筛选 ${total} 条`)
+})
