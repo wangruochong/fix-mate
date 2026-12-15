@@ -1068,3 +1068,10 @@ test('新建清单的筛选:版本、需求输入一部分关键词就能筛(模
   await page.getByRole('button', { name: '清除需求筛选' }).click() // 输入框里的清除按钮
   await expect(matching()).toHaveText(`符合筛选 ${total} 条`)
 })
+
+test('处理中的缺陷详情:底部只有提示文字,没有「重新处理」(补充信息会自动打断并接着做)', async ({ page }) => {
+  await expect(row(page, '弱网下订单提交可能重复扣款')).toContainText('AI 处理中')
+  await row(page, '弱网下订单提交可能重复扣款').click()
+  await expect(page.getByText('正在处理。补充信息后会自动打断当前这一轮')).toBeVisible()
+  await expect(page.getByRole('button', { name: '重新处理' })).toHaveCount(0)
+})

@@ -257,11 +257,9 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
       )
 
     case 'analyzing':
-      return (
-        <Bar hint="正在处理。补充信息后会自动打断当前这一轮,带着补充接着处理">
-          <ReprocessButton defect={defect} />
-        </Bar>
-      )
+      // 处理中不给「重新处理」:点了会让正在跑的 AI 停下、丢掉结论,还要重新排队(队列里有别人就排到后面);
+      // 想让它参考新信息,补充信息会自动打断当前这一轮并接着做,不丢进度
+      return <Bar hint="正在处理。补充信息后会自动打断当前这一轮,带着补充接着处理" />
   }
   return null
 }
