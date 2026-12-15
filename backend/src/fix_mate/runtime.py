@@ -23,6 +23,7 @@ from fix_mate.adapters.fakes import DevFakes, FakeCodeFixer, FakeFeishu, FakeJen
 from fix_mate.adapters.feishu import FeishuProject
 from fix_mate.adapters.git import GitWorkspace, fixmate_author
 from fix_mate.adapters.jenkins import JenkinsClient
+from fix_mate.adapters.notifier_app import ensure_app
 from fix_mate.adapters.review import ReviewOpener
 from fix_mate.adapters.sandbox import SANDBOX_IDENTITY
 from fix_mate.adapters.secrets import JENKINS_TOKEN, KeychainSecrets, MemorySecrets, SecretStore
@@ -270,7 +271,9 @@ class Runtime:
             return self._overrides.desktop
         if self._startup.dev or self._overrides.runner is not None:
             return None
-        return DesktopNotifier(f"http://127.0.0.1:{self._startup.port}")
+        return DesktopNotifier(
+            f"http://127.0.0.1:{self._startup.port}", helper=lambda: ensure_app(self._startup.data_dir)
+        )
 
     async def _build_engine(self) -> Engine:
         settings = self.setup.settings()

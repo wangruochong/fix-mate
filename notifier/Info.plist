@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleExecutable</key><string>FixMateNotifier</string>
+  <key>CFBundleIdentifier</key><string>com.fixmate.notifier</string>
+  <key>CFBundleName</key><string>FixMate</string>
+  <key>CFBundleDisplayName</key><string>FixMate</string>
+  <key>CFBundleIconFile</key><string>FixMate</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <!-- 不在 Dock 里显示:它只是一个发通知的小应用 -->
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+</dict></plist>

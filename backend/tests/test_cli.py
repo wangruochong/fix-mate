@@ -18,7 +18,7 @@ class TestParser:
         args = cli.build_parser().parse_args([])
         assert args.command is None and not args.root_demo
 
-    @pytest.mark.parametrize("command", ["run", "status", "logs"])
+    @pytest.mark.parametrize("command", ["run", "status", "logs", "notify-test"])
     def test_every_subcommand_exists(self, command):
         assert cli.build_parser().parse_args([command]).command == command
 

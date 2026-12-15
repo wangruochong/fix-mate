@@ -12,6 +12,7 @@ import logging
 import shutil
 import sys
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from urllib.parse import quote
 
 from fix_mate.adapters.shell import CommandResult, run
@@ -45,8 +46,12 @@ class DesktopNotifier:
         runner: Runner = run,
         platform: str | None = None,
         which: Callable[[str], str | None] = shutil.which,
+        helper: Callable[[], Awaitable[Path | None]] | None = None,
     ):
-        """base_url:本服务的地址(如 http://127.0.0.1:8787),点击通知时用它打开页面。"""
+        """base_url:本服务的地址(如 http://127.0.0.1:8787),点击通知时用它打开页面。
+        helper:返回 FixMate 通知小应用的路径(见 notifier_app.py);
+        没有或返回 None 就退回到 terminal-notifier、osascript。"""
+        self._helper = helper
         self._base_url = base_url.rstrip("/")
         self._run = runner
         self._platform = platform
@@ -58,13 +63,16 @@ class DesktopNotifier:
             return
         title, body = _clean(title, TITLE_LIMIT), _clean(body, BODY_LIMIT)
         try:
-            await self._run(self._command(title, body, defect_id), timeout=10)
+            app = await self._helper() if self._helper else None
+            await self._run(self._command(title, body, defect_id, app), timeout=10)
         except Exception:
             log.warning("发送系统通知失败", exc_info=True)
 
-    def _command(self, title: str, body: str, defect_id: str | None) -> list[str]:
+    def _command(self, title: str, body: str, defect_id: str | None, app: Path | None = None) -> list[str]:
+        url = f"{self._base_url}/" + (f"?defect={quote(defect_id, safe='')}" if defect_id else "")
+        if app is not None:  # 首选:FixMate 自己的小应用(图标是 FixMate 的,点击打开页面并定位到缺陷)
+            return ["open", "-g", "-n", str(app), "--args", title, body, url]
         if tool := self._which("terminal-notifier"):
-            url = f"{self._base_url}/" + (f"?defect={quote(defect_id, safe='')}" if defect_id else "")
             return [tool, "-title", title, "-message", body, "-open", url]
         # 带提示音:osascript 的通知是灰色的、很不起眼(显示成「脚本编辑器」发的),光靠横幅容易错过
         script = (

@@ -139,6 +139,14 @@ build_one() {
     --add-data "$root/web/dist:web_dist" \
     "$work/entry.py" > "$build/pyinstaller.log" 2>&1) || { tail -30 "$build/pyinstaller.log"; return 1; }
 
+  # 通知小应用(FixMate.app):发系统通知用,图标是 FixMate 的,点击能打开页面。放在程序旁边,第一次用时由后端复制到数据目录
+  echo "==> 编译通知小应用($arch)"
+  "$root/scripts/build-notifier.sh" "$arch" "$dist/fixmate/FixMate.app" || return 1
+  if ! file "$dist/fixmate/FixMate.app/Contents/MacOS/FixMateNotifier" | grep -q "$arch"; then
+    echo "通知小应用不是 $arch 的" >&2
+    return 1
+  fi
+
   # 包里不能带个人信息:包的元数据里有 pyproject.toml 的作者姓名和邮箱,direct_url.json 里有源码在本机的路径(含用户名)。
   # 都只是 pip 用的信息,程序运行不用,打完直接去掉;再扫一遍,发现还有就算失败
   local meta

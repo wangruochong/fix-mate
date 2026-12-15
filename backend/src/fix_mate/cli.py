@@ -3,6 +3,7 @@
 - `fixmate run [-d]`:前台运行(Ctrl+C 停止)。`-d` 是演示模式:假的飞书、Jenkins 和改代码,带演示数据,用独立的数据目录
 - `fixmate status`:服务有没有在响应
 - `fixmate logs [-f] [-n 行数]`:看日志
+- `fixmate notify-test`:发一条测试系统通知(第一次会请求通知授权),看通知能不能收到
 """
 
 import argparse
@@ -60,6 +61,8 @@ def build_parser() -> argparse.ArgumentParser:
     status = sub.add_parser("status", help="看服务有没有在响应")
     status.add_argument("-p", "--port", type=port_number, help="检查这个端口上的服务(默认 8787)")
 
+    sub.add_parser("notify-test", help="发一条测试系统通知(第一次会请求授权),检查能不能收到")
+
     logs = sub.add_parser("logs", help="看日志")
     logs.add_argument("-f", "--follow", action="store_true", help="持续跟随新日志,Ctrl+C 退出")
     logs.add_argument("-n", "--lines", type=int, default=50, help="先显示最后多少行(默认 50)")
@@ -86,6 +89,8 @@ def main(argv: Sequence[str] | None = None, environ: MutableMapping[str, str] | 
         return cmd_status(settings)
     if command == "logs":
         return cmd_logs(settings, follow=args.follow, lines=args.lines)
+    if command == "notify-test":
+        return cmd_notify_test(settings)
     raise AssertionError(command)  # argparse 已经限定了子命令
 
 
@@ -147,6 +152,37 @@ def cmd_run(
         serve_fn(settings)
     finally:
         lock.close()
+    return 0
+
+
+# ------------------------------------------------------------------ notify-test
+
+
+def cmd_notify_test(settings: Settings) -> int:
+    import asyncio
+
+    from fix_mate.adapters.desktop_notify import DesktopNotifier
+    from fix_mate.adapters.notifier_app import ensure_app
+
+    async def go() -> bool:
+        app = await ensure_app(settings.data_dir)
+        notifier = DesktopNotifier(
+            f"http://{settings.host}:{settings.port}", helper=lambda: ensure_app(settings.data_dir)
+        )
+        await notifier.notify("FixMate 通知测试", "能看到这条通知,就说明系统通知是通的。点它会打开 FixMate 页面。")
+        return app is not None
+
+    used_app = asyncio.run(go())
+    if used_app:
+        print("已发出一条测试通知(由 FixMate 通知小应用发送)。")
+        print("第一次会请求通知授权:请点「允许」。如果没有看到通知:")
+        print("  1. 点屏幕右上角的时间,打开通知中心看看;")
+        print("  2. 系统设置 → 通知 → FixMate,确认「允许通知」是打开的(建议样式选「提醒」,不会自动消失)。")
+    else:
+        print(
+            "没有找到 FixMate 通知小应用(这个版本没带,或者源码运行时没有 swiftc),已退回用 osascript 发了一条测试通知:"
+        )
+        print("它显示成「脚本编辑器」发的,点它会打开脚本编辑器的窗口,这是 osascript 的限制。")
     return 0
 
 

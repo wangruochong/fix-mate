@@ -266,11 +266,11 @@ function permissionHint(permission: ReturnType<typeof notificationPermission>) {
     case 'granted':
       return '浏览器通知已授权:点通知会回到这里并打开那个缺陷。'
     case 'denied':
-      return '浏览器拒绝了通知权限(可在 Chrome 地址栏左侧的站点设置里允许,并在 macOS「系统设置 → 通知」里允许 Chrome)。现在由 FixMate 用 macOS 通知补发,点它不能跳转。'
+      return '浏览器拒绝了通知权限(可在 Chrome 地址栏左侧的站点设置里允许,并在 macOS「系统设置 → 通知」里允许 Chrome)。现在由 FixMate 自己的通知小应用补发(第一次要在 macOS 弹出的提示里点「允许」,没点的话到「系统设置 → 通知 → FixMate」里打开),点它会打开这个缺陷。'
     case 'unsupported':
-      return '这个浏览器不支持通知,由 FixMate 用 macOS 通知补发,点它不能跳转。'
+      return '这个浏览器不支持通知,由 FixMate 自己的通知小应用补发,点它会打开这个缺陷(第一次要在 macOS 的提示里点「允许」)。'
     default:
-      return '浏览器还没授权:先点页面上方的「开启通知」;没授权时由 FixMate 用 macOS 通知补发,点它不能跳转。'
+      return '浏览器还没授权:先点页面上方的「开启通知」;没授权时由 FixMate 自己的通知小应用补发,点它会打开这个缺陷。'
   }
 }
 
