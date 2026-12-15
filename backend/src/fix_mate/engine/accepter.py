@@ -1,5 +1,6 @@
 """接受流程的执行器:驱动接受图,把进度汇报出去,失败时说清楚卡在哪一步。"""
 
+import asyncio
 from collections.abc import Callable
 
 from fix_mate.adapters.git import commit_message
@@ -21,7 +22,10 @@ class GraphAccepter:
         feishu: Feishu,
         progress: AcceptProgressStore,
         unavailable: Callable[[], str | None] | None = None,
+        step_delay: float = 0.0,
     ):
+        #: 每完成一步后停一会儿。只有演示模式用:除了打包,其它步骤都是瞬间完成,界面上看不到步骤切换
+        self._step_delay = step_delay
         self._jenkins = jenkins
         self._feishu = feishu
         self._progress = progress
@@ -62,6 +66,8 @@ class GraphAccepter:
                 elif not event.get("error"):  # 一个步骤完成
                     record = self._progress.get(defect.id)
                     on_progress(record.done, record.ota)
+                    if self._step_delay and record.done < len(NODE_NAMES):
+                        await asyncio.sleep(self._step_delay)
         except AcceptNeedsCheck as e:
             raise AcceptFailed(step, str(e)) from e
         except Exception as e:

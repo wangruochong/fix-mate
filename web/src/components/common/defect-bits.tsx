@@ -95,7 +95,8 @@ export function StateBadge({ defect }: { defect: Pick<Defect, 'id' | 'state' | '
   const accepting = useAccepting(defect)
   if (accepting) {
     return (
-      <Tag tone="accent" title="正在接受并发布,点开详情可以查看进度">
+      // 实心绿色,和「接受并发布」按钮同色:这是用户点了接受之后在后台进行的事
+      <Tag tone="accent" className="bg-success text-white" title="正在接受并发布,点开详情可以查看进度">
         <Spinner className="mr-1 size-3" />
         接受中
         {/* 换步骤时用 key 重建这个节点,新文字从下方淡入(开了「减少动态效果」就直接切换) */}

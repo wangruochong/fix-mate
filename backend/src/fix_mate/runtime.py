@@ -421,6 +421,8 @@ class Runtime:
             jenkins=jenkins,
             feishu=feishu,
             progress=RepositoryAcceptProgress(self._repo),
+            # 演示模式把每一步拉长一点,才看得到步骤切换(演示速度 0.1 时约 1.2 秒);真实模式不停
+            step_delay=0.12 / self._startup.stub_speed if self._startup.dev else 0.0,
         )
         return runner, accepter, feishu, workspace
 

@@ -1,5 +1,8 @@
 """接受流程的测试:真实的 git + 假的 Jenkins 和飞书。重点是失败、重试和「不能做两次」的步骤。"""
 
+import asyncio
+from itertools import pairwise
+
 import pytest
 
 from fix_mate.adapters.fakes import FakeFeishu, FakeJenkins
@@ -68,6 +71,18 @@ async def test_a_successful_accept_runs_seven_steps_in_order(acc):
     assert acc.feishu.resolved == ["BUG-1"] and acc.feishu.comments == [("BUG-1", "#3.8.0.2401")]
     assert [e[0] for e in acc.events] == [0, 1, 2, 3, 4, 5, 6, 7]  # 进度逐步汇报
     assert acc.events[-1][1] == "3.8.0.2401"
+
+
+async def test_step_delay_pauses_after_each_step_but_not_after_the_last(acc):
+    """演示模式:每一步之间停一会儿,界面才看得到步骤切换;最后一步完成后不用再等。"""
+    stamps: list[float] = []
+    acc.accepter._step_delay = 0.1
+    acc.events.clear()
+    loop_time = asyncio.get_running_loop().time
+    acc._on_progress = lambda step, ota: stamps.append(loop_time())
+    await acc.accepter.accept(acc.defect, acc._on_progress)
+    gaps = [b - a for a, b in pairwise(stamps[1:])]  # 第 1 步到第 7 步完成之间的间隔
+    assert len(stamps) == 8 and all(g >= 0.09 for g in gaps[:5])
 
 
 async def test_the_defects_project_is_passed_to_jenkins(acc):
