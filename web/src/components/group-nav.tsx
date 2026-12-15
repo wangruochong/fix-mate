@@ -1,10 +1,13 @@
 import { cn } from 'cn'
+import type { LucideIcon } from 'lucide-react'
 
 export interface GroupNavItem {
   /** 分组标题所在元素的 id */
   id: string
   label: string
   count: number
+  /** 导航项前面的图标 */
+  icon?: LucideIcon
 }
 
 /**
@@ -28,8 +31,11 @@ export function GroupNav({ items, active, onSelect, horizontal = false, classNam
             active === it.id && (horizontal ? 'border-primary bg-primary-soft font-medium text-primary-text hover:bg-primary-soft hover:text-primary-text' : 'border-primary bg-primary-soft font-medium text-primary-text hover:bg-primary-soft hover:text-primary-text'),
           )}
         >
-          <span className="truncate">{it.label}</span>
-          <span className="font-mono text-xs">{it.count}</span>
+          <span className="flex min-w-0 items-center gap-2">
+            {it.icon && <it.icon className="size-4 flex-none" />}
+            <span className="truncate">{it.label}</span>
+          </span>
+          <span className={cn('font-mono text-xs', active === it.id && 'rounded-full bg-primary px-1.5 py-px text-white')}>{it.count}</span>
         </button>
       ))}
     </nav>

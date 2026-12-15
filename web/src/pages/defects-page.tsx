@@ -1,4 +1,4 @@
-import { Check, ChevronDown, ChevronRight, FolderOpen, GitBranch, Layers, Pencil, Pin, Play, Plus, Trash2, Zap } from 'lucide-react'
+import { Check, CheckCircle2, ChevronDown, FolderOpen, GitBranch, Hourglass, Inbox, Layers, Pencil, Pin, Play, Plus, RefreshCw, Trash2, Zap, type LucideIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { cn } from 'cn'
 import { actions } from '@/api/actions'
@@ -101,7 +101,12 @@ function DefectRow({ defect: d, index }: { defect: Defect; index?: number }) {
         <div className="my-0.5 truncate text-[14.5px] font-semibold">{d.title}</div>
         <div className="truncate text-xs text-faint">
           {d.type} · {d.requirement}
-          {rowExtra(d, autoOn)}
+          {/* 转给你的缺陷(处理出错、信息不足):原因用颜色强调,不要淹没在灰色小字里 */}
+          {d.state === 'paused' && d.pause?.cause !== 'preempted' ? (
+            <span className={cn('font-medium', d.pause?.reason === 'needs_info' ? 'text-warning' : 'text-danger')}>{rowExtra(d, autoOn)}</span>
+          ) : (
+            rowExtra(d, autoOn)
+          )}
         </div>
       </div>
       <div className="flex flex-none items-center gap-2">
@@ -117,26 +122,38 @@ function DefectRow({ defect: d, index }: { defect: Defect; index?: number }) {
   )
 }
 
+/** 分组标题行的配色:图标块、数量徽章、渐变底色和边框各一套(写全类名,Tailwind 才认得出来) */
+const GROUP_TONE = {
+  warning: { tile: 'bg-warning text-white', count: 'bg-warning-soft text-warning', wash: 'from-warning-soft/80', border: 'border-warning/25' },
+  primary: { tile: 'bg-primary text-white', count: 'bg-primary-soft text-primary-text', wash: 'from-primary-soft', border: 'border-primary/20' },
+  muted: { tile: 'bg-muted-foreground text-white', count: 'bg-subtle text-muted-foreground', wash: 'from-subtle', border: 'border-border' },
+  success: { tile: 'bg-success text-white', count: 'bg-success-soft text-success', wash: 'from-success-soft/80', border: 'border-success/25' },
+} as const
+
 /**
- * 一个分组:带背景色的标题行(折叠按钮、标题、数量、说明),点标题行折叠或展开。空组不显示。
- * 折叠状态由页面控制,因为搜索、导航定位到折叠组里的缺陷时要能把它展开。
+ * 一个分组:标题行(图标、标题、数量、说明、折叠箭头),点标题行折叠或展开。空组不显示。
+ * 标题行是一张淡淡染了组色的卡片:左边一块带颜色的图标,让四个组一眼分得开(需要你处理=橙,处理中=蓝,等回复=灰,已处理=绿),
+ * 又比缺陷行轻,不抢缺陷的注意力。折叠状态由页面控制,因为搜索、导航定位到折叠组里的缺陷时要能把它展开。
  */
-function Group({ id, title, hint, defects, numbered = false, open, onOpenChange }: { id: string; title: string; hint: string; defects: Defect[]; numbered?: boolean; open: boolean; onOpenChange: (open: boolean) => void }) {
+function Group({ id, title, hint, icon: Icon, tone, defects, numbered = false, open, onOpenChange }: { id: string; title: string; hint: string; icon: LucideIcon; tone: keyof typeof GROUP_TONE; defects: Defect[]; numbered?: boolean; open: boolean; onOpenChange: (open: boolean) => void }) {
   if (!defects.length) return null
-  const Chevron = open ? ChevronDown : ChevronRight
+  const c = GROUP_TONE[tone]
   return (
-    <section id={id} aria-label={title} className="mb-5 scroll-mt-[64px] max-[1379px]:scroll-mt-[108px]">
+    <section id={id} aria-label={title} className="mb-6 scroll-mt-[64px] max-[1379px]:scroll-mt-[108px]">
       <button
         type="button"
         aria-expanded={open}
         aria-label={`${open ? '折叠' : '展开'}${title}`}
         onClick={() => onOpenChange(!open)}
-        className="mb-2 flex w-full items-center gap-2 rounded-lg bg-subtle px-3 py-2 text-left transition-colors hover:bg-border"
+        className={cn('group/head mb-2.5 flex w-full items-center gap-3 rounded-xl border bg-gradient-to-r to-card px-3.5 py-2.5 text-left shadow-[0_1px_2px_rgb(0_0_0/0.04)] transition-shadow hover:shadow-[0_2px_8px_rgb(0_0_0/0.08)]', c.wash, c.border)}
       >
-        <Chevron className="size-4 flex-none text-muted-foreground" />
-        <h2 className="text-[13.5px] font-semibold">{title}</h2>
-        <Tag tone="soft">{defects.length}</Tag>
-        <span className="min-w-0 truncate text-xs text-muted-foreground">{hint}</span>
+        <span className={cn('grid size-8 flex-none place-items-center rounded-[10px] shadow-sm', c.tile)}>
+          <Icon className="size-[18px]" />
+        </span>
+        <h2 className="text-[15px] font-semibold tracking-[0.2px]">{title}</h2>
+        <span className={cn('inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-full px-2 text-xs font-semibold', c.count)}>{defects.length}</span>
+        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{hint}</span>
+        <ChevronDown className={cn('size-4 flex-none text-muted-foreground transition-transform group-hover/head:text-foreground', !open && '-rotate-90')} />
       </button>
       {open && defects.map((d, i) => <DefectRow key={d.id} defect={d} index={numbered ? i + 1 : undefined} />)}
     </section>
@@ -218,11 +235,11 @@ function ListFilter({ lists, defects, current, undone }: { lists: DefectList[]; 
 }
 
 const GROUPS = [
-  { id: 'group-needs-you', label: '需要你处理', hint: '待审核,或系统处理不了、转给你的' },
-  { id: 'group-working', label: '处理中', hint: '从上到下就是处理顺序,置顶的排在前面' },
-  { id: 'group-waiting', label: '等对方回复', hint: '已在评论区提问;不占用 AI,不在处理顺序里' },
-  { id: 'group-done', label: '已处理', hint: '已接受、已拒绝或已跳过' },
-] as const
+  { id: 'group-needs-you', label: '需要你处理', hint: '待审核,或系统处理不了、转给你的', icon: Inbox, tone: 'warning' },
+  { id: 'group-working', label: '处理中', hint: '从上到下就是处理顺序,置顶的排在前面', icon: RefreshCw, tone: 'primary' },
+  { id: 'group-waiting', label: '等对方回复', hint: '已在评论区提问;不占用 AI,不在处理顺序里', icon: Hourglass, tone: 'muted' },
+  { id: 'group-done', label: '已处理', hint: '已接受、已拒绝或已跳过', icon: CheckCircle2, tone: 'success' },
+] as const satisfies readonly { id: string; label: string; hint: string; icon: LucideIcon; tone: string }[]
 
 /**
  * 缺陷页:缺陷按「需要你处理 / 处理中 / 等对方回复 / 已处理」分组。处理中从上到下就是处理顺序;清单只是可选的筛选和批量置顶。
@@ -251,7 +268,7 @@ export function DefectsPage() {
   const autoOn = settings?.autoProcess ?? true
   const undone = defects.filter(isUndone).length
   const counts = [g.needsYou.length, g.working.length, g.waiting.length, g.done.length]
-  const navItems = GROUPS.map((x, i) => ({ ...x, count: counts[i] }))
+  const navItems = GROUPS.map((x, i) => ({ id: x.id, label: x.label, icon: x.icon, count: counts[i] }))
 
   /** 缺陷在哪个分组里 */
   const groupOf = (defectId: string) => GROUPS.find((_, i) => [g.needsYou, g.working, g.waiting, g.done][i].some((d) => d.id === defectId))?.id
@@ -341,7 +358,7 @@ export function DefectsPage() {
           title="今天已处理的个数、花在 Claude 上的费用。点击去设置里调整自动处理"
           className={cn('inline-flex h-8 flex-none items-center gap-1.5 rounded-md px-2.5 text-[12.5px] hover:bg-primary-soft', autoOn ? 'bg-subtle text-muted-foreground' : 'bg-warning-soft text-warning')}
         >
-          <Zap className="size-3.5" />
+          <Zap className={cn('size-3.5', autoOn && 'text-success')} />
           {autoOn ? `自动处理已开启 · 今天 ${setup?.autoToday ?? 0}${settings?.autoDailyLimit ? `/${settings.autoDailyLimit}` : ''} 个 · ${formatCost(setup?.costToday ?? 0)}${settings?.autoDailyBudget ? `/${formatCost(settings.autoDailyBudget)}` : ''}` : `自动处理已关闭 · 今天已花 ${formatCost(setup?.costToday ?? 0)}`}
         </button>
         <ListFilter lists={lists} defects={defects} current={filter} undone={undone} />
@@ -368,6 +385,8 @@ export function DefectsPage() {
               id={x.id}
               title={x.label}
               hint={x.hint}
+              icon={x.icon}
+              tone={x.tone}
               defects={[g.needsYou, g.working, g.waiting, g.done][i]}
               numbered={x.id === 'group-working'}
               open={isOpen(x.id)}

@@ -67,7 +67,7 @@ export function DefectSearch({ defects, onPick, className }: { defects: Defect[]
           aria-controls="defect-search-results"
           aria-label="搜索缺陷"
           value={query}
-          placeholder="搜索缺陷(编号或标题)  按 / 聚焦"
+          placeholder="搜索缺陷(编号或标题)"
           onChange={(e) => {
             setQuery(e.target.value)
             setActive(0)
@@ -78,6 +78,11 @@ export function DefectSearch({ defects, onPick, className }: { defects: Defect[]
           onKeyDown={onKeyDown}
           className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none placeholder:text-faint"
         />
+        {!query && (
+          <kbd title="按 / 聚焦搜索框" className="flex-none rounded border bg-subtle px-1.5 font-mono text-[11px] leading-[18px] text-muted-foreground">
+            /
+          </kbd>
+        )}
       </label>
       {showPanel && (
         // onMouseDown 里阻止默认行为,这样点选项时输入框不会先失焦把面板关掉
