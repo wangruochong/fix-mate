@@ -1,6 +1,6 @@
 [project]
 name = "fix-mate"
-version = "0.1.12"
+version = "0.1.13"
 description = "FixMate:自动拉取飞书缺陷,让 AI 修复,用户审核后接受发布"
 readme = "README.md"
 authors = [
