@@ -231,7 +231,7 @@ class TestFailures:
     @pytest.mark.parametrize(
         ("subtype", "expected"),
         [
-            ("error_max_turns", "对话轮数"),
+            ("error_max_turns", "探索次数"),
             ("error_max_budget_usd", "费用上限"),
             ("error_max_structured_output_retries", "按要求"),
         ],
@@ -683,3 +683,28 @@ class TestFixKnowsWhatAssessFound:
         text = fix_prompt(DEFECT)
         assert "不要凭空发明新的硬编码数值" in text and "同一个基类的其他子类" in text
         assert "就直接去掉它,而不是改成另一个数" in text and "估计值" in text
+
+
+class TestTurnLimit:
+    """真实事故(BUG-7211463423):判断阶段只给 15 轮,涉及赛季结束补单的缺陷翻了 22 次工具调用就用完了,
+    界面上只写「AI 用完了允许的对话轮数,还没处理完。。你处理好之后点重试」——用户看不懂,也不知道该做什么。"""
+
+    def test_the_assess_turn_limit_is_wider_than_the_old_15(self):
+        from fix_mate.adapters.claude import ASSESS_MAX_TURNS
+
+        assert ASSESS_MAX_TURNS >= 30
+
+    def test_the_assess_prompt_tells_the_ai_exploration_is_limited(self):
+        from fix_mate.adapters.claude import assess_prompt, reassess_prompt
+
+        for text in (assess_prompt(DEFECT), reassess_prompt(DEFECT)):
+            assert "探索次数有限" in text and "不要穷举搜索" in text and "不要因为没查完就不给结论" in text
+
+    def test_the_message_explains_what_happened_and_what_to_do(self):
+        from fix_mate.adapters.claude import ClaudeError, _raise_if_failed
+
+        with pytest.raises(ClaudeError) as e:
+            _raise_if_failed(result("error_max_turns", is_error=True))
+        text = str(e.value)
+        assert "探索次数" in text and "重试" in text and "补充信息" in text
+        assert "对话轮数" not in text  # 用户不知道什么是「对话轮数」

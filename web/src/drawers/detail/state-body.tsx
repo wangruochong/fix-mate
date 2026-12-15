@@ -20,6 +20,9 @@ import { FixCards } from './fix-cards'
 const SKELETON = 'my-2 h-3 animate-shimmer rounded-sm bg-[linear-gradient(90deg,var(--subtle),var(--panel-2),var(--subtle))] bg-[length:200%_100%]'
 
 /** 详情主体里随状态变化的部分。描述、所属清单等公共部分在 detail-drawer 里。 */
+/** 去掉句末的标点:说明文字后面要接别的句子,不去掉会出现「。。」 */
+const trimEnd = (text: string) => text.replace(/[\s。.!?;,，;]+$/u, '')
+
 export function StateBody({ defect, defects }: { defect: Defect; defects: Defect[] }) {
   const step = defect.step ?? 0
   const autoOn = useSetup().data?.settings.autoProcess ?? true
@@ -102,7 +105,10 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
             <Card tone="warn">
               <CardTitle icon={MessageCircleQuestion}>{defect.pause.reason === 'needs_info' ? '信息不足,需要你补充' : '处理出错,需要你处理'}</CardTitle>
               <p className="opacity-90">
-                {defect.pause.note}。你处理好之后点「{continueLabel(defect)}」。
+                {trimEnd(defect.pause.note)}。
+                {defect.pause.reason === 'needs_info'
+                  ? `你处理好之后点「${continueLabel(defect)}」。`
+                  : `点「${continueLabel(defect)}」再试一次;反复出错的话,可以先在上面的「补充信息」里告诉 AI 该看哪些文件或怎么做。`}
               </p>
             </Card>
           )}

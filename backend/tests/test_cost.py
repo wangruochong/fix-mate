@@ -64,7 +64,7 @@ class TestClaudeAdapterCost:
 
     async def test_a_failed_call_carries_its_cost_on_the_error(self, tmp_path):
         fixer, _, _ = fixer_with([result("error_max_turns", is_error=True, total_cost_usd=0.31)])
-        with pytest.raises(ClaudeError, match="轮数") as e:
+        with pytest.raises(ClaudeError, match="探索次数") as e:
             await fixer.assess(DEFECT, tmp_path)
         assert e.value.cost == pytest.approx(0.31) and isinstance(e.value, CodeFixerError)
 
