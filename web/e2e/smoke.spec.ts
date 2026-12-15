@@ -976,7 +976,7 @@ test('接受中的缺陷:转到后台后列表和详情都有「接受中」标�
   // 列表里:状态标签是「接受中」
   await page.keyboard.press('Escape')
   await expect(row(page, defect.title)).toContainText('接受中')
-
+  await expect(row(page, defect.title).getByTestId('accept-step')).toContainText('/7') // 徽章上有当前步骤
   // 刷新页面后(界面里的实时进度没了)也还能看出来,并且能回到进度
   await page.reload()
   await expect(row(page, defect.title)).toContainText('接受中')
