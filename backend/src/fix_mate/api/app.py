@@ -4,6 +4,7 @@
 """
 
 import logging
+import mimetypes
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -27,6 +28,9 @@ from fix_mate.store.db import open_database
 from fix_mate.store.repository import Repository
 
 log = logging.getLogger(__name__)
+
+# 网页应用清单的类型:系统自带的类型表里可能没有 .webmanifest,浏览器要按这个类型读它
+mimetypes.add_type("application/manifest+json", ".webmanifest")
 
 
 def create_app(

@@ -36,7 +36,8 @@ export async function requestNotificationPermission() {
 /** 发一条系统通知;点击后把窗口带到前台并打开这个缺陷的详情。 */
 export function showSystemNotification(e: ToastEvent) {
   if (notificationPermission() !== 'granted') return
-  const n = new Notification(e.title, { body: e.body, tag: e.defectId ?? e.title })
+  // icon:和页面图标、侧边栏的 logo 是同一个。装成 Chrome 应用(地址栏右侧的「安装」)后,通知的发送者也会显示成 FixMate 和这个图标
+  const n = new Notification(e.title, { body: e.body, tag: e.defectId ?? e.title, icon: '/icon-192.png' })
   n.onclick = () => {
     window.focus()
     if (e.defectId) useUi.getState().openDetail(e.defectId)

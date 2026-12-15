@@ -776,3 +776,11 @@ async def test_the_page_reports_its_presence_and_the_backend_remembers_it(client
     await client.post("/api/presence", json={"foreground": False})  # browserNotify 可以不写,当没授权
     assert not runtime.presence.watching() and not runtime.presence.browser_can_notify()
     assert (await client.post("/api/presence", json={})).status_code == 422
+
+
+def test_the_web_app_manifest_is_served_with_its_own_type():
+    import mimetypes
+
+    from fix_mate.api import app  # noqa: F401  导入时注册类型
+
+    assert mimetypes.guess_type("manifest.webmanifest")[0] == "application/manifest+json"
