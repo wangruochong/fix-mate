@@ -14,6 +14,7 @@
 import asyncio
 import os
 import re
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -185,26 +186,41 @@ class GitWorkspace:
     async def checkout_for_review(self, defect_id: str) -> Path:
         """让专门的审核目录停在这个缺陷修复分支的最新提交上,供用户用外部 git 客户端查看。返回这个目录。
 
-        审核目录是一个独立的 worktree,所以不碰主工作区(接受流程在那里操作),也不碰每个缺陷处理时的目录。
-        它用**游离 HEAD**停在提交上,而不是检出分支:一个分支同一时间只能在一个目录里检出,检出了就删不掉它,
-        接受、拒绝丢弃时删临时分支,以及暂停后恢复时在另一个目录再检出它,都会因此失败。游离 HEAD 不占分支名,
-        用户在外部工具里看到的提交和改动是一样的。分支删除后,审核目录的 HEAD 仍然引用着那个提交,所以它还在。
-        专属仓库只用来查看:每次切换都是强制的,用户在审核目录里留下的改动会被丢掉。
+        审核目录是一个独立的**共享克隆**(借用专属仓库的对象,不复制),里面只有这一个修复分支的历史:
+        git 客户端(Fork)打开仓库时默认选中所有分支里最新的那个提交,如果审核目录和专属仓库共用引用,
+        选中的就是别的分支(比如同事刚推的 beta)上更新的提交,而不是这个修复。只留这一条线,修复提交就是最上面那个。
+        它用**游离 HEAD**停在提交上,不检出分支(分支删除、再检出都不受影响);用户在里面留下的改动会被强制丢掉。
+        不碰主工作区(接受流程在那里操作),也不碰每个缺陷处理时的目录。
         """
         if self._review_dir is None:
             raise GitError("没有配置审核目录,不能去审核。")
         branch, _ = self._names(defect_id)
+        review = self._review_dir
         async with self._lock:
             if not await self._branch_exists(branch):
                 raise GitError(f"修复分支不存在:{branch}。可能已经被接受或丢弃了。")
             commit = await self._rev(branch)
-            if (self._review_dir / ".git").exists():
-                await self._git("checkout", "-f", "--detach", commit, cwd=self._review_dir)
+            if (review / ".git").is_file():  # 旧版本留下的链接 worktree:换成独立的共享克隆
+                await self._git("worktree", "remove", "--force", str(review))
+            await self._git("worktree", "prune")  # 目录被手动删掉过时,清掉残留记录
+            if not (review / ".git").is_dir():
+                if review.exists():
+                    shutil.rmtree(review)
+                review.parent.mkdir(parents=True, exist_ok=True)
+                await self._git(
+                    "clone", "--shared", "--no-checkout", "--no-tags", "--single-branch", "-b", branch,
+                    str(self._repo), str(review), cwd=review.parent,
+                )  # fmt: skip
             else:
-                await self._git("worktree", "prune")  # 目录被手动删掉过时,先清掉残留的记录,否则 add 会失败
-                self._review_dir.parent.mkdir(parents=True, exist_ok=True)
-                await self._git("worktree", "add", "--detach", "--force", str(self._review_dir), commit)
-            return self._review_dir
+                await self._git("checkout", "-f", "--detach", commit, cwd=review)  # 先脱离分支,才能删它
+                refs = await self._git("for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes", cwd=review)
+                for ref in refs.split():
+                    await self._git("update-ref", "-d", ref, cwd=review)
+                await self._git(
+                    "fetch", "--no-tags", str(self._repo), f"+refs/heads/{branch}:refs/heads/{branch}", cwd=review
+                )
+            await self._git("checkout", "-f", "--detach", commit, cwd=review)
+            return review
 
     async def review_targets(self, defect_id: str, *, limit: int = 20) -> list["ReviewTarget"]:
         """这个缺陷的修复改了哪些文件(不含只删除的文件),以及每个文件里第一处改动在第几行,按 diff 里的顺序。

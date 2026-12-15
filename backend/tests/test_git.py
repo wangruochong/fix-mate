@@ -354,7 +354,29 @@ class TestReviewDirectory:
         await workspace.checkout_for_review("BUG-2")  # 强制切换,不会被未提交的改动挡住
         assert run(review, "rev-parse", "HEAD") == second.commit and run(review, "status", "--porcelain") == ""
         assert first.commit != second.commit
-        assert run(repos.clone, "worktree", "list").count("review") == 1  # 复用,没有越建越多
+        assert (
+            run(repos.clone, "worktree", "list").count("review") == 0
+        )  # 是独立的共享克隆,不挂在专属仓库的 worktree 上
+        assert run(review, "for-each-ref", "--format=%(refname)").split() == [
+            "refs/heads/fixmate/BUG-2"
+        ]  # 只留当前这条线
+
+    async def test_the_fix_commit_is_the_newest_commit_there_even_if_other_branches_moved_on(self, repos):
+        """Fork 打开仓库默认选中所有分支里最新的提交:审核目录里不能有别的分支,否则选中的就不是这次修复。"""
+        workspace, review = self.with_review(repos)
+        done = await self.fixed(workspace, repos)
+        repos.colleague_commit("b.txt", "同事后来推的\n", "colleague later")
+        run(repos.clone, "fetch", "origin")  # 专属仓库里有比修复更新的 origin/main
+        await workspace.checkout_for_review("BUG-1")
+        assert run(review, "log", "--all", "-1", "--format=%H") == done.commit
+
+    async def test_an_old_linked_worktree_is_replaced_by_the_shared_clone(self, repos):
+        workspace, review = self.with_review(repos)
+        done = await self.fixed(workspace, repos)
+        run(repos.clone, "worktree", "add", "--detach", str(review), done.commit)  # 旧版本留下的样子
+        await workspace.checkout_for_review("BUG-1")
+        assert (review / ".git").is_dir() and run(review, "rev-parse", "HEAD") == done.commit
+        assert run(repos.clone, "worktree", "list").count("review") == 0
 
     async def test_a_deleted_review_directory_is_recreated(self, repos):
         workspace, review = self.with_review(repos)
