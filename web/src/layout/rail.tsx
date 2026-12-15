@@ -81,8 +81,8 @@ export function Rail() {
   )
   return (
     <nav className="z-2 flex w-(--rail-w) flex-none flex-col items-center gap-1.5 border-r bg-card pt-4 pb-[18px]">
-      <div className="mb-[18px] size-[38px] rounded-[10px] shadow-[0_6px_16px_rgb(91_91_214/0.35)]">
-        <img src="/logo.svg" alt="FixMate" className="size-full" draggable={false} />
+      <div className="mb-[18px] size-[38px] rounded-[10px] shadow-[0_6px_16px_rgb(19_35_58/0.35)]">
+        <img src="/logo.png" alt="FixMate" className="size-full" draggable={false} />
       </div>
       {demo && (
         <span
