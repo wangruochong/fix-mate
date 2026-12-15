@@ -104,6 +104,9 @@ export interface SetupState {
   autoToday: number
   /** 今天花在 Claude 上的费用(美元),所有缺陷合计 */
   costToday: number
+  /** FixMate 的版本号和运行环境(如 macOS 15.7.3 arm64),界面显示,用户反馈问题时一起给出 */
+  version: string
+  system: string
   /** 这次保存让引擎重新装配了(只在保存设置的返回里有意义),界面据此提示一句 */
   reloaded: boolean
 }

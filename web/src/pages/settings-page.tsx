@@ -1,4 +1,4 @@
-import { Bell, BellRing, Bot, Code2, FolderOpen, GitCompare, MessageCircleQuestion, User, Zap } from 'lucide-react'
+import { Bell, BellRing, Bot, Code2, Copy, FolderOpen, GitCompare, MessageCircleQuestion, User, Zap } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useState } from 'react'
 import { notify } from '@/lib/toast'
@@ -254,9 +254,30 @@ function SettingsForm({ setup }: { setup: SetupState }) {
         </SettingRow>
       </Section>
 
+      <AboutLine version={setup.version} system={setup.system} />
+
       <ConfirmAppDialog kind="diff" path={diffTool.pending} onConfirm={diffTool.confirm} onCancel={diffTool.cancel} />
       <ConfirmAppDialog kind="editor" path={editor.pending} onConfirm={editor.confirm} onCancel={editor.cancel} />
     </PageContainer>
+  )
+}
+
+/** 设置页底部:版本号和运行环境,可以一键复制(用户反馈问题时一起给出,能直接知道用的是哪一版)。 */
+function AboutLine({ version, system }: { version: string; system: string }) {
+  if (!version) return null
+  const text = `FixMate ${version}${system ? ` · ${system}` : ''}`
+  const copy = () =>
+    navigator.clipboard.writeText(text).then(
+      () => notify.success('已复制', text),
+      () => notify.error('复制失败', '请直接选中文字复制'),
+    )
+  return (
+    <p className="mt-6 flex items-center justify-center gap-2 text-xs text-faint" data-testid="about-line">
+      <span>{text}</span>
+      <button type="button" onClick={() => void copy()} title="复制版本信息" aria-label="复制版本信息" className="hover:text-foreground">
+        <Copy className="size-3.5" />
+      </button>
+    </p>
   )
 }
 

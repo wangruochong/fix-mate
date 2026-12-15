@@ -13,6 +13,7 @@ import re
 from collections.abc import Callable
 from pathlib import Path
 
+from fix_mate import __version__
 from fix_mate.adapters.claude_cli import find_claude_cli
 from fix_mate.adapters.feishu import FeishuProject
 from fix_mate.adapters.jenkins import check_jenkins
@@ -61,6 +62,14 @@ async def check_git(*, require_identity: bool = True) -> CheckResult:
             'git config --global user.name "你的名字" 和 git config --global user.email "你的邮箱"'
         )
     return _ok(f"{name} <{email}>")
+
+
+def system_description() -> str:
+    """运行环境,如 `macOS 15.7.3 arm64`:用户反馈问题时一起给出。打包的程序里是它是哪个芯片的版本。"""
+    import platform
+
+    mac = platform.mac_ver()[0]
+    return f"macOS {mac} {platform.machine()}" if mac else f"{platform.system()} {platform.machine()}"
 
 
 async def check_claude() -> CheckResult:
@@ -198,6 +207,8 @@ class SetupService:
             feishu_url=(self._feishu.web_base() or "") if checks.feishu.ok else "",
             auto_today=self._recorder.auto_today() if self._recorder else 0,
             cost_today=round(self._recorder.cost_today(), 2) if self._recorder else 0,
+            version=__version__,
+            system=system_description(),
         )
 
     @staticmethod

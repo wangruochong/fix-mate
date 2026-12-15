@@ -76,12 +76,13 @@ export function Rail() {
   const go = useUi((s) => s.go)
   const { defects } = useAppData()
   const demo = useSetup().data?.mode === 'dev'
+  const version = useSetup().data?.version
   const tab = (v: View, label: string, icon: LucideIcon, count?: number) => (
     <Tab label={label} icon={icon} active={view === v} count={count} onClick={() => go(v)} />
   )
   return (
     <nav className="z-2 flex w-(--rail-w) flex-none flex-col items-center gap-1.5 border-r bg-card pt-4 pb-[18px]">
-      <div className="mb-[18px] size-[38px] rounded-[10px] shadow-[0_6px_16px_rgb(19_35_58/0.35)]">
+      <div title={version ? `FixMate ${version}` : 'FixMate'} className="mb-[18px] size-[38px] rounded-[10px] shadow-[0_6px_16px_rgb(19_35_58/0.35)]">
         <img src="/logo.png" alt="FixMate" className="size-full" draggable={false} />
       </div>
       {demo && (

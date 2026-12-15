@@ -1038,3 +1038,14 @@ test('演示数据里待审核的缺陷也能完整接受(修复提交是沙盒�
   await page.getByRole('button', { name: '确认接受' }).click()
   await expect(page.getByRole('heading', { name: '已接受并发布' })).toBeVisible({ timeout: 30_000 })
 })
+
+test('设置页底部显示版本号和运行环境,可以复制;侧边栏 logo 悬停也有版本号', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await nav(page, '设置').click()
+  const about = page.getByTestId('about-line')
+  await expect(about).toContainText(/^FixMate \d+\.\d+\.\d+/)
+  await expect(page.getByTitle(/^FixMate \d+\.\d+\.\d+$/)).toBeVisible() // 侧边栏 logo
+  await page.getByRole('button', { name: '复制版本信息' }).click()
+  const copied = await page.evaluate(() => navigator.clipboard.readText())
+  expect(copied).toMatch(/^FixMate \d+\.\d+\.\d+ · /)
+})

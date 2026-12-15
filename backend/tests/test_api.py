@@ -784,3 +784,13 @@ def test_the_web_app_manifest_is_served_with_its_own_type():
     from fix_mate.api import app  # noqa: F401  导入时注册类型
 
     assert mimetypes.guess_type("manifest.webmanifest")[0] == "application/manifest+json"
+
+
+async def test_the_setup_state_carries_the_version_and_the_system(client):
+    import platform
+
+    from fix_mate import __version__
+
+    state = (await client.get("/api/setup")).json()
+    assert state["version"] == __version__ and state["version"][0].isdigit()
+    assert platform.machine() in state["system"]  # 如 macOS 15.7.3 arm64

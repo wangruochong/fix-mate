@@ -166,5 +166,8 @@ class SetupState(ApiModel):
     auto_today: int = 0
     #: 今天花在 Claude 上的费用(美元),所有缺陷合计
     cost_today: float = 0
+    #: FixMate 的版本号和运行环境(如 `macOS 15.7.3 arm64`)。界面显示它们,用户反馈问题时能说清楚用的是哪一版
+    version: str = ""
+    system: str = ""
     #: 这次保存让引擎重新装配了(进行中的缺陷先安全暂停再自动恢复)。只在保存设置的返回里有意义
     reloaded: bool = False
