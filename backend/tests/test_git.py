@@ -4,7 +4,7 @@ import shutil
 
 import pytest
 
-from fix_mate.adapters.git import ConflictError, GitError
+from fix_mate.adapters.git import ConflictError, GitError, ReviewTarget, parse_review_targets
 from tests.git_helpers import IDENTITY, Repos, run
 
 
@@ -291,6 +291,16 @@ class TestReviewDirectory:
         with pytest.raises(ValueError, match="不合法的缺陷编号"):
             await workspace.checkout_for_review("../x")
 
+    async def test_review_targets_are_the_files_the_fix_changed_with_their_first_changed_line(self, repos):
+        workspace, _ = self.with_review(repos)
+        await self.fixed(workspace, repos)  # 修复把 a.txt 的第 2 行改成了 FIXED
+        targets = await workspace.review_targets("BUG-1")
+        assert targets == [ReviewTarget("a.txt", 2)]
+
+    async def test_review_targets_of_a_missing_branch_are_empty(self, repos):
+        workspace, _ = self.with_review(repos)
+        assert await workspace.review_targets("BUG-404") == []
+
     async def test_without_a_review_directory_it_is_refused(self, repos):
         with pytest.raises(GitError, match="没有配置审核目录"):
             await repos.workspace.checkout_for_review("BUG-1")
@@ -450,3 +460,22 @@ class TestCheckoutForAssess:
 
     async def test_without_a_directory_it_reads_the_main_checkout(self, repos):
         assert await repos.workspace.checkout_for_assess() == repos.clone
+
+
+class TestParseReviewTargets:
+    DIFF = (
+        "diff --git a/a/B.coffee b/a/B.coffee\n--- a/a/B.coffee\n+++ b/a/B.coffee\n"
+        "@@ -2253 +2253 @@ class X\n-x\n+y\n@@ -3000,2 +3001,3 @@\n"
+        "diff --git a/c.txt b/c.txt\n--- /dev/null\n+++ b/c.txt\n@@ -0,0 +1,4 @@\n+a\n"
+        "diff --git a/gone.txt b/gone.txt\n--- a/gone.txt\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-a\n"
+    )
+
+    def test_first_changed_line_per_file_and_deleted_files_are_skipped(self):
+        assert parse_review_targets(self.DIFF) == [ReviewTarget("a/B.coffee", 2253), ReviewTarget("c.txt", 1)]
+
+    def test_a_deletion_only_hunk_points_at_the_line_before_but_never_below_one(self):
+        diff = "+++ b/d.txt\n@@ -5,2 +0,0 @@\n-a\n-b\n"
+        assert parse_review_targets(diff) == [ReviewTarget("d.txt", 1)]
+
+    def test_nothing_in_nothing_out(self):
+        assert parse_review_targets("") == []

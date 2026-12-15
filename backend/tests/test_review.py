@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from fix_mate.adapters.git import GitError
+from fix_mate.adapters.git import GitError, ReviewTarget
 from fix_mate.adapters.review import ReviewOpener
 from fix_mate.adapters.shell import CommandNotFound, CommandResult
 from fix_mate.domain.settings import AppSettings
@@ -404,3 +404,96 @@ class TestPickAppPrompt:
 
         with pytest.raises(ValueError, match="kind"):
             await pick_app('a" & do shell script "evil', runner=FakeRun(), platform="darwin")
+
+
+APP = Path("/Applications/Visual Studio Code.app")
+FORK = Path("/Applications/Fork.app")
+TARGETS = [ReviewTarget("client/a.coffee", 26), ReviewTarget("client/b.coffee", 3)]
+
+
+class TargetsWorkspace(FakeWorkspace):
+    def __init__(self, targets, error=None):
+        super().__init__()
+        self.targets, self.target_error = targets, error
+
+    async def review_targets(self, defect_id):
+        if self.target_error:
+            raise self.target_error
+        return self.targets
+
+
+def targeted_opener(tool, *, existing, targets=TARGETS, target_error=None, kind="editor"):
+    runner = FakeRun()
+    workspace = TargetsWorkspace(targets, target_error)
+    settings = AppSettings(editor_app=tool) if kind == "editor" else AppSettings(diff_tool=tool)
+    o = ReviewOpener(workspace, lambda: settings, runner=runner, platform="darwin", exists=lambda p: p in existing)
+    return o, runner
+
+
+async def test_vs_code_opens_the_folder_and_the_changed_files_at_the_changed_lines():
+    cli = APP / "Contents/Resources/app/bin/code"
+    o, runner = targeted_opener("/Applications/Visual Studio Code.app", existing={APP, cli})
+    await o.open_in_editor("BUG-1")
+    assert runner.calls == [
+        [str(cli), str(REPO), "-g", f"{REPO}/client/a.coffee:26", "-g", f"{REPO}/client/b.coffee:3"]
+    ]
+
+
+async def test_an_editor_given_by_name_is_found_in_applications():
+    cli = APP / "Contents/Resources/app/bin/code"
+    o, runner = targeted_opener("Visual Studio Code", existing={APP, cli})
+    await o.open_in_editor("BUG-1")
+    assert runner.calls[0][0] == str(cli)
+
+
+async def test_at_most_eight_files_are_opened():
+    cli = APP / "Contents/Resources/app/bin/code"
+    many = [ReviewTarget(f"f{i}.coffee", i + 1) for i in range(20)]
+    o, runner = targeted_opener("/Applications/Visual Studio Code.app", existing={APP, cli}, targets=many)
+    await o.open_in_editor("BUG-1")
+    assert runner.calls[0].count("-g") == 8
+
+
+async def test_sublime_gets_plain_file_arguments():
+    app = Path("/Applications/Sublime Text.app")
+    cli = app / "Contents/SharedSupport/bin/subl"
+    o, runner = targeted_opener("/Applications/Sublime Text.app", existing={app, cli})
+    await o.open_in_editor("BUG-1")
+    assert runner.calls == [[str(cli), str(REPO), f"{REPO}/client/a.coffee:26", f"{REPO}/client/b.coffee:3"]]
+
+
+async def test_an_editor_without_a_known_cli_just_opens_the_folder():
+    app = Path("/Applications/Zed.app")
+    o, runner = targeted_opener("/Applications/Zed.app", existing={app})
+    await o.open_in_editor("BUG-1")
+    assert runner.calls == [["open", "-a", "/Applications/Zed.app", str(REPO)]]
+
+
+async def test_when_the_changed_files_are_unknown_the_folder_is_still_opened():
+    cli = APP / "Contents/Resources/app/bin/code"
+    for kw in ({"targets": []}, {"target_error": GitError("坏了")}):
+        o, runner = targeted_opener("/Applications/Visual Studio Code.app", existing={APP, cli}, **kw)
+        await o.open_in_editor("BUG-1")
+        assert runner.calls == [["open", "-a", "/Applications/Visual Studio Code.app", str(REPO)]]
+
+
+async def test_fork_shows_the_history_of_the_first_changed_file_so_the_fix_commit_is_on_top():
+    cli = FORK / "Contents/Resources/fork_cli"
+    o, runner = targeted_opener("/Applications/Fork.app", existing={FORK, cli}, kind="diff")
+    await o.open("BUG-1")
+    assert runner.calls == [[str(cli), "-C", str(REPO), "log", "--", "client/a.coffee"]]
+
+
+async def test_other_git_clients_are_opened_the_old_way():
+    app = Path("/Applications/Sublime Merge.app")
+    o, runner = targeted_opener("/Applications/Sublime Merge.app", existing={app}, kind="diff")
+    await o.open("BUG-1")
+    assert runner.calls == [["open", "-a", "/Applications/Sublime Merge.app", str(REPO)]]
+
+
+async def test_a_failing_cli_is_reported():
+    cli = APP / "Contents/Resources/app/bin/code"
+    o, runner = targeted_opener("/Applications/Visual Studio Code.app", existing={APP, cli})
+    runner.result = CommandResult(1, "", "boom")
+    with pytest.raises(DomainError, match=r"打开「/Applications/Visual Studio Code\.app」失败"):
+        await o.open_in_editor("BUG-1")

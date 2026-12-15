@@ -18,7 +18,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Literal, Protocol
 
-from fix_mate.adapters.git import GitError
+from fix_mate.adapters.git import GitError, ReviewTarget
 from fix_mate.adapters.shell import CommandNotFound, CommandResult, CommandTimeout, run
 from fix_mate.domain.settings import AppSettings
 from fix_mate.services.errors import DomainError
@@ -29,6 +29,23 @@ Runner = Callable[..., Awaitable[CommandResult]]
 class ReviewWorkspace(Protocol):
     async def checkout_for_review(self, defect_id: str) -> Path: ...
 
+    async def review_targets(self, defect_id: str) -> list[ReviewTarget]: ...
+
+
+#: 编辑器的命令行工具(在应用包里的位置)和传文件的方式。用它们才能「打开目录的同时打开文件并跳到行」;
+#: 没有的编辑器退回到 `open -a`(只能打开目录)。goto:每个文件前面加 `-g`,写成 `路径:行号`;plain:直接写 `路径:行号`
+EDITOR_CLIS: tuple[tuple[str, str], ...] = (
+    ("Contents/Resources/app/bin/code", "goto"),  # VS Code
+    ("Contents/Resources/app/bin/cursor", "goto"),  # Cursor
+    ("Contents/Resources/app/bin/code-insiders", "goto"),
+    ("Contents/Resources/app/bin/codium", "goto"),  # VSCodium
+    ("Contents/SharedSupport/bin/subl", "plain"),  # Sublime Text
+)
+#: git 客户端 Fork 的命令行工具:`fork_cli -C <仓库> log -- <文件>` 打开文件的历史,最上面就是这次修复的提交
+FORK_CLI = "Contents/Resources/fork_cli"
+#: 一次最多在编辑器里打开几个文件(修复改了很多文件时,不要一下子开几十个标签)
+MAX_OPEN_FILES = 8
+
 
 class ReviewOpener:
     def __init__(
@@ -38,7 +55,9 @@ class ReviewOpener:
         *,
         runner: Runner = run,
         platform: str | None = None,
+        exists: Callable[[Path], bool] = Path.exists,
     ):
+        self._exists = exists
         self._workspace = workspace
         self._settings = settings  # 每次打开时才读,所以设置里改了不需要重新装配引擎
         self._run = runner
@@ -47,7 +66,9 @@ class ReviewOpener:
     async def open(self, defect_id: str) -> None:
         """去审核:用外部 diff 工具(git 客户端)打开审核目录,看这个修复的改动。"""
         tool = self._settings().diff_tool.strip()
-        await self._open_with(defect_id, tool, missing="还没有设置外部 diff 工具。请到设置里选择,例如 Fork。")
+        await self._open_with(
+            defect_id, tool, missing="还没有设置外部 diff 工具。请到设置里选择,例如 Fork。", editor=False
+        )
 
     async def open_in_editor(self, defect_id: str) -> None:
         """在编辑器中打开:用代码编辑器打开审核目录,看整个项目(diff 不够清楚时要看完整的上下文)。
@@ -56,9 +77,11 @@ class ReviewOpener:
         审核目录是一个完整的 worktree,停在这个缺陷的修复提交上,所有项目文件都在,和「去审核」用的是同一个。
         """
         tool = self._settings().editor_app.strip()
-        await self._open_with(defect_id, tool, missing="还没有设置代码编辑器。请到设置里选择,例如 VS Code。")
+        await self._open_with(
+            defect_id, tool, missing="还没有设置代码编辑器。请到设置里选择,例如 VS Code。", editor=True
+        )
 
-    async def _open_with(self, defect_id: str, tool: str, *, missing: str) -> None:
+    async def _open_with(self, defect_id: str, tool: str, *, missing: str, editor: bool) -> None:
         if not tool:
             raise DomainError(missing)
         if (self._platform or sys.platform) != "darwin":
@@ -67,14 +90,52 @@ class ReviewOpener:
             repo = await self._workspace.checkout_for_review(defect_id)
         except GitError as e:
             raise DomainError(str(e)) from e
+        targets = await self._targets(defect_id)
+        for command in self._commands(tool, repo, targets, editor=editor):
+            try:
+                result = await self._run(command, timeout=15)
+            except (CommandNotFound, CommandTimeout) as e:
+                raise DomainError("无法启动外部工具。请确认这是 macOS,并且 open 命令可用。") from e
+            if not result.ok:
+                if "Unable to find application" in result.err:
+                    raise DomainError(f"找不到应用「{tool}」。请检查设置里的名字(应用名或 .app 路径)。")
+                raise DomainError(f"打开「{tool}」失败:{result.err.strip()[:200]}")
+
+    async def _targets(self, defect_id: str) -> list[ReviewTarget]:
+        """修复改了哪些文件。取不到(分支没了、git 出错)不影响打开目录,只是不能直接定位到文件。"""
+        getter = getattr(self._workspace, "review_targets", None)
+        if getter is None:
+            return []
         try:
-            result = await self._run(["open", "-a", tool, str(repo)], timeout=15)
-        except (CommandNotFound, CommandTimeout) as e:
-            raise DomainError("无法启动外部工具。请确认这是 macOS,并且 open 命令可用。") from e
-        if not result.ok:
-            if "Unable to find application" in result.err:
-                raise DomainError(f"找不到应用「{tool}」。请检查设置里的名字(应用名或 .app 路径)。")
-            raise DomainError(f"打开「{tool}」失败:{result.err.strip()[:200]}")
+            return list(await getter(defect_id))
+        except (GitError, OSError):
+            return []
+
+    def _app_bundle(self, tool: str) -> Path | None:
+        """设置里的应用(名字或 .app 路径)对应的应用包;找不到就是 None。"""
+        if tool.startswith(("/", "~")):
+            path = Path(tool).expanduser()
+            return path if self._exists(path) else None
+        for base in (Path("/Applications"), Path.home() / "Applications"):
+            path = base / (tool if tool.endswith(".app") else f"{tool}.app")
+            if self._exists(path):
+                return path
+        return None
+
+    def _commands(self, tool: str, repo: Path, targets: list[ReviewTarget], *, editor: bool) -> list[list[str]]:
+        """要运行的命令。认得这个应用的命令行工具、并且知道修复改了哪些文件,就直接定位到文件;否则只打开目录。"""
+        app = self._app_bundle(tool) if targets else None
+        if app is not None and not editor and self._exists(app / FORK_CLI):
+            return [[str(app / FORK_CLI), "-C", str(repo), "log", "--", targets[0].path]]
+        if app is not None and editor:
+            for relative, style in EDITOR_CLIS:
+                if self._exists(app / relative):
+                    args = [str(app / relative), str(repo)]
+                    for t in targets[:MAX_OPEN_FILES]:
+                        place = f"{repo / t.path}:{t.line}"
+                        args += ["-g", place] if style == "goto" else [place]
+                    return [args]
+        return [["open", "-a", tool, str(repo)]]
 
 
 #: 已知适合拿来审核改动的 git 客户端、diff 工具和编辑器,按 bundle id 匹配(都是在本机核对过的)。

@@ -14,6 +14,7 @@
 import asyncio
 import os
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 from fix_mate.domain.models import FixFile
@@ -59,6 +60,33 @@ class NothingChanged(GitError):
 
 class PushRejected(GitError):
     """远端有新提交,推送被拒绝。"""
+
+
+@dataclass(frozen=True)
+class ReviewTarget:
+    """审核时要看的一处:文件(相对仓库根)和第一处改动的行号(从 1 开始)。"""
+
+    path: str
+    line: int
+
+
+_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+
+
+def parse_review_targets(diff: str) -> list[ReviewTarget]:
+    """从 `git diff -U0` 的输出里取出每个文件的路径和第一处改动的行号。纯函数,不碰 git。"""
+    targets: list[ReviewTarget] = []
+    path: str | None = None
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            name = line[4:].strip()
+            path = name[2:] if name.startswith("b/") else None  # /dev/null(删除的文件)没有路径
+        elif line.startswith("@@") and path is not None:
+            m = _HUNK.match(line)
+            if m:
+                targets.append(ReviewTarget(path, max(int(m.group(1)), 1)))
+                path = None  # 只要每个文件的第一处
+    return targets
 
 
 class GitWorkspace:
@@ -176,6 +204,21 @@ class GitWorkspace:
                 self._review_dir.parent.mkdir(parents=True, exist_ok=True)
                 await self._git("worktree", "add", "--detach", "--force", str(self._review_dir), commit)
             return self._review_dir
+
+    async def review_targets(self, defect_id: str, *, limit: int = 20) -> list["ReviewTarget"]:
+        """这个缺陷的修复改了哪些文件(不含只删除的文件),以及每个文件里第一处改动在第几行,按 diff 里的顺序。
+
+        审核时用:在编辑器里直接打开这些文件并跳到改动处,在 git 客户端里直接看这个文件的历史(最上面就是修复提交)。
+        修复是压成一个提交、放在基线上的,所以和它的父提交比就是整个修复。
+        """
+        branch, _ = self._names(defect_id)
+        async with self._lock:
+            if not await self._branch_exists(branch):
+                return []
+            out = await self._git(
+                "diff", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=AMR", f"{branch}^", branch, check=False
+            )
+        return parse_review_targets(out)[:limit]
 
     async def checkout_for_assess(self) -> Path:
         """让判断用的目录停在远端主分支的最新提交上(先取最新),返回这个目录。
