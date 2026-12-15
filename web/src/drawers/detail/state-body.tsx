@@ -33,7 +33,7 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
       return (
         <>
           {accepting && (
-            <Card tone="info">
+            <Card tone="good">
               <CardTitle icon={Spinner} sub={`第 ${Math.min(accepting.step + 1, 7)} / 7 步`}>
                 正在接受并发布
               </CardTitle>

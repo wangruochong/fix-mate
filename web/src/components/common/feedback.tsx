@@ -65,13 +65,14 @@ export function EmptyBlock({
   )
 }
 
-/** 信息卡片。warn 琥珀底、info 主色底。 */
+/** 信息卡片。warn 琥珀底、info 主色底、good 绿底。 */
 const cardVariants = cva('rounded-xl border bg-card px-[18px] py-4', {
   variants: {
     tone: {
       default: '',
       warn: 'border-warning/30 bg-warning-soft',
       info: 'border-primary/25 bg-primary-soft',
+      good: 'border-success/30 bg-success-soft',
     },
   },
   defaultVariants: { tone: 'default' },

@@ -8,6 +8,7 @@ import { Drawer } from '@/components/drawer'
 import { Button } from '@/components/ui/button'
 import { ProcessNowButton } from '@/components/process-now-button'
 import { feishuDefectUrl, formatCost, sourceMediaText, timeAgo } from '@/lib/format'
+import { acceptingOf } from '@/lib/accepting'
 import { useUi } from '@/store/ui'
 import { ActionBar } from './detail/action-bar'
 import { ReviewNav } from './detail/review-nav'
@@ -24,6 +25,8 @@ export function DetailDrawer() {
   const open = drawer?.kind === 'detail'
   const [helpOpen, setHelpOpen] = useState(false)
   const defect = open ? defectMap.get(drawer.defectId) : undefined
+  const liveAccept = useUi((s) => (defect ? s.acceptProgress[defect.id] : undefined))
+  const accepting = defect ? acceptingOf(defect, liveAccept) : null
   // 链接的域名和空间来自后端(已登录的飞书和设置里的空间),没有对应页面时不显示按钮
   const feishuUrl = useSetup().data?.feishuUrl ?? ''
   const openUrl = defect ? feishuDefectUrl(feishuUrl, defect.id) : null
@@ -36,7 +39,8 @@ export function DetailDrawer() {
         <>
           <div className="flex flex-none items-center gap-2.5 border-b px-5 py-[13px]">
             <span className="font-mono text-xs text-muted-foreground">{defect.id}</span>
-            <StateBadge defect={defect} />
+            {/* 接受中时下面有「正在接受并发布」卡片,标题栏再显示一遍是多余的 */}
+            {!accepting && <StateBadge defect={defect} />}
             <PriorityDot priority={defect.priority} />
             <PinTag defect={defect} />
             <span className="flex-1" />
