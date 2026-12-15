@@ -72,6 +72,7 @@ _FIELD_NAMES = {
 _REQUIRED_FIELDS = ("name", "type", "priority", "requirement")
 #: 需求里标明所属项目的字段(显示名)
 _STORY_PROJECT_FIELD = "所属项目"
+_STORY_VERSION_FIELD = "规划版本"
 
 _PRIORITIES = {"Blocker", "Critical", "Major", "Minor"}
 _TYPES = {"Bug", "建议", "测试需求"}
@@ -115,6 +116,8 @@ class _Meta:
     resolve_option: str | None
     #: 需求里「所属项目」字段的 key。需求没有这个字段时为空
     story_project_field: str | None
+    #: 需求里「规划版本」字段的 key。缺陷页上显示的「关联需求的规划版本」就是它;没有这个字段时为空
+    story_version_field: str | None = None
 
 
 class FeishuProject:
@@ -254,7 +257,12 @@ class FeishuProject:
             (f["field_key"] for f in story_fields if f.get("field_name") == _STORY_PROJECT_FIELD), None
         )
 
-        meta = _Meta(project, fields, roles, resolve_option, story_project)
+        version_fields = await self._all_fields(project, STORY_TYPE, query=_STORY_VERSION_FIELD)
+        story_version = next(
+            (f["field_key"] for f in version_fields if f.get("field_name") == _STORY_VERSION_FIELD), None
+        )
+
+        meta = _Meta(project, fields, roles, resolve_option, story_project, story_version)
         self._meta[project] = meta
         return meta
 
@@ -318,13 +326,13 @@ class FeishuProject:
 
     async def _to_defects(self, project: str, meta: _Meta, rows: list[dict[str, Any]]) -> list[Defect]:
         known = self._projects()
-        story_projects: dict[str, str | None] = {}  # 同一个需求下常有好几个缺陷,只查一次
+        stories: dict[str, tuple[str | None, str]] = {}  # 同一个需求下常有好几个缺陷,只查一次
         defects, skipped = [], []
         for row in rows:
             try:
                 story = row.get(meta.fields["requirement"]) or {}
-                story_project = await self._story_project(project, meta, story.get("key"), story_projects)
-                defects.append(_to_defect(row, meta, known, story_project))
+                story_project, story_version = await self._story_info(project, meta, story.get("key"), stories)
+                defects.append(_to_defect(row, meta, known, story_project, story_version))
             except ValueError as e:
                 skipped.append(str(e))
         if skipped:
@@ -389,25 +397,29 @@ class FeishuProject:
             rows += _query_rows(await self._call([*args, "--group-pagination-list", paging]))
         return rows
 
-    async def _story_project(
-        self, project: str, meta: _Meta, story_id: Any, cache: dict[str, str | None]
-    ) -> str | None:
-        """需求的「所属项目」。需求没有这个字段、没填,或者填了多个(无法确定)都是 None。"""
-        if not story_id or not meta.story_project_field:
-            return None
+    async def _story_info(
+        self, project: str, meta: _Meta, story_id: Any, cache: dict[str, tuple[str | None, str]]
+    ) -> tuple[str | None, str]:
+        """需求的「所属项目」和「规划版本」,一次查完。
+
+        所属项目:需求没有这个字段、没填,或者填了多个(无法确定)都是 None。
+        规划版本:就是缺陷页上显示的「关联需求的规划版本」。缺陷自己的「规划版本」常常是空的(有关联需求时),
+        这周的版本(如 12.14-12.18 发版计划)只在需求上,所以要从需求里取。需求没有或没填就是空字符串。
+        """
+        wanted = [k for k in (meta.story_project_field, meta.story_version_field) if k]
+        if not story_id or not wanted:
+            return None, ""
         story_id = str(story_id)
         if story_id not in cache:
             args = ["workitem", "get", "--work-item-id", story_id, "--project-key", project]
-            detail = await self._call([*args, "--fields", json.dumps([meta.story_project_field])])
-            value = next(
-                (
-                    f.get("value")
-                    for f in detail.get("work_item_fields", [])
-                    if f.get("key") == meta.story_project_field
-                ),
-                None,
+            detail = await self._call([*args, "--fields", json.dumps(wanted)])
+            values = {f.get("key"): f.get("value") for f in detail.get("work_item_fields", []) if isinstance(f, dict)}
+            raw_project = values.get(meta.story_project_field) if meta.story_project_field else None
+            story_project = (
+                None if isinstance(raw_project, list) and len(raw_project) > 1 else (_label(raw_project) or None)
             )
-            cache[story_id] = None if isinstance(value, list) and len(value) > 1 else (_label(value) or None)
+            version = _label(values.get(meta.story_version_field)) if meta.story_version_field else ""
+            cache[story_id] = (story_project, version)
         return cache[story_id]
 
     # ------------------------------------------------------------ 评论(给 AI 参考)
@@ -928,7 +940,9 @@ def _label(value: Any) -> str:
 # ---------------------------------------------------------------- 映射
 
 
-def _to_defect(row: dict[str, Any], meta: _Meta, known: list[str], story_project: str | None) -> Defect:
+def _to_defect(
+    row: dict[str, Any], meta: _Meta, known: list[str], story_project: str | None, story_version: str = ""
+) -> Defect:
     """一行查询结果 -> 缺陷。认不出的类型或优先级抛 ValueError(这条缺陷不导入,其余照常)。"""
     f = meta.fields
     raw_id = row.get("work_item_id")
@@ -954,7 +968,7 @@ def _to_defect(row: dict[str, Any], meta: _Meta, known: list[str], story_project
         type=kind,  # type: ignore[arg-type]
         priority=priority,  # type: ignore[arg-type]
         requirement=requirement,
-        version=_label(row.get(f.get("version", ""))),
+        version=_label(row.get(f.get("version", ""))) or story_version,  # 自己的规划版本优先,没有就用关联需求的
         reporter=_label(reporter) or "未知",
         created_at=_date(row.get(f.get("created", ""))),
         description=_label(row.get(f.get("description", ""))),

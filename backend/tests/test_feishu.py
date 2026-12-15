@@ -422,7 +422,7 @@ class TestSpace:
 
         fake = FakeMeegle(**{"workitem meta-fields": respond})
         await feishu(fake).fetch_assigned()
-        assert len(fake.args_of("workitem meta-fields")) == 3  # 缺陷 2 页 + 需求 1 页
+        assert len(fake.args_of("workitem meta-fields")) == 4  # 缺陷 2 页 + 需求的所属项目 1 次 + 需求的规划版本 1 次
 
 
 class TestFailures:
@@ -1573,3 +1573,46 @@ class TestCommentAttachments:
     async def test_an_own_fixmate_comment_is_still_skipped_even_with_a_file(self, tmp_path):
         feishu_, _ = self.feishu_with(tmp_path, [comment("【FixMate】\n@张三 请补充", file_url=FILE_URL + "x")])
         assert await feishu_.fetch_comments("BUG-7062131562") == []
+
+
+STORY_VERSION_FIELD = {"field_key": "field_60a893", "field_name": "规划版本", "field_type": "multi_select"}
+
+
+class TestRequirementPlanningVersion:
+    """真实数据:缺陷自己的「规划版本」在有关联需求时常常是空的,缺陷页上看到的「关联需求的规划版本」
+    (如 (Journey)12.14-12.18发版计划)在需求上。清单筛选里输入 12.14 找不到这周的缺陷,就是因为只读了缺陷自己的。"""
+
+    def meta_fields(self, args):
+        if "story" in args:
+            return ok({"list": [STORY_PROJECT_FIELD, STORY_VERSION_FIELD], "pagination": {"has_more": False}})
+        return ok({"list": ISSUE_FIELDS, "pagination": {"has_more": False}})
+
+    def story(self, version):
+        fields = [{"key": "field_b1035c", "name": "所属项目", "value": {"id": 1, "name": "TP1"}}]
+        if version is not None:
+            fields.append({"key": "field_60a893", "name": "规划版本", "value": version})
+        return lambda args: ok({"work_item_fields": fields})
+
+    async def fetch(self, own_version, story_version):
+        fake = FakeMeegle(
+            **{
+                "workitem meta-fields": self.meta_fields,
+                "workitem get": self.story(story_version),
+                "workitem query": ok(result(row(story=(111, "需求"), version=own_version))),
+            }
+        )
+        return await feishu(fake).fetch_assigned(), fake
+
+    async def test_the_requirements_planning_version_fills_an_empty_one(self):
+        defects, fake = await self.fetch(None, [{"id": 1, "name": "(Journey)12.14-12.18发版计划"}])
+        assert defects[0].version == "(Journey)12.14-12.18发版计划"
+        gets = [c for c in fake.args_of("workitem get") if "--fields" in c]
+        assert json.loads(option(gets[0], "--fields")) == ["field_b1035c", "field_60a893"]  # 一次查完两个字段
+
+    async def test_the_defects_own_version_wins(self):
+        defects, _ = await self.fetch("(TP1)12.9-12.13发版计划", [{"id": 1, "name": "(Journey)12.14-12.18发版计划"}])
+        assert defects[0].version == "(TP1)12.9-12.13发版计划"
+
+    async def test_no_version_anywhere_is_empty(self):
+        defects, _ = await self.fetch(None, None)
+        assert defects[0].version == ""

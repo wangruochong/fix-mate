@@ -98,6 +98,14 @@ describe('matchesText(版本、需求的模糊匹配)', () => {
   })
 })
 
+describe('规划版本的写法', () => {
+  it('输入 12.14 或 12.14-12.18 能找到 (Journey)12.14-12.18发版计划', () => {
+    const v = '(Journey)12.14-12.18发版计划'
+    for (const q of ['12.14', '12.14-12.18', '12.18', 'journey 12.14', '发版计划']) expect(matchesText(q, v)).toBe(true)
+    expect(matchesText('12.7', v)).toBe(false)
+  })
+})
+
 describe('版本、需求筛选是模糊匹配,不再要求完全一致', () => {
   it('只输入一部分关键词也能筛出来', () => {
     expect(filterDefects(defects, { ...emptyFilter(), requirement: '账号' }, lists).map((d) => d.id)).toEqual(['A', 'B'])
