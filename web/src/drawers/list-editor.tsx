@@ -277,10 +277,13 @@ function FilterPanel({
               </Chip>
             ))}
           </FilterRow>
-          <div className="flex items-center gap-2.5">
-            <AutoFilter label="版本" placeholder="规划版本,输入关键词即可,如 3.8" options={versions} value={filter.version} onChange={(version) => onChange({ ...filter, version })} />
-            <AutoFilter label="需求" placeholder="关联需求,输入关键词即可,如 圣诞 或 cheer" options={requirements} value={filter.requirement} onChange={(requirement) => onChange({ ...filter, requirement })} />
-          </div>
+          <FilterRow label="规划版本" grow>
+            <AutoFilter label="版本" placeholder="输入关键词,如 12.14" options={versions} value={filter.version} onChange={(version) => onChange({ ...filter, version })} />
+          </FilterRow>
+          <FilterRow label="关联需求" grow>
+            <AutoFilter label="需求" placeholder="输入关键词,如 圣诞、cheer" options={requirements} value={filter.requirement} onChange={(requirement) => onChange({ ...filter, requirement })} />
+          </FilterRow>
+          <p className="-mt-1 pl-[66px] text-xs text-faint">版本、需求不用输完整,输入关键词就行;多个词用空格隔开,都出现才算;点输入框能看到全部可选项。</p>
           <label className="flex items-center gap-2.5 text-[13px]">
             <Switch label="只看还没加入任何清单的缺陷" checked={filter.unlistedOnly} onCheckedChange={(unlistedOnly) => onChange({ ...filter, unlistedOnly })} />
             只看还没加入任何清单的缺陷
@@ -291,11 +294,12 @@ function FilterPanel({
   )
 }
 
-function FilterRow({ label, children }: { label: string; children: React.ReactNode }) {
+/** 一行筛选:左边是名字(用户靠它知道这一行筛什么,输入框里的占位文字一输入就没了,不能当标签用),右边是选项或输入框 */
+function FilterRow({ label, children, grow }: { label: string; children: React.ReactNode; grow?: boolean }) {
   return (
     <div className="flex items-center gap-2.5">
-      <span className="w-12 flex-none text-xs font-semibold text-muted-foreground">{label}</span>
-      <div className="flex flex-wrap gap-[7px]">{children}</div>
+      <span className="w-14 flex-none text-xs font-semibold text-muted-foreground">{label}</span>
+      <div className={cn('flex flex-wrap gap-[7px]', grow && 'min-w-0 flex-1')}>{children}</div>
     </div>
   )
 }
