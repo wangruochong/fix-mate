@@ -62,3 +62,12 @@ export const ACCEPT_STEP_NAMES = [
   '在飞书标记为已解决',
   '在飞书评论版本号',
 ] as const
+
+/** 列表行徽章上用的短名字,和 ACCEPT_STEP_NAMES 一一对应(徽章很窄,放不下完整的名字)。 */
+export const ACCEPT_STEP_SHORT = ['切主分支', '合并修复', '删临时分支', '推送远端', '打 OTA 包', '飞书解决', '飞书评论'] as const
+
+/** 徽章上的进度文字:「推送远端 4/7」。步骤超出范围时(后端多了步骤)只显示序号,不出错。 */
+export function acceptBadgeText(step: number): string {
+  const name = ACCEPT_STEP_SHORT[step]
+  return `${name ? `${name} ` : ''}${step + 1}/${ACCEPT_STEP_SHORT.length}`
+}

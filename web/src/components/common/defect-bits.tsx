@@ -1,5 +1,6 @@
 import { Check, Clock, MessageCircleQuestion, Pause, SkipForward, X } from 'lucide-react'
 import { cn } from 'cn'
+import { acceptBadgeText } from '@/lib/accept'
 import { PRIORITY_COLOR, stateLabel } from '@/lib/defect'
 import { useAccepting } from '@/lib/use-accepting'
 import type { Defect, DefectState, Priority } from '@/types/defect'
@@ -90,13 +91,24 @@ const STATE_TONE = {
 } as const
 
 /** 缺陷状态标签。已暂停按原因拆开:让位中(灰,自动恢复)、信息不足(琥珀)、处理出错(红),后两种要你处理。 */
-export function StateBadge({ defect }: { defect: Pick<Defect, 'id' | 'state' | 'pause' | 'accepting'> }) {
+export function StateBadge({ defect }: { defect: Pick<Defect, 'id' | 'state' | 'pause' | 'accepting' | 'acceptError'> }) {
   const accepting = useAccepting(defect)
   if (accepting) {
     return (
       <Tag tone="accent" title="正在接受并发布,点开详情可以查看进度">
         <Spinner className="mr-1 size-3" />
         接受中
+        {/* 换步骤时用 key 重建这个节点,新文字从下方淡入(开了「减少动态效果」就直接切换) */}
+        <span key={accepting.step} className="motion-safe:animate-step-in font-medium opacity-90" data-testid="accept-step">
+          · {acceptBadgeText(accepting.step)}
+        </span>
+      </Tag>
+    )
+  }
+  if (defect.state === 'review' && defect.acceptError) {
+    return (
+      <Tag tone="bad" title="上次接受没有完成,点开详情重试,已完成的步骤不会重做">
+        接受失败
       </Tag>
     )
   }
