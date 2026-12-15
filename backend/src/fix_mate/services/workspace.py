@@ -39,6 +39,10 @@ log = logging.getLogger(__name__)
 CLONE_TIMEOUT_SECONDS = 900
 #: 取远端更新最长等多久
 FETCH_TIMEOUT_SECONDS = 600
+#: 整理仓库时的 git 命令(检出、重置、清理)最长等多久。这些要把整个工作区的文件写一遍,大仓库(几万个文件)
+#: 在慢一点的机器上要几十秒到几分钟;原来用默认的 30 秒,超时就把 git 杀掉,留下 index.lock,
+#: 之后每次都报「Unable to create … index.lock」,仓库一直「准备失败」(真实事故)
+GIT_TIMEOUT_SECONDS = 900
 #: 主分支最后一次提交超过这么多天,就提醒用户确认分支名(远端常有名字相近的老分支)
 STALE_BRANCH_DAYS = 90
 
@@ -311,7 +315,7 @@ class WorkspaceManager:
         return result
 
     async def _git(self, repo: Path, *args: str) -> CommandResult:
-        result = await self._run_git(["git", *args], repo)
+        result = await self._run_git(["git", *args], repo, GIT_TIMEOUT_SECONDS)
         if not result.ok:
             hint = ""
             if (lock := lock_in_error(result.err)) is not None:  # 锁还很新(可能是 git 还在跑),没有自动删

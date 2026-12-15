@@ -418,3 +418,25 @@ class TestStatesAndFallbacks:
         manager = make_manager(data_dir)
         results = await asyncio.gather(manager.prepare(repos.clone, "main"), manager.prepare(repos.clone, "main"))
         assert all(r.status == "ready" for r in results)
+
+
+class TestHeavyGitCommandsGetALongTimeout:
+    """真实事故:同事的机器上第一次准备「操作超时,可能是项目太大」,之后一直报 index.lock。
+    整理仓库用的 checkout/reset/clean 要把整个工作区写一遍,原来只给默认的 30 秒,超时被杀就留下了锁。"""
+
+    async def test_checkout_reset_and_clean_are_not_limited_to_the_default_30_seconds(
+        self, repos, data_dir, monkeypatch
+    ):
+        seen: dict[str, float] = {}
+        real_run = workspace_module.run
+
+        async def spy(args, **kw):
+            if args[:2] == ["git", "checkout"] or args[:2] == ["git", "reset"] or args[:2] == ["git", "clean"]:
+                seen[args[1]] = kw.get("timeout", 30)
+            return await real_run(args, **kw)
+
+        monkeypatch.setattr(workspace_module, "run", spy)
+        state = await make_manager(data_dir).prepare(repos.clone, "main")
+        assert state.status == "ready", state.detail
+        assert set(seen) >= {"checkout", "reset", "clean"}
+        assert all(t >= 600 for t in seen.values()), seen
