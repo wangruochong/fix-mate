@@ -216,9 +216,8 @@ class GitWorkspace:
                 refs = await self._git("for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes", cwd=review)
                 for ref in refs.split():
                     await self._git("update-ref", "-d", ref, cwd=review)
-                await self._git(
-                    "fetch", "--no-tags", str(self._repo), f"+refs/heads/{branch}:refs/heads/{branch}", cwd=review
-                )
+                # 不用 fetch:共享克隆能直接读专属仓库的对象,建一个引用就行(fetch 要重新协商整段历史,实测 15 秒以上)
+                await self._git("update-ref", f"refs/heads/{branch}", commit, cwd=review)
             await self._git("checkout", "-f", "--detach", commit, cwd=review)
             return review
 
