@@ -17,6 +17,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from fix_mate.adapters.git_locks import clear_stale_lock
 from fix_mate.domain.models import FixFile
 from fix_mate.engine.diffs import parse_diff
 from fix_mate.engine.external import FinishedBranch, PreparedBranch
@@ -406,17 +407,26 @@ class GitWorkspace:
     async def _git(
         self, *args: str, cwd: Path | None = None, check: bool = True, env: dict[str, str] | None = None
     ) -> str:
-        """运行一条 git 命令,返回标准输出。失败时抛出带原因的 GitError。env 是在基础环境上额外加的变量。"""
-        proc = await asyncio.create_subprocess_exec(
-            "git",
-            *args,
-            cwd=cwd or self._repo,
-            env={**self._env, **env} if env else self._env,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        out, err = await proc.communicate()
-        if check and proc.returncode != 0:
-            raise GitError(f"git {' '.join(args)} 失败:{err.decode(errors='replace').strip()}")
+        """运行一条 git 命令,返回标准输出。失败时抛出带原因的 GitError。env 是在基础环境上额外加的变量。
+
+        失败是因为上一次 git 操作被中断留下的锁文件(index.lock 等)时,删掉它再重试一次(见 git_locks.py)。"""
+        for attempt in (1, 2):
+            proc = await asyncio.create_subprocess_exec(
+                "git",
+                *args,
+                cwd=cwd or self._repo,
+                env={**self._env, **env} if env else self._env,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            out, err = await proc.communicate()
+            if proc.returncode == 0:
+                break
+            text = err.decode(errors="replace").strip()
+            if attempt == 1 and clear_stale_lock(text, [self._repo.parent]):
+                continue
+            if check:
+                raise GitError(f"git {' '.join(args)} 失败:{text}")
+            break
         return out.decode(errors="replace")

@@ -29,6 +29,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from fix_mate.adapters.git import main_refspec
+from fix_mate.adapters.git_locks import clear_stale_lock, lock_in_error
 from fix_mate.adapters.shell import CommandNotFound, CommandResult, CommandTimeout, run
 from fix_mate.domain.settings import WorkspaceState, WorkspaceStatus
 
@@ -266,7 +267,7 @@ class WorkspaceManager:
         """只取主分支(见 main_refspec)。远端没有这个分支时,git 会报找不到引用,转成更明确的提示。"""
         self._set("initializing", "正在取最新…")
         args = ["git", "fetch", "--no-tags", "origin", main_refspec("origin", main_branch)]
-        result = await run(args, cwd=repo, timeout=FETCH_TIMEOUT_SECONDS)
+        result = await self._run_git(args, repo, FETCH_TIMEOUT_SECONDS)
         if not result.ok and "couldn't find remote ref" in result.err:
             raise WorkspaceError(f"远端没有分支「{main_branch}」。请检查主分支名。")
         if not result.ok:
@@ -301,8 +302,22 @@ class WorkspaceManager:
     async def _origin_url(self, repo: Path) -> str:
         return (await run(["git", "remote", "get-url", "origin"], cwd=repo)).out.strip()
 
+    async def _run_git(self, args: list[str], repo: Path, timeout: float | None = None) -> CommandResult:
+        """运行 git。因为上一次操作被中断留下的锁文件(index.lock 等)失败时,删掉它重试一次(见 git_locks.py)。"""
+        kwargs = {} if timeout is None else {"timeout": timeout}
+        result = await run(args, cwd=repo, **kwargs)
+        if not result.ok and clear_stale_lock(result.err, [self._data_dir]):
+            result = await run(args, cwd=repo, **kwargs)
+        return result
+
     async def _git(self, repo: Path, *args: str) -> CommandResult:
-        result = await run(["git", *args], cwd=repo)
+        result = await self._run_git(["git", *args], repo)
         if not result.ok:
-            raise WorkspaceError(f"git {' '.join(args[:2])} 失败:{result.err.strip()[:300]}")
+            hint = ""
+            if (lock := lock_in_error(result.err)) is not None:  # 锁还很新(可能是 git 还在跑),没有自动删
+                hint = (
+                    "。可能是 git 还在运行,等两分钟再点「重新准备」;"
+                    f"如果一直这样,说明是上次被中断留下的,删掉 {lock} 再试"
+                )
+            raise WorkspaceError(f"git {' '.join(args[:2])} 失败:{result.err.strip()[:300]}{hint}")
         return result
