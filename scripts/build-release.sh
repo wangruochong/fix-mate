@@ -200,7 +200,12 @@ build_one() {
   mkdir -p "$stage/usr/local/lib" "$stage/usr/local/bin"
   ditto --norsrc "$dist/fixmate" "$stage/usr/local/lib/fixmate"
   ln -s ../lib/fixmate/fixmate "$stage/usr/local/bin/fixmate"
-  pkgbuild --root "$stage" --ownership recommended --identifier com.fixmate.cli --version "${version}" --install-location / "${out}/$pkgname" > /dev/null
+  # 安装前脚本:先删掉旧版本的程序目录。安装包是「覆盖」安装,不会删掉新版本里已经没有的文件,
+  # 旧版本的 fix_mate-0.1.9.dist-info 之类会残留,程序按包名读版本号时可能读到旧的(界面里显示成旧版本)
+  mkdir -p "$build/scripts"
+  printf '%s\n' '#!/bin/sh' 'rm -rf /usr/local/lib/fixmate' 'exit 0' > "$build/scripts/preinstall"
+  chmod +x "$build/scripts/preinstall"
+  pkgbuild --root "$stage" --scripts "$build/scripts" --ownership recommended --identifier com.fixmate.cli --version "${version}" --install-location / "${out}/$pkgname" > /dev/null
   du -sh "${out}/$pkgname"
 }
 
