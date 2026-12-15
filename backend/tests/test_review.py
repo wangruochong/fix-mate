@@ -42,7 +42,9 @@ def opener(tool="Fork", *, workspace=None, runner=None, platform="darwin"):
     workspace = workspace or FakeWorkspace()
     runner = runner or FakeRun()
     return (
-        ReviewOpener(workspace, lambda: AppSettings(diff_tool=tool), runner=runner, platform=platform),
+        ReviewOpener(
+            workspace, lambda: AppSettings(diff_tool=tool), runner=runner, platform=platform, exists=lambda p: False
+        ),  # exists 固定为「都不存在」:不能被这台机器上真装了 Fork 或 VS Code 影响
         workspace,
         runner,
     )
@@ -58,7 +60,13 @@ async def test_switches_to_the_fix_branch_then_opens_the_repo_with_the_tool():
 async def test_the_tool_is_read_every_time_so_settings_changes_apply_without_a_restart():
     tool = {"name": "Fork"}
     runner = FakeRun()
-    o = ReviewOpener(FakeWorkspace(), lambda: AppSettings(diff_tool=tool["name"]), runner=runner, platform="darwin")
+    o = ReviewOpener(
+        FakeWorkspace(),
+        lambda: AppSettings(diff_tool=tool["name"]),
+        runner=runner,
+        platform="darwin",
+        exists=lambda p: False,
+    )
     await o.open("BUG-1")
     tool["name"] = "Sublime Merge"
     await o.open("BUG-1")
@@ -282,6 +290,7 @@ def opener_with(*, diff_tool="", editor_app="", workspace=None, runner=None, pla
             lambda: AppSettings(diff_tool=diff_tool, editor_app=editor_app),
             runner=runner,
             platform=platform,
+            exists=lambda p: False,
         ),
         workspace,
         runner,
@@ -477,11 +486,12 @@ async def test_when_the_changed_files_are_unknown_the_folder_is_still_opened():
         assert runner.calls == [["open", "-a", "/Applications/Visual Studio Code.app", str(REPO)]]
 
 
-async def test_fork_shows_the_history_of_the_first_changed_file_so_the_fix_commit_is_on_top():
+async def test_fork_opens_the_commit_list_not_a_file_history():
     cli = FORK / "Contents/Resources/fork_cli"
-    o, runner = targeted_opener("/Applications/Fork.app", existing={FORK, cli}, kind="diff")
-    await o.open("BUG-1")
-    assert runner.calls == [[str(cli), "-C", str(REPO), "log", "--", "client/a.coffee"]]
+    for targets in (TARGETS, []):  # 知不知道改了哪些文件都一样:文件历史很慢,也看不到整次修复改了什么
+        o, runner = targeted_opener("/Applications/Fork.app", existing={FORK, cli}, kind="diff", targets=targets)
+        await o.open("BUG-1")
+        assert runner.calls == [[str(cli), "-C", str(REPO), "log"]]
 
 
 async def test_other_git_clients_are_opened_the_old_way():

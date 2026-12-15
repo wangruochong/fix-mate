@@ -41,7 +41,8 @@ EDITOR_CLIS: tuple[tuple[str, str], ...] = (
     ("Contents/Resources/app/bin/codium", "goto"),  # VSCodium
     ("Contents/SharedSupport/bin/subl", "plain"),  # Sublime Text
 )
-#: git 客户端 Fork 的命令行工具:`fork_cli -C <仓库> log -- <文件>` 打开文件的历史,最上面就是这次修复的提交
+#: git 客户端 Fork 的命令行工具:`fork_cli -C <仓库> log` 打开仓库并显示「All Commits」的提交列表。
+#: 不要用 `log -- <文件>`:那是文件历史,很慢,而且看不到这次修复改了哪些文件(试过,用户明确不要)
 FORK_CLI = "Contents/Resources/fork_cli"
 #: 一次最多在编辑器里打开几个文件(修复改了很多文件时,不要一下子开几十个标签)
 MAX_OPEN_FILES = 8
@@ -124,9 +125,9 @@ class ReviewOpener:
 
     def _commands(self, tool: str, repo: Path, targets: list[ReviewTarget], *, editor: bool) -> list[list[str]]:
         """要运行的命令。认得这个应用的命令行工具、并且知道修复改了哪些文件,就直接定位到文件;否则只打开目录。"""
+        if not editor and (app := self._app_bundle(tool)) is not None and self._exists(app / FORK_CLI):
+            return [[str(app / FORK_CLI), "-C", str(repo), "log"]]
         app = self._app_bundle(tool) if targets else None
-        if app is not None and not editor and self._exists(app / FORK_CLI):
-            return [[str(app / FORK_CLI), "-C", str(repo), "log", "--", targets[0].path]]
         if app is not None and editor:
             for relative, style in EDITOR_CLIS:
                 if self._exists(app / relative):
