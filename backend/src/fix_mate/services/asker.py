@@ -5,8 +5,8 @@ AI 判断描述太不清楚时,不跳过也不瞎改,而是在飞书评论区 @ 
     AI 判断信息不足 ──▶ ask ──▶ waiting_reply(不占 AI,不在处理顺序里)
                                     │ 轮询发现对方回复(check_waiting)
                                     ├──▶ 重新排队、强制处理(不受额度限制),重新判断,评论区已经带着回复
-                                    │       └─ 还是不够:再问一轮;问满 3 次:回复过就转给你,没回复过才自动跳过
-                                    └ 等满 3 天没人回复 ──▶ 自动跳过(timeout)
+                                    │       └─ 还是不够:再问一轮;问满 3 次:转给你(回复过、没回复过都是,写明原因)
+                                    └ 等满 3 天没人回复 ──▶ 转给你(needs_info,写明原因,不自动跳过)
 
 规则(和前端假后端 `web/src/mock/engine.ts` 一致):
 - 一个缺陷最多向创建人提问 3 次(`question_count`,数 `wait.thread` 里 AI 的提问,
@@ -24,7 +24,7 @@ import re
 from datetime import timedelta
 
 from fix_mate.clock import Clock
-from fix_mate.domain.models import Defect, Passed, Repro, WaitInfo, WaitMessage
+from fix_mate.domain.models import Defect, Repro, WaitInfo, WaitMessage
 from fix_mate.domain.questions import GENERIC_QUESTION, sanitize_questions
 from fix_mate.engine.external import Feishu, ThreadComment
 from fix_mate.services.errors import DomainError, NotFound
@@ -103,12 +103,7 @@ class Asker:
             if has_replies(defect):  # 对方一直在回复,不能当成没人理而直接跳过:交给你来补充或判断
                 self._hand_off(defect, questions, f"已向 {name} 提问 {MAX_QUESTIONS} 次,对方也回复了,但信息仍然不够")
                 return
-            self._auto_skip(
-                defect,
-                "ask_exhausted",
-                f"已提问 {MAX_QUESTIONS} 次,信息仍然不足,自动跳过。可以直接联系 {name} 后再手动重新处理。",
-                f"已提问 {MAX_QUESTIONS} 次仍然信息不足",
-            )
+            self._hand_off_unanswered(defect, questions, f"已向 {name} 提问 {MAX_QUESTIONS} 次,对方一直没有回复")
             return
         why = await self._why_not_ask(defect)
         if why is not None:
@@ -218,14 +213,14 @@ class Asker:
         self._repo.save_defect(defect)
         self._repo.add_forced(defect.id)
 
-    def _auto_skip(self, defect: Defect, category: str, reason: str, body: str) -> None:
-        defect.state = "passed"
+    def _hand_off_unanswered(self, defect: Defect, questions: list[str], why: str) -> None:
+        """问了没等到回复:转给用户,不自动跳过(飞书上它还是你的,跳过了用户就不再关注)。AI 想问的问题一并写上。"""
         defect.step = None
-        defect.pause = None
-        defect.outcome = Passed(auto=True, category=category, reason=reason)  # type: ignore[arg-type]
-        self._repo.save_defect(defect)
-        self._scheduler.record_resolved(defect)
-        self._notifier.notify(f"AI 已跳过 {defect.id}", body, "skip", defect.id)
+        note = f"信息仍然不足,{why}。可以直接联系创建人,补充后点「继续」。AI 想问的:" + " ".join(
+            f"{i}. {q}" for i, q in enumerate(questions, 1)
+        )
+        self._scheduler.hand_off(defect, "needs_info", note)
+        self._notifier.notify(f"{defect.id} 信息不足,请你来跟进", why, "warn", defect.id, system="needs_you")
         self._bus.changed()
 
     # ---------------------------------------------------------------- 轮询:对方回复了吗
@@ -280,12 +275,7 @@ class Asker:
             )
             return True
         if now >= wait.deadline_at:
-            self._auto_skip(
-                defect,
-                "timeout",
-                f"等了 {WAIT_DAYS} 天没有回复,自动跳过。可以联系创建人后再手动重新处理。",
-                f"等了 {WAIT_DAYS} 天没人回复",
-            )
+            self._hand_off_unanswered(defect, wait.questions, f"等了 {WAIT_DAYS} 天,{wait.asked_name} 一直没有回复")
             return False
         self._repo.save_defect(defect)
         return False

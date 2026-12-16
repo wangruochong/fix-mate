@@ -10,6 +10,7 @@ from fix_mate.adapters.fakes import ENOUGH_REPLY, INSUFFICIENT_REPLY, FakeCodeFi
 from fix_mate.clock import Clock
 from fix_mate.domain.models import Defect, DefectState
 from fix_mate.engine.external import Workspace
+from fix_mate.engine.ports import Skipped
 from fix_mate.services.asker import Asker
 from fix_mate.services.errors import DomainError, NotFound
 from fix_mate.services.scheduler import Scheduler
@@ -97,6 +98,18 @@ class DevTools:
                 self._fixer.fail_next(defect.id)  # 它的下一次 AI 调用会失败,走和真实出错一样的路
             else:
                 await self._scheduler.fail_now(defect, "模拟的故障:AI 处理失败")
+
+    async def not_code(self, defect_id: str | None = None) -> None:
+        """让 AI 判断正在处理的缺陷不是改代码能解决的:转给你确认(暂停,原因 not_code,带 AI 的理由)。"""
+        async with self._scheduler.lock:
+            defect = self._pick(defect_id, "analyzing", NO_WORKING, "只有正在处理的缺陷会被判断为不是代码问题")
+            await self._scheduler.pause_now(defect, "preempted")
+            fresh = self._repo.get_defect(defect.id)
+            if fresh is not None and fresh.state == "paused":  # 恰好处理完了的,结果已经按结果处理
+                await self._scheduler._apply_result(
+                    fresh, Skipped("模拟:这是一条产品体验建议,没有确定的代码修改目标。")
+                )
+                await self._scheduler.reconcile()
 
     async def needs_info(self, defect_id: str | None = None) -> None:
         """让 AI 判断这个缺陷信息不足:停下手上的处理,@ 创建人提问(或转给你)。"""

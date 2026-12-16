@@ -595,12 +595,18 @@ async def test_dev_reply_without_an_id_picks_the_first_waiting_defect(client):
     assert list(states.values()).count("waiting_reply") == 1  # 只回复了一个
 
 
-async def test_dev_timeout_skips_it_automatically(client):
+async def test_dev_timeout_hands_it_to_you_with_the_reason(client):
     assert (await client.post("/api/dev/timeout", json={"id": "BUG-2488"})).json() == {"ok": True}
     d = await defect_of(client, "BUG-2488")
-    assert d["state"] == "passed"
-    assert d["outcome"]["kind"] == "passed" and d["outcome"]["auto"] is True and d["outcome"]["category"] == "timeout"
-    assert "3 天" in d["outcome"]["reason"]
+    assert d["state"] == "paused" and d["pause"]["cause"] == "user" and d["pause"]["reason"] == "needs_info"
+    assert "3 天" in d["pause"]["note"]  # 不自动跳过,原因写在转给你的说明里
+
+
+async def test_dev_not_code_hands_the_working_defect_to_you_with_the_ai_reason(client):
+    assert (await client.post("/api/dev/not-code", json={})).json() == {"ok": True}
+    d = await defect_of(client, "BUG-2476")
+    assert d["state"] == "paused" and d["pause"]["cause"] == "user" and d["pause"]["reason"] == "not_code"
+    assert d["pause"]["note"] and d.get("outcome") is None  # 不自动跳过,AI 的理由写着
 
 
 async def test_dev_fail_hands_the_working_defect_to_you(client):

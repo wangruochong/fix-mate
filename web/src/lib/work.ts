@@ -84,7 +84,16 @@ export function rowExtra(d: Defect, autoOn = true) {
       return d.pause.yielded && !autoOn ? ' · 让位给更紧急的缺陷,自动处理已关闭,需要你点「继续处理」' : ' · 让位给更紧急的缺陷,稍后自动恢复'
     }
     const step = STEPS[d.step ?? 0]
-    return d.pause?.reason === 'needs_info' ? ` · 停在「${step}」,信息不足,需要你补充` : ` · 停在「${step}」,处理出错,需要你处理`
+    switch (d.pause?.reason) {
+      case 'needs_info':
+        return ` · 停在「${step}」,信息不足,需要你补充`
+      case 'not_code':
+        return ` · AI 判断不是代码问题:${d.pause.note?.trim() || '请你确认'}`
+      case 'blocked':
+        return ` · 现在没法处理:${d.pause.note?.trim() || '请你看一下'}`
+      default:
+        return ` · 停在「${step}」,处理出错,需要你处理`
+    }
   }
   return ''
 }

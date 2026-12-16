@@ -25,7 +25,6 @@ from fix_mate.clock import Clock
 from fix_mate.domain.models import (
     CodeSegment,
     Defect,
-    Passed,
     PauseCause,
     PauseInfo,
     PauseReason,
@@ -50,6 +49,8 @@ log = logging.getLogger(__name__)
 #: 像是 AI 进程被意外掐断的失败,先自动重试几次(10 分钟内累计);再失败才转给用户
 MAX_TRANSIENT_RETRIES = 2
 TRANSIENT_WINDOW = timedelta(minutes=10)
+#: 转给用户时没有具体原因(不该发生)的兜底说明:转给用户一定要写明原因,哪怕只是说没有
+NO_REASON_NOTE = "系统没有留下具体原因,请查看日志,或在「补充信息」里写明情况后重试。"
 
 #: 没有任何事件时,调度器隔多久自己醒来看一眼
 TICK_SECONDS = 30.0
@@ -330,11 +331,16 @@ class Scheduler:
                 self.recorder.ready(defect.id)
                 self._notifier.notify(f"方案已就绪 · {defect.id}", defect.title, "new", defect.id, system="ready")
             case Skipped(reason=reason):
-                defect.state = "passed"
-                defect.outcome = Passed(auto=True, category="ai_unfixable", reason=reason)
+                # AI 判断不是改代码能解决的:不自动跳过,转给用户确认。「已跳过」像是已经处理完了,用户不会再看,
+                # 可飞书上这条缺陷还挂在他名下。AI 可能判错,用户同意就跳过,不同意补充信息后重新处理
                 self.recorder.assessed(defect.id, fixable=False)
-                self.record_resolved(defect)
-                self._notifier.notify(f"AI 已跳过 {defect.id}", "不是可通过改代码解决的确定问题", "skip", defect.id)
+                self.hand_off(defect, "not_code", reason or "AI 判断不是靠改代码能解决的问题,但没有给出具体理由。")
+                self._repo.remove_pin(defect.id)  # 它在等用户确认,不该占着置顶位置
+                self._repo.remove_forced(defect.id)
+                self._notifier.notify(
+                    f"AI 判断 {defect.id} 不是代码问题,请你确认", reason, "warn", defect.id, system="needs_you"
+                )
+                return
             case NeedsInfo(questions=questions, repro=repro):
                 # 信息不足:@ 创建人等回复(或转给用户);缺陷的保存、事件和通知都由它负责
                 if self.asker is None:
@@ -473,6 +479,8 @@ class Scheduler:
         reason: PauseReason | None = None,
         yielded: bool = False,
     ) -> None:
+        if cause == "user" and not (note or "").strip():
+            note = NO_REASON_NOTE  # 转给用户一定要有原因,没有具体的也要说清楚没有
         defect.state = "paused"
         defect.pause = PauseInfo(
             cause=cause,
@@ -506,11 +514,10 @@ class Scheduler:
         return True
 
     def _skip_before_running(self, defect: Defect) -> None:
-        """轮到它但处理不了:标为已跳过。reconcile 的循环会接着选下一个。"""
+        """轮到它但处理不了:转给用户并写明原因(不自动跳过,飞书上它还是你的)。reconcile 的循环会接着选下一个。"""
         reason = defect.skip_reason or ""
-        defect.state = "passed"
-        defect.pause = None
-        defect.outcome = Passed(auto=True, category="ai_unfixable", reason=reason)
-        self._repo.save_defect(defect)
-        self.record_resolved(defect)
-        self._notifier.notify(f"已跳过 {defect.id}", reason, "skip", defect.id)
+        defect.step = None
+        self.hand_off(defect, "blocked", reason)
+        self._repo.remove_pin(defect.id)  # 它在等用户,不该占着置顶位置
+        self._repo.remove_forced(defect.id)
+        self._notifier.notify(f"{defect.id} 现在没法处理,请你看一下", reason, "warn", defect.id, system="needs_you")

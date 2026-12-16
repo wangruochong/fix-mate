@@ -4,7 +4,7 @@ import { actions } from '@/api/actions'
 import { useSetup } from '@/api/queries'
 import { Spinner } from '@/components/common/feedback'
 import { Button } from '@/components/ui/button'
-import { continueLabel, isFinal, STEPS } from '@/lib/defect'
+import { continueLabel, isFinal, needsReprocess, STEPS } from '@/lib/defect'
 import { nextReviewFor } from '@/lib/detail'
 import { notify } from '@/lib/toast'
 import { useAccepting } from '@/lib/use-accepting'
@@ -205,19 +205,27 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
       return (
         <Bar
           hint={
-            defect.pause?.reason === 'needs_info'
-              ? `补充好之后点「${continueLabel(defect)}」,它会带着你的补充重新判断。不想做了可以跳过`
-              : `点「${continueLabel(defect)}」,它会重新排队,从「${STEPS[defect.step ?? 0]}」接着处理,不会重复已完成的步骤。需要你先处理的问题,详情里有说明。不想做了可以跳过`
+            defect.pause?.reason === 'not_code'
+              ? '同意 AI 的判断就点「跳过」。觉得它判断错了,先在上面的「补充信息」里写清楚,再点「重新处理」'
+              : defect.pause?.reason === 'blocked'
+                ? '在飞书里补全后点「重新处理」(会重新读取飞书上的最新内容)。不需要处理就点「跳过」'
+                : defect.pause?.reason === 'needs_info'
+                  ? `补充好之后点「${continueLabel(defect)}」,它会带着你的补充重新判断。不想做了可以跳过`
+                  : `点「${continueLabel(defect)}」,它会重新排队,从「${STEPS[defect.step ?? 0]}」接着处理,不会重复已完成的步骤。需要你先处理的问题,详情里有说明。不想做了可以跳过`
           }
         >
           <Button variant="outline" onClick={() => openDialog({ kind: 'pass', defectId: id })}>
             <SkipForward />
             跳过
           </Button>
-          <Button onClick={() => void actions.resumeDefect(id)}>
-            <Play />
-            {continueLabel(defect)}
-          </Button>
+          {needsReprocess(defect) ? (
+            <ReprocessButton defect={defect} />
+          ) : (
+            <Button onClick={() => void actions.resumeDefect(id)}>
+              <Play />
+              {continueLabel(defect)}
+            </Button>
+          )}
         </Bar>
       )
 

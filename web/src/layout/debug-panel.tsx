@@ -22,6 +22,13 @@ export function DebugPanel() {
         <button
           type="button"
           className={btn}
+          onClick={() => void actions.dev.notCode().catch(() => {})}
+        >
+          让当前缺陷判为非代码问题
+        </button>
+        <button
+          type="button"
+          className={btn}
           onClick={() => void actions.dev.needsInfo().catch(() => {})}
         >
           让当前缺陷信息不足

@@ -67,7 +67,7 @@ def fake_defects(n: int, start_id: int = 5000, rng: random.Random | None = None)
             d.outcome = Passed(auto=False, category="unclear_requirement", reason="需求描述不明确,需先和产品确认。")
         elif state == "paused":
             d.step = 2
-            d.pause = PauseInfo(cause="user", reason="error", at=now)
+            d.pause = PauseInfo(cause="user", reason="error", at=now, note="处理出错:演示数据里的示例错误")
         result.append(d)
     return result
 

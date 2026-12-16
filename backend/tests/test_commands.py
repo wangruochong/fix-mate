@@ -49,20 +49,52 @@ class TestAiProgress:
         await world.advance(1)
         assert world.defect("BUG-2469").step == 1
 
-    async def test_suggestions_are_skipped_automatically(self, world):
+    async def test_suggestions_are_handed_to_you_with_the_ai_reason(self, world):
+        """AI 判断不是代码问题:不自动跳过(跳过的缺陷用户不会再看,可飞书上它还是你的),转给你并附上 AI 的理由。"""
         await world.commands.process_now("SUG-1120")
         await world.advance(1)
         d = world.defect("SUG-1120")
-        assert d.state == "passed"
-        assert d.outcome.kind == "passed" and d.outcome.auto is True and d.outcome.category == "ai_unfixable"
+        assert d.state == "paused" and d.pause.cause == "user" and d.pause.reason == "not_code"
+        assert d.outcome is None and d.pause.note  # AI 的理由一定要有
+        assert any(n.title == "AI 判断 SUG-1120 不是代码问题,请你确认" for n in world.notifications())
+
+
+class TestHandedToYouAlwaysHasAReason:
+    """转给你(进「需要你处理」)的缺陷,详情里一定要有原因:AI 的意见或系统的说明。已经有的不动,没有的补上。"""
+
+    async def test_an_ai_verdict_without_a_reason_still_gets_an_explanation(self, empty_world):
+        from fix_mate.engine.ports import Skipped
+
+        w = empty_world
+        a, *_ = await three(w)
+        w.scheduler.finished(w.scheduler._current, Skipped(""))
+        await w.settle()
+        d = w.defect(a)
+        assert d.pause.reason == "not_code" and d.pause.note.strip()
+
+    async def test_an_existing_reason_is_left_alone(self, empty_world):
+        w = empty_world
+        a, *_ = await three(w)
+        w.scheduler.finished(w.scheduler._current, Failed("磁盘满了"))
+        await w.settle()
+        assert w.defect(a).pause.note == "处理出错:磁盘满了"
+
+    async def test_any_hand_off_with_a_blank_note_is_filled_in(self, empty_world):
+        from fix_mate.services.scheduler import NO_REASON_NOTE
+
+        w = empty_world
+        a, *_ = await three(w)
+        defect = w.defect(a)
+        w.scheduler._mark_paused(defect, "user", note="  ", reason="error")
+        assert w.defect(a).pause.note == NO_REASON_NOTE
 
 
 class TestSkipBeforeRunning:
-    """导入时就发现处理不了的缺陷(比如缺少所属项目):轮到它时直接跳过并写明原因,不交给 AI,也不堵住队列。"""
+    """导入时就发现处理不了的缺陷(比如缺少所属项目):轮到它时转给用户并写明原因,不交给 AI,也不堵住队列。"""
 
     REASON = "缺少所属项目信息:没有关联需求。无法确定用哪个 Jenkins job 打包,已自动跳过。"
 
-    async def test_it_is_skipped_with_its_reason_and_the_next_one_runs(self, world):
+    async def test_it_is_handed_over_with_its_reason_and_the_next_one_runs(self, world):
         await world.commands.add_defects(
             [make_defect("BUG-9001", skip_reason=self.REASON), make_defect("BUG-9002", project="TP1")]
         )
@@ -70,12 +102,11 @@ class TestSkipBeforeRunning:
         await world.commands.process_now("BUG-9001")  # 排在最前,轮到它时被直接跳过
         await world.settle()
 
-        skipped = world.defect("BUG-9001")
-        assert skipped.state == "passed"
-        assert skipped.outcome.kind == "passed" and skipped.outcome.auto is True
-        assert skipped.outcome.reason == self.REASON  # 原因原样写在缺陷上
-        assert world.pins() == ["BUG-9002", "BUG-2476", "BUG-2469"]  # 有了结果就不再占着置顶位置
-        assert kinds(world, "BUG-9001") == ["resolved"]  # 没有交给 AI,所以没有判断和自动开始的记录
+        blocked = world.defect("BUG-9001")
+        assert blocked.state == "paused" and blocked.pause.cause == "user" and blocked.pause.reason == "blocked"
+        assert blocked.pause.note == self.REASON  # 原因原样写在缺陷上
+        assert world.pins() == ["BUG-9002", "BUG-2476", "BUG-2469"]  # 它在等用户,不再占着置顶位置
+        assert kinds(world, "BUG-9001") == []  # 没有交给 AI,所以没有判断和自动开始的记录
 
     async def test_the_ai_never_sees_it(self, world):
         received: list[str] = []
@@ -98,14 +129,16 @@ class TestSkipBeforeRunning:
         await world.commands.add_defects([make_defect("BUG-9001", skip_reason=self.REASON)])
         await world.commands.process_now("BUG-9001")
         await world.settle()
-        assert any(n.title == "已跳过 BUG-9001" and self.REASON in n.body for n in world.notifications())
+        assert any(
+            n.title == "BUG-9001 现在没法处理,请你看一下" and self.REASON in n.body for n in world.notifications()
+        )
 
-    async def test_a_skipped_defect_does_not_use_up_the_daily_count(self, empty_world):
+    async def test_a_blocked_defect_does_not_use_up_the_daily_count(self, empty_world):
         w = empty_world
         w.settings.auto_daily_limit = 1
         await w.commands.add_defects([make_defect("BUG-1", skip_reason=self.REASON), make_defect("BUG-2")])
         await w.settle()
-        assert w.defect("BUG-1").state == "passed" and w.defect("BUG-2").state == "analyzing"
+        assert w.defect("BUG-1").state == "paused" and w.defect("BUG-2").state == "analyzing"
 
 
 async def three(w):
@@ -605,13 +638,12 @@ class TestEventLog:
         await w.commands.simulate_new_defect()
         assert [e.at for e in w.repo.all_events() if e.kind == "arrived"] == [NOW, NOW + timedelta(hours=1)]
 
-    async def test_an_ai_skip_records_unfixable_and_resolved_with_the_category(self, world):
+    async def test_an_ai_not_code_verdict_records_unfixable_but_is_not_resolved(self, world):
         await world.commands.process_now("SUG-1120")
         await world.advance(1)
         events = [(e.kind, e.data) for e in world.repo.all_events() if e.defect_id == "SUG-1120" and e.kind != "cost"]
         assert events == [  # 置顶开始的不算自动开始,所以没有 auto_started
-            ("assessed", {"fixable": False}),
-            ("resolved", {"outcome": "passed", "category": "ai_unfixable"}),
+            ("assessed", {"fixable": False}),  # 转给你确认,还没有最终结果,所以没有 resolved
         ]
 
     async def test_a_failure_records_an_error(self, empty_world):

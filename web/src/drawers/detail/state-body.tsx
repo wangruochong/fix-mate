@@ -7,7 +7,7 @@ import { Stepper } from '@/components/common/stepper'
 import { Tag } from '@/components/common/tag'
 import { Button } from '@/components/ui/button'
 import { ACCEPT_STEP_NAMES } from '@/lib/accept'
-import { continueLabel, PASS_CATEGORY_LABEL, REJECT_CATEGORY_LABEL, STEPS } from '@/lib/defect'
+import { handOffAdvice, handOffNote, handOffTitle, needsReprocess, PASS_CATEGORY_LABEL, REJECT_CATEGORY_LABEL, STEPS } from '@/lib/defect'
 import { partialResult } from '@/lib/detail'
 import { MAX_QUESTIONS, queuePosition, questionCount } from '@/lib/work'
 import { clock, timeAgo } from '@/lib/format'
@@ -101,17 +101,16 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
               </p>
             </Card>
           )}
-          {defect.pause?.note && step < 2 && (
+          {defect.pause?.cause === 'user' && (
             <Card tone="warn">
-              <CardTitle icon={MessageCircleQuestion}>{defect.pause.reason === 'needs_info' ? '信息不足,需要你补充' : '处理出错,需要你处理'}</CardTitle>
+              <CardTitle icon={MessageCircleQuestion}>{handOffTitle(defect)}</CardTitle>
               <p className="opacity-90">
-                {trimEnd(defect.pause.note)}。
-                {defect.pause.reason === 'needs_info'
-                  ? `你处理好之后点「${continueLabel(defect)}」。`
-                  : `点「${continueLabel(defect)}」再试一次;反复出错的话,可以先在上面的「补充信息」里告诉 AI 该看哪些文件或怎么做。`}
+                {trimEnd(handOffNote(defect))}。{handOffAdvice(defect)}
               </p>
             </Card>
           )}
+          {/* 「已保存的中间结果」只对出错、信息不足有意义;AI 判断不是代码问题、没法处理的缺陷没有进度可言 */}
+          {!needsReprocess(defect) && (
           <Card tone="warn">
             <CardTitle icon={Pause} sub={`暂停于 ${defect.pause ? clock(defect.pause.at) : '--'}`}>
               已保存的中间结果
@@ -124,6 +123,7 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
               ))}
             </ul>
           </Card>
+          )}
         </>
       )
 

@@ -113,7 +113,7 @@ export function StateBadge({ defect }: { defect: Pick<Defect, 'id' | 'state' | '
     )
   }
   const label = stateLabel(defect)
-  const tone = defect.state !== 'paused' ? STATE_TONE[defect.state] : label === '让位中' ? 'gray' : label === '信息不足' ? 'warn' : 'bad'
+  const tone = defect.state !== 'paused' ? STATE_TONE[defect.state] : label === '让位中' ? 'gray' : label === '处理出错' ? 'bad' : 'warn'
   return <Tag tone={tone}>{label}</Tag>
 }
 

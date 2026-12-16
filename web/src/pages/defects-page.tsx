@@ -16,7 +16,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import type { Defect } from '@/types/defect'
 import type { DefectList } from '@/types/list'
 import { isUndone } from '@/types/defect'
-import { continueLabel } from '@/lib/defect'
+import { continueLabel, needsReprocess } from '@/lib/defect'
 import { formatCost } from '@/lib/format'
 import { groupDefects, listPinInfo, rowExtra } from '@/lib/work'
 import { useUi } from '@/store/ui'
@@ -103,7 +103,7 @@ function DefectRow({ defect: d, index }: { defect: Defect; index?: number }) {
           {d.type} · {d.requirement}
           {/* 转给你的缺陷(处理出错、信息不足):原因用颜色强调,不要淹没在灰色小字里 */}
           {d.state === 'paused' && d.pause?.cause !== 'preempted' ? (
-            <span className={cn('font-medium', d.pause?.reason === 'needs_info' ? 'text-warning' : 'text-danger')}>{rowExtra(d, autoOn)}</span>
+            <span className={cn('font-medium', d.pause?.reason === 'error' || !d.pause?.reason ? 'text-danger' : 'text-warning')}>{rowExtra(d, autoOn)}</span>
           ) : (
             rowExtra(d, autoOn)
           )}
@@ -111,7 +111,7 @@ function DefectRow({ defect: d, index }: { defect: Defect; index?: number }) {
       </div>
       <div className="flex flex-none items-center gap-2">
         {d.state === 'paused' && d.pause?.cause !== 'preempted' && (
-          <Button variant="outline" size="icon-sm" title={`${continueLabel(d)}:重新排队`} aria-label={continueLabel(d)} onClick={stop(() => void actions.resumeDefect(d.id))}>
+          <Button variant="outline" size="icon-sm" title={`${continueLabel(d)}:重新排队`} aria-label={continueLabel(d)} onClick={stop(() => void (needsReprocess(d) ? actions.reprocess(d.id).catch(() => {}) : actions.resumeDefect(d.id)))}>
             <Play />
           </Button>
         )}

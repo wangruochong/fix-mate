@@ -481,6 +481,22 @@ test('信息不足转给你:显示「信息不足」,继续按钮是「已补充
   await expect(target.getByTitle('已补充好,继续:重新排队')).toBeVisible()
 })
 
+test('AI 判断不是代码问题:不自动跳过,转到「需要你处理」,附上 AI 的理由,你可以跳过或重新处理', async ({ page }) => {
+  await page.getByRole('button', { name: '＋ 模拟新缺陷' }).click()
+  await expect(group(page, '处理中').getByText('启动页偶现白屏超过 3 秒')).toBeVisible()
+  await page.getByRole('button', { name: '让当前缺陷判为非代码问题' }).click()
+  const target = row(page, '弱网下订单提交可能重复扣款')
+  await expect(group(page, '需要你处理').getByText('弱网下订单提交可能重复扣款')).toBeVisible()
+  await expect(target).toContainText('需要你判断')
+  await expect(target).toContainText('AI 判断不是代码问题') // 行上就有 AI 的理由
+  await expect(target).toContainText('产品体验建议')
+  await target.click()
+  await expect(page.getByText('AI 判断这不是改代码能解决的问题,请你确认')).toBeVisible()
+  await expect(page.getByText('没有确定的代码修改目标').last()).toBeVisible() // 详情里写明 AI 的理由
+  await expect(page.getByRole('button', { name: '跳过', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '重新处理' })).toBeVisible()
+})
+
 test('提示框:在左下角、有关闭按钮;点关闭只关闭,不会打开缺陷详情', async ({ page }) => {
   await row(page, '夜间模式下图表坐标轴标签看不清').getByRole('button', { name: '置顶', exact: true }).click()
   const toast = page.getByRole('status').filter({ hasText: '已置顶' })

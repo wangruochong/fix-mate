@@ -108,6 +108,7 @@ export const actions = {
     reset: () => call('/dev/reset'),
     fail: () => call('/dev/fail', 'POST', {}),
     needsInfo: () => call('/dev/needs-info', 'POST', {}),
+    notCode: () => call('/dev/not-code', 'POST', {}),
     reply: (enough: boolean) => call('/dev/reply', 'POST', { enough }),
     timeout: () => call('/dev/timeout', 'POST', {}),
     nextDay: () => call('/dev/next-day'),

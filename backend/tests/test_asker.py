@@ -331,8 +331,8 @@ class TestReply:
         assert d.outcome is None and [e.kind for e in aw.repo.all_events() if e.kind == "resolved"] == []
         assert any(n.title == "BUG-1 信息不足,请你来补充" for n in aw.notifications())
 
-    async def test_questions_without_any_reply_are_skipped_not_handed_over(self, aw):
-        """防御:问满了却一条回复都没有(正常到不了),按没人理会处理,自动跳过。"""
+    async def test_questions_without_any_reply_are_handed_over_with_the_reason(self, aw):
+        """防御:问满了却一条回复都没有(正常到不了):不自动跳过(飞书上它还是你的),转给你并写明没人回复。"""
         from fix_mate.domain.models import WaitMessage
 
         await asked(aw, NeedsInfo(Q1))
@@ -340,7 +340,9 @@ class TestReply:
         d.wait.thread = [WaitMessage(who="ai", name="FixMate", at=aw.clock.now(), text="问") for _ in range(3)]
         aw.repo.save_defect(d)
         await aw.asker.on_needs_info(aw.repo.get_defect("BUG-1"), ["还不清楚"])
-        assert aw.defect("BUG-1").outcome.category == "ask_exhausted"
+        d = aw.defect("BUG-1")
+        assert d.state == "paused" and d.pause.cause == "user" and d.pause.reason == "needs_info"
+        assert "一直没有回复" in d.pause.note and "还不清楚" in d.pause.note  # 原因和 AI 想问的都在
 
     async def test_a_nudge_does_not_use_up_a_question_round(self, aw):
         await asked(aw, NeedsInfo(Q1), NeedsInfo(Q2), NeedsInfo(Q3))
@@ -446,7 +448,7 @@ class TestContinueWaiting:
 
 
 class TestTimeout:
-    async def test_three_days_without_a_reply_skips_it(self, aw):
+    async def test_three_days_without_a_reply_hands_it_to_you(self, aw):
         await asked(aw, NeedsInfo(Q1))
         aw.clock.advance(days=3, seconds=-1)
         await check(aw)
@@ -454,12 +456,11 @@ class TestTimeout:
         aw.clock.advance(seconds=1)
         await check(aw)
         d = aw.defect("BUG-1")
-        assert d.state == "passed" and d.outcome.auto is True and d.outcome.category == "timeout"
-        assert d.outcome.reason == "等了 3 天没有回复,自动跳过。可以联系创建人后再手动重新处理。"
-        assert events(aw, "resolved")[0].data == {"outcome": "passed", "category": "timeout"}
-        assert any(n.title == "AI 已跳过 BUG-1" and n.body == "等了 3 天没人回复" for n in aw.notifications())
-        [record] = [r for r in fold_events(aw.repo.all_events()) if r.id == "BUG-1"]
-        assert record.outcome == "passedTimeout"
+        # 不自动跳过:飞书上它还是你的,转给你并写明原因和 AI 当时问的问题
+        assert d.state == "paused" and d.pause.cause == "user" and d.pause.reason == "needs_info" and d.outcome is None
+        assert "等了 3 天" in d.pause.note and Q1[0] in d.pause.note
+        assert events(aw, "resolved") == []
+        assert any(n.title == "BUG-1 信息不足,请你来跟进" for n in aw.notifications())
 
     async def test_a_reply_that_arrives_just_before_the_deadline_wins(self, aw):
         await asked(aw, NeedsInfo(Q1))
@@ -479,11 +480,11 @@ class TestTimeout:
 
 
 class TestReprocess:
-    async def test_reprocessing_a_skipped_defect_starts_a_fresh_round_of_mentions(self, aw):
+    async def test_reprocessing_a_timed_out_defect_starts_a_fresh_round_of_mentions(self, aw):
         await asked(aw, NeedsInfo(Q1), NeedsInfo(Q2))
         aw.clock.advance(days=3, seconds=1)
         await check(aw)
-        assert aw.defect("BUG-1").state == "passed" and mention_count(aw.defect("BUG-1")) == 1
+        assert aw.defect("BUG-1").state == "paused" and mention_count(aw.defect("BUG-1")) == 1
 
         await aw.commands.reprocess("BUG-1")
         await aw.settle()
@@ -536,7 +537,7 @@ class TestRobustness:
         assert w.defect("BUG-1").state == "waiting_reply"
         w.feishu.broken.clear()
         await check(w)
-        assert w.defect("BUG-1").state == "passed"  # 读得到了,确实没人回复
+        assert w.defect("BUG-1").state == "paused"  # 读得到了,确实没人回复:转给你
 
     async def test_a_defect_the_user_handled_while_reading_is_left_alone(self, aw):
         await asked(aw, NeedsInfo(Q1))

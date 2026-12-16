@@ -78,8 +78,8 @@ export interface CachedConclusion {
  */
 export type PauseCause = 'user' | 'preempted'
 
-/** 转给你的原因:error 处理出错(同步 main 冲突、没产生任何修改等);needs_info 信息不足,但创建人是你自己(或关了「@ 创建人」)。 */
-export type PauseReason = 'error' | 'needs_info'
+/** 转给你的原因:error 处理出错(同步 main 冲突、没产生任何修改等);needs_info 信息不足(创建人是你自己、关了「@ 创建人」、或问了没等到回复);not_code AI 判断不是改代码能解决的,要你确认;blocked 导入时就发现处理不了(缺少所属项目等)。每一种都带写明原因的 note。 */
+export type PauseReason = 'error' | 'needs_info' | 'not_code' | 'blocked'
 
 export interface PauseInfo {
   cause: PauseCause

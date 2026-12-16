@@ -129,8 +129,11 @@ PauseCause = Literal[
     "preempted",  # 给置顶或「立即处理」的缺陷让位,保存进度,会自动恢复
 ]
 
-#: 转给用户的原因:error 处理出错;needs_info 信息不足,但创建人是用户自己(或关了「@ 创建人」)
-PauseReason = Literal["error", "needs_info"]
+#: 转给用户的原因:error 处理出错;needs_info 信息不足(创建人是用户自己、关了「@ 创建人」、或问了没等到回复);
+#: not_code AI 判断这不是改代码能解决的问题,要用户确认(同意就跳过,觉得判错了就补充信息重新处理);
+#: blocked 导入时就发现处理不了(比如缺少所属项目)。
+#: **转给用户一定要写明原因**(PauseInfo.note,AI 的意见或系统的说明),用户在详情里要能看到为什么
+PauseReason = Literal["error", "needs_info", "not_code", "blocked"]
 
 
 class PauseInfo(ApiModel):

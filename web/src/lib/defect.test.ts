@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Defect } from '@/types/defect'
-import { continueLabel, searchDefects, stateLabel } from './defect'
+import { continueLabel, handOffNote, needsReprocess, searchDefects, stateLabel } from './defect'
 
 const d = (id: string, title: string): Defect => ({
   id, title, type: 'Bug', priority: 'Major', requirement: 'r', version: 'v', reporter: 'x',
@@ -40,5 +40,25 @@ describe('stateLabel:已暂停按原因拆开显示', () => {
     expect(continueLabel({ pause: { cause: 'user', reason: 'needs_info', at: '' } })).toBe('已补充好,继续')
     expect(continueLabel({ pause: { cause: 'user', reason: 'error', at: '' } })).toBe('重试')
     expect(continueLabel({})).toBe('重试')
+  })
+})
+
+describe('转给你的原因:AI 判断不是代码问题、没法处理', () => {
+  const user = (reason: 'not_code' | 'blocked' | 'needs_info' | 'error', note?: string) => ({ cause: 'user' as const, reason, at: '', note })
+  it('显示名和下一步按钮', () => {
+    expect(stateLabel({ state: 'paused', pause: user('not_code') })).toBe('需要你判断')
+    expect(stateLabel({ state: 'paused', pause: user('blocked') })).toBe('无法处理')
+    expect(continueLabel({ pause: user('not_code') })).toBe('重新处理')
+  })
+  it('这两种要重新处理(重读飞书、重新判断),不是继续', () => {
+    expect(needsReprocess({ pause: user('not_code') })).toBe(true)
+    expect(needsReprocess({ pause: user('blocked') })).toBe(true)
+    expect(needsReprocess({ pause: user('needs_info') })).toBe(false)
+    expect(needsReprocess({ pause: user('error') })).toBe(false)
+  })
+  it('原因永远不为空:旧数据没写时给兜底说明', () => {
+    expect(handOffNote({ pause: user('not_code', '建议类,没有确定的代码目标') })).toBe('建议类,没有确定的代码目标')
+    expect(handOffNote({ pause: user('error') })).toContain('没有留下具体原因')
+    expect(handOffNote({ pause: user('error', '  ') })).toContain('没有留下具体原因')
   })
 })

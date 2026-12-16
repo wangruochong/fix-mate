@@ -538,6 +538,13 @@ async def dev_fail(dev: DevDep, body: DevTargetInput | None = None):
     return OK
 
 
+@dev_router.post("/not-code")
+async def dev_not_code(dev: DevDep, body: DevTargetInput | None = None):
+    """让 AI 判断正在处理的缺陷不是改代码能解决的:转给你确认。"""
+    await dev.not_code(body.id if body else None)
+    return OK
+
+
 @dev_router.post("/needs-info")
 async def dev_needs_info(dev: DevDep, body: DevTargetInput | None = None):
     """让 AI 判断正在处理的缺陷信息不足:@ 创建人等回复(或转给你)。"""
