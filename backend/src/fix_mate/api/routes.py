@@ -256,12 +256,6 @@ async def nudge(defect_id: str, commands: CommandsDep):
     return OK
 
 
-@router.post("/defects/{defect_id}/recheck")
-async def recheck(defect_id: str, commands: CommandsDep):
-    await commands.recheck(defect_id)
-    return OK
-
-
 @router.post("/defects/{defect_id}/accept")
 async def accept(defect_id: str, commands: CommandsDep, body: AcceptInput | None = None):
     await commands.accept(defect_id, body.prefix if body else "")

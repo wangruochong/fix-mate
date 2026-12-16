@@ -160,7 +160,6 @@ async def build_world(
         repo,
         scheduler,
         executor,
-        executor,
         bus,
         notifier,
         clock,

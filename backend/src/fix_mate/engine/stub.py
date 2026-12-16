@@ -23,7 +23,6 @@ from fix_mate.engine.ports import (
 )
 
 STEP_INTERVAL = 1.6
-RECHECK_DELAY = 1.8
 _FINAL_STEP = 3  # step 走到 3 就算修好了
 #: 模拟每做完一步花的钱(美元),固定值让测试和开发里的数字可预测
 STEP_COST = 0.125
@@ -112,11 +111,6 @@ class StubExecutor:
     def unfinished(self) -> dict[str, int]:
         return {}
 
-    async def recheck(self, defect: Defect) -> tuple[str, str | None]:
-        await self._wait(RECHECK_DELAY)
-        text = "已结合最新 main(含已合入的相关修改)与缓存结论重新处理:原方案调整为复用已有的校验函数,冲突已消除。"
-        return text, self._hex(7)
-
     # ---------------------------------------------------------------- 模拟一次处理
 
     async def _process(self, run: RunRef, defect: Defect, resume: bool, observer: RunObserver) -> None:
@@ -170,17 +164,3 @@ class StubExecutor:
             ],
             conflicts=[],
         )
-
-
-class PlaceholderRechecker:
-    """复核的占位实现:等一会儿,给出一段固定说明,**不改动方案的提交**。
-
-    复核的真实做法(基线提交、文件重叠等)等核心功能完成后再深入。在那之前,它不能碰真实的提交号。
-    """
-
-    def __init__(self, *, speed: float = 1.0):
-        self._speed = speed
-
-    async def recheck(self, defect: Defect) -> tuple[str, str | None]:
-        await asyncio.sleep(RECHECK_DELAY / self._speed)
-        return "已结合最新 main 与缓存结论重新处理,方案没有需要调整的地方。", None

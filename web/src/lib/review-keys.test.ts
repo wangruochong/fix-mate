@@ -13,7 +13,7 @@ describe('reviewActionFor', () => {
     expect(reviewActionFor({ key: 's' }, free)).toBe('pass')
     expect(reviewActionFor({ key: 'o' }, free)).toBe('openReview')
     expect(reviewActionFor({ key: 'e' }, free)).toBe('openEditor')
-    expect(reviewActionFor({ key: 'c' }, free)).toBe('recheck')
+    expect(reviewActionFor({ key: 'c' }, free)).toBeNull() // 手动复核已经去掉,C 不再有动作
     expect(reviewActionFor({ key: '?' }, free)).toBe('help')
   })
   it('在输入框里打字、或已经有对话框时不触发', () => {

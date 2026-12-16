@@ -36,9 +36,9 @@ from fix_mate.domain.settings import AppSettings, SetupState, SyncStatus
 from fix_mate.engine.accepter import GraphAccepter
 from fix_mate.engine.checkpoints import open_checkpointer, reset_checkpoints
 from fix_mate.engine.external import CodeFixer, NoteView
-from fix_mate.engine.ports import Accepter, Rechecker, Runner
+from fix_mate.engine.ports import Accepter, Runner
 from fix_mate.engine.runner import GraphRunner
-from fix_mate.engine.stub import PlaceholderRechecker, StubExecutor
+from fix_mate.engine.stub import StubExecutor
 from fix_mate.seed import seed_creators
 from fix_mate.services.asker import Asker
 from fix_mate.services.attachments import AttachmentStore
@@ -101,7 +101,6 @@ class Overrides:
 
     runner: Runner | None = None
     accepter: Accepter | None = None
-    rechecker: Rechecker | None = None
     secrets: SecretStore | None = None
     #: 测试用:指定桌面通知(通常是假的)。不指定时,开发模式和测试(直接指定了执行器)不发,其它模式用真实的
     desktop: DesktopNotifier | None = None
@@ -289,7 +288,7 @@ class Runtime:
         stack = AsyncExitStack()
         stub = StubExecutor(speed=self._startup.stub_speed)  # 没有换成真实引擎的部分,用定时器模拟
         ov = self._overrides
-        runner, accepter, rechecker, feishu = ov.runner, ov.accepter, ov.rechecker, None
+        runner, accepter, feishu = ov.runner, ov.accepter, None
         workspace: GitWorkspace | None = None
         self._reviewer = None  # 真实引擎装配时才有:假的引擎没有真实的专属仓库可打开
         self._fake_fixer = None
@@ -301,8 +300,6 @@ class Runtime:
                 await stack.aclose()
                 raise
             accepter = accepter or graph_accepter
-            # 复核的真实做法还没做,先用占位实现:它不能改动真实的提交号(见 PlaceholderRechecker)
-            rechecker = rechecker or PlaceholderRechecker(speed=self._startup.stub_speed)
 
         scheduler = Scheduler(
             self._repo,
@@ -323,7 +320,6 @@ class Runtime:
             self._repo,
             scheduler,
             accepter or stub,
-            rechecker or stub,
             self._bus,
             notifier,
             self._clock,

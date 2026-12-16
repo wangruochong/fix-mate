@@ -18,9 +18,8 @@ from datetime import datetime, timedelta
 from typing import Protocol
 
 from fix_mate.clock import Clock
-from fix_mate.domain.models import CachedConclusion, Defect, Fix, FixConflict
+from fix_mate.domain.models import Defect, Fix, FixConflict
 from fix_mate.services.events import EventBus
-from fix_mate.services.scheduler import plain_text
 from fix_mate.store.repository import Repository
 
 log = logging.getLogger(__name__)
@@ -76,10 +75,6 @@ class Staleness:
         changed = defect.fix.conflicts != conflicts or bool(defect.needs_recheck) != stale
         defect.fix.conflicts = conflicts
         defect.needs_recheck = stale
-        if stale and (defect.cached is None or defect.cached.base_commit != base):
-            # 复核时用的缓存结论:变成「可能过期」的这一刻按方案的结论和基线记下
-            defect.cached = CachedConclusion(at=self._clock(), base_commit=base, text=plain_text(defect.fix.conclusion))
-            changed = True
         return changed
 
     async def on_ready(self, defect: Defect, base: str) -> None:
@@ -109,10 +104,7 @@ class Staleness:
         return [
             (d.id, base, d.fix)
             for d in self._repo.all_defects()
-            if d.state == "review"
-            and d.fix is not None
-            and not d.rechecking
-            and (base := self._repo.get_fix_base(d.id))
+            if d.state == "review" and d.fix is not None and (base := self._repo.get_fix_base(d.id))
         ]
 
     async def refresh(self, *, fetch: bool = False) -> None:
@@ -140,7 +132,6 @@ class Staleness:
                     fresh is None
                     or fresh.state != "review"
                     or fresh.fix is None
-                    or fresh.rechecking
                     or self._repo.get_fix_base(defect_id) != base
                 ):
                     continue

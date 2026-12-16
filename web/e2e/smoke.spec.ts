@@ -199,12 +199,6 @@ test('接受流程:7 步完成后缺陷变为已接受', async ({ page }) => {
   const target = row(page, '弱网下订单提交可能重复扣款')
   await expect(target).toContainText('待审核', { timeout: 20_000 })
   await target.click()
-  // 如果这个方案和别的待审核方案改了同一个文件,要先复核;否则可以直接接受
-  const recheck = page.getByRole('button', { name: '立即复核' })
-  if (await recheck.isVisible()) {
-    await recheck.click()
-    await expect(page.getByText('复核结果')).toBeVisible({ timeout: 10_000 })
-  }
   await page.getByRole('button', { name: '接受并发布' }).click()
   await page.getByRole('button', { name: '确认接受' }).click()
   await expect(page.getByRole('heading', { name: '已接受并发布' })).toBeVisible({ timeout: 20_000 })
@@ -230,29 +224,9 @@ test('待审核时,「去审核」和「在编辑器中打开」在底部栏左�
   expect(accept!.x).toBeGreaterThan(pass!.x)
   // 不再放在修复方案卡片的最底部(那里要滚动才看得到)
   await expect(page.locator('#page-scroll, .overflow-auto').getByRole('button', { name: '去审核' })).toHaveCount(0)
-  // 这条缺陷需要先复核:「接受并发布」是禁用的,悬停说明告诉用户为什么
-  await expect(bar.getByRole('button', { name: '接受并发布' })).toBeDisabled()
-  await expect(bar.getByRole('button', { name: '接受并发布' })).toHaveAttribute('title', '请先完成复核,再接受该方案')
-  // 复核之后,悬停说明变成接受前该知道的事(原来占着底部栏左侧的那句话)
-  await page.getByRole('button', { name: '立即复核' }).click()
-  await expect(page.getByText('复核结果')).toBeVisible({ timeout: 10_000 })
-  await expect(bar.getByRole('button', { name: '接受并发布' })).toHaveAttribute('title', /cherry-pick 到 main/)
-})
-
-test('需要复核时,「接受并发布」是灰的,但旁边有提示,点它会指到「立即复核」', async ({ page }) => {
-  await row(page, '登录失败时提示信息不准确').click()
-  const bar = page.locator('.flex-none.border-t')
-  await expect(bar.getByText('先复核才能接受')).toBeVisible()
-  const accept = bar.getByRole('button', { name: '接受并发布' })
-  await expect(accept).toBeDisabled() // 看起来和读起来都是不可用
-  await accept.click({ force: true }) // 但点它不是没反应:会滚到复核卡片并让它脉动
-  await expect.poll(() => page.locator('#recheck-card').evaluate((el) => el.getAnimations().length)).toBeGreaterThan(0)
-  await expect(page.getByRole('button', { name: '确认接受' })).toHaveCount(0) // 没有弹出接受确认框
-  // 复核之后提示消失,按钮可用
-  await page.getByRole('button', { name: '立即复核' }).click()
-  await expect(page.getByText('复核结果')).toBeVisible({ timeout: 10_000 })
-  await expect(bar.getByText('先复核才能接受')).toHaveCount(0)
-  await expect(accept).toBeEnabled()
+  // 即使 main 上有相关改动(这条缺陷就是),「接受并发布」也可以点:接受时会自动核对。悬停说明讲清楚会发生什么
+  await expect(bar.getByRole('button', { name: '接受并发布' })).toBeEnabled()
+  await expect(bar.getByRole('button', { name: '接受并发布' })).toHaveAttribute('title', /最新 main/)
 })
 
 test('点「去审核」「在编辑器中打开」后有明确反馈', async ({ page }) => {
@@ -324,14 +298,6 @@ test('开发模式没有连真实的飞书,详情里不显示「在飞书中打�
   await row(page, '登录失败时提示信息不准确').click()
   await expect(page.getByRole('heading', { name: '登录失败时提示信息不准确' })).toBeVisible()
   await expect(page.locator('a', { hasText: '在飞书中打开' })).toHaveCount(0)
-})
-
-test('方案可能过期的缺陷必须先复核才能接受', async ({ page }) => {
-  await row(page, '登录失败时提示信息不准确').click()
-  await expect(page.getByRole('button', { name: '接受并发布' })).toBeDisabled()
-  await page.getByRole('button', { name: '立即复核' }).click()
-  await expect(page.getByText('复核结果')).toBeVisible({ timeout: 5000 })
-  await expect(page.getByRole('button', { name: '接受并发布' })).toBeEnabled()
 })
 
 test('拒绝必须选原因类别,补充说明可选;结果里显示类别和说明', async ({ page }) => {
@@ -577,11 +543,6 @@ test('接受确认框里按 ⌘↵ 才真正接受', async ({ page }) => {
   const target = row(page, '弱网下订单提交可能重复扣款')
   await expect(target).toContainText('待审核', { timeout: 20_000 })
   await target.click()
-  const recheck = page.getByRole('button', { name: '立即复核' })
-  if (await recheck.isVisible()) {
-    await recheck.click()
-    await expect(page.getByText('复核结果')).toBeVisible({ timeout: 10_000 })
-  }
   await page.keyboard.press('a')
   await expect(page.getByRole('button', { name: '确认接受' })).toBeVisible()
   await page.keyboard.press('Meta+Enter')
@@ -595,20 +556,12 @@ test('快捷键说明:按 ? 打开,列出各个键', async ({ page }) => {
   await expect(page.getByText(/接受并发布\(打开确认框/)).toBeVisible()
 })
 
-test('需要先复核时,按 A 和点灰色的接受按钮一样:指到复核卡片,不弹确认框', async ({ page }) => {
-  await row(page, '登录失败时提示信息不准确').click() // 方案可能过期
-  await page.keyboard.press('a')
-  await expect.poll(() => page.locator('#recheck-card').evaluate((el) => el.getAnimations().length)).toBeGreaterThan(0)
-  await expect(page.getByRole('button', { name: '确认接受' })).toHaveCount(0)
-  await page.keyboard.press('c') // C 立即复核
-  await expect(page.getByText('复核结果')).toBeVisible({ timeout: 10_000 })
-})
-
-test('「方案可能过期」:行上的标签和详情里的卡片用同一个说法(不再叫和「待审核」只差一个字的「待复核」)', async ({ page }) => {
-  await expect(row(page, '登录失败时提示信息不准确')).toContainText('方案可能过期')
-  await expect(row(page, '登录失败时提示信息不准确')).not.toContainText('待复核')
+test('main 上有相关改动:行上有提示标签,详情里有说明卡片,但不用先做什么,接受按钮可点', async ({ page }) => {
+  await expect(row(page, '登录失败时提示信息不准确')).toContainText('main 有相关改动')
   await row(page, '登录失败时提示信息不准确').click()
-  await expect(page.getByText('方案可能已过期,需要先复核')).toBeVisible()
+  await expect(page.getByText('main 上有和这个方案相关的新改动')).toBeVisible()
+  await expect(page.getByRole('button', { name: '接受并发布' })).toBeEnabled()
+  await expect(page.getByRole('button', { name: '立即复核' })).toHaveCount(0) // 手动复核已经去掉
 })
 
 test('待审核详情的信息顺序:缺陷描述 → AI 怎么理解 → 改了什么;所属清单放最后,结论摘要默认折叠', async ({ page }) => {

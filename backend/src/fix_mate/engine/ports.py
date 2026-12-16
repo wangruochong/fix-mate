@@ -150,8 +150,3 @@ class Accepter(Protocol):
 
     def unfinished(self) -> dict[str, int]:
         """上次没做完的接受(程序中途退出):缺陷 -> 卡在第几步。"""
-
-
-class Rechecker(Protocol):
-    async def recheck(self, defect: Defect) -> tuple[str, str | None]:
-        """复核一个待审核的方案,返回 (复核结果说明, 方案有变化时的新提交号;没有变化就是 None)。"""

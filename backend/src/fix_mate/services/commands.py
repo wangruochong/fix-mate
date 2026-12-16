@@ -43,7 +43,7 @@ from fix_mate.domain.models import (
 from fix_mate.domain.schedule import queue_order
 from fix_mate.domain.stats import Stats
 from fix_mate.engine.external import Feishu
-from fix_mate.engine.ports import Accepter, AcceptFailed, Rechecker
+from fix_mate.engine.ports import Accepter, AcceptFailed
 from fix_mate.seed import apply_seed
 from fix_mate.services.asker import Asker
 from fix_mate.services.attachments import AttachmentStore, validate_note
@@ -72,7 +72,6 @@ class Commands:
         repo: Repository,
         scheduler: Scheduler,
         accepter: Accepter,
-        rechecker: Rechecker,
         bus: EventBus,
         notifier: Notifier,
         clock: Clock,
@@ -95,7 +94,6 @@ class Commands:
         self._feishu = feishu
         self._scheduler = scheduler
         self._accepter = accepter
-        self._rechecker = rechecker
         self._bus = bus
         self._notifier = notifier
         self._clock = clock
@@ -474,10 +472,8 @@ class Commands:
                 "step": None,
                 "pause": None,
                 "rebased": None,
-                "rechecking": None,
                 "fix": None,
                 "needs_recheck": None,
-                "cached": None,
                 "accept_error": None,
                 "wait": None,  # 重新处理是新的一轮:@ 次数从头算
                 "source_changed": None,  # 已经按飞书上最新的内容重来,不再是过时的
@@ -612,35 +608,6 @@ class Commands:
                 )
                 self._repo.save_defect(defect)
                 self._notifier.notify(f"接受 {defect_id} 上次没有做完", defect.accept_error.message, "warn", defect_id)
-
-    async def recheck(self, defect_id: str) -> None:
-        async with self._scheduler.lock:
-            defect = self._get_review_defect(defect_id)
-            if defect.rechecking:
-                return
-            defect.rechecking = True
-            self._repo.save_defect(defect)
-            self._bus.changed()
-        self._spawn(self._run_recheck(defect))
-
-    async def _run_recheck(self, defect: Defect) -> None:
-        text, commit = await self._rechecker.recheck(defect)
-        new_base = await self._staleness.latest_base() if self._staleness else None
-        async with self._scheduler.lock:
-            fresh = self._get_defect(defect.id)
-            if fresh.fix is None:
-                return
-            fresh.rechecking = False
-            fresh.needs_recheck = False
-            fresh.fix.recheck = text
-            fresh.fix.conflicts = []
-            if commit is not None:  # 方案有变化才换提交;没有变化就保持原样
-                fresh.fix.commit = commit
-            if new_base:  # 复核就是基于最新 main 重新看了一遍:基线换成现在的 main,之后只看这之后的改动
-                self._repo.save_fix_base(fresh.id, new_base)
-            self._repo.save_defect(fresh)
-            self._bus.changed()
-            self._notifier.notify("复核完成", f"{defect.id} 的方案已基于最新代码更新", "ok", defect.id)
 
     # ---------------------------------------------------------------- 通知
 

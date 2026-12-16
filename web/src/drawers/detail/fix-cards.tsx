@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, ChevronRight, File, GitBranch, Layers, MinusCircle, RefreshCw, Route, ShieldCheck, Sparkles, XCircle } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ChevronRight, File, GitBranch, Layers, MinusCircle, Route, ShieldCheck, Sparkles, XCircle } from 'lucide-react'
 import { useState } from 'react'
 import { cn } from 'cn'
 import { Card, CardTitle, Mono } from '@/components/common/feedback'
@@ -86,7 +86,7 @@ function ChecksCard({ checks }: { checks: CheckResult[] }) {
   )
 }
 
-/** 待审核缺陷的 AI 判断、修复方案(含可折叠的代码对比)、复核结果和关联提示。 */
+/** 待审核缺陷的 AI 判断、修复方案(含可折叠的代码对比)和关联提示。 */
 export function FixCards({ fix }: { fix: Fix }) {
   const additions = fix.files.reduce((a, f) => a + f.additions, 0)
   const deletions = fix.files.reduce((a, f) => a + f.deletions, 0)
@@ -131,20 +131,13 @@ export function FixCards({ fix }: { fix: Fix }) {
 
       {fix.checks && fix.checks.length > 0 && <ChecksCard checks={fix.checks} />}
 
-      {fix.recheck && (
-        <Card tone="info">
-          <CardTitle icon={RefreshCw}>复核结果</CardTitle>
-          <p className="opacity-90">{fix.recheck}</p>
-        </Card>
-      )}
-
       {fix.conflicts.length > 0 && (
         <Card tone="warn">
           <CardTitle icon={AlertTriangle}>关联提示</CardTitle>
           {fix.conflicts.map((c) => (
             <p key={`${c.with}-${c.file}`} className="opacity-90">
               main 上的 <b>{c.with}</b> 修改了同一文件 <Mono>{c.file}</Mono>
-              {c.range ? `(第 ${c.range} 行附近)` : ''}。建议先确认 {c.with} 的改动,再复核本方案。
+              {c.range ? `(第 ${c.range} 行附近)` : ''}。接受时会自动在最新代码上核对这个方案。
             </p>
           ))}
         </Card>

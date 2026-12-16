@@ -32,7 +32,7 @@ class TestAiProgress:
     async def test_a_fix_that_touches_no_file_of_another_review_needs_no_recheck(self, world):
         await world.advance(2)
         d = world.defect("BUG-2476")  # 改的是「支付链路」模块,别的待审核方案没碰它
-        assert d.needs_recheck is False and d.fix.conflicts == [] and d.cached is None
+        assert d.needs_recheck is False and d.fix.conflicts == []
 
     async def test_two_reviews_touching_the_same_file_are_not_flagged_against_each_other(self, empty_world):
         """旧规则(和别的待审核方案改了同一个文件就标过期)已经取消:现在只看基线之后 main 上的提交,见 test_staleness.py。"""
@@ -758,25 +758,6 @@ class TestReview:
         with pytest.raises(DomainError):
             await world.commands.accept("BUG-2469")
 
-    async def test_recheck_clears_the_flag_and_records_the_result(self, world):
-        await world.commands.recheck("BUG-2462")
-        assert world.defect("BUG-2462").rechecking is True
-        await world.wait_until(lambda: not world.defect("BUG-2462").rechecking)
-        d = world.defect("BUG-2462")
-        assert d.needs_recheck is False
-        assert d.fix.recheck and d.fix.conflicts == []
-
-    async def test_recheck_without_a_new_commit_keeps_the_real_commit(self, world):
-        """真实引擎下复核不能把真实的提交号换成别的。"""
-        from fix_mate.engine.stub import PlaceholderRechecker
-
-        world.commands._rechecker = PlaceholderRechecker(speed=1000)
-        before = world.defect("BUG-2462").fix.commit
-        await world.commands.recheck("BUG-2462")
-        await world.wait_until(lambda: not world.defect("BUG-2462").rechecking)
-        assert world.defect("BUG-2462").fix.commit == before
-        assert world.defect("BUG-2462").needs_recheck is False
-
     async def test_reject_can_keep_changes_and_trims_the_reason(self, world):
         await world.commands.reject("BUG-2481", True, "too_broad", "  范围偏大 ")
         out = world.defect("BUG-2481").outcome
@@ -930,13 +911,13 @@ class TestReprocess:
         self.with_feishu(world)
         d = world.defect("BUG-2481")
         d.accept_error = AcceptError(step=3, message="x")
-        d.rebased, d.rechecking, d.needs_recheck = True, True, True
+        d.rebased, d.needs_recheck = True, True
         world.repo.save_defect(d)
         world.repo.save_accept_record("BUG-2481", AcceptRecord())
         world.repo.save_fix_base("BUG-2481", "abc")
         await world.commands.reprocess("BUG-2481")
         d = world.defect("BUG-2481")
-        assert (d.fix, d.accept_error, d.rebased, d.rechecking, d.needs_recheck, d.cached) == (None,) * 6
+        assert (d.fix, d.accept_error, d.rebased, d.needs_recheck) == (None,) * 4
         assert world.repo.get_fix_base("BUG-2481") is None
         assert world.repo.unfinished_accepts().get("BUG-2481") is None
 

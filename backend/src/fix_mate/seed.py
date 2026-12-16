@@ -5,7 +5,6 @@ from datetime import UTC, datetime, timedelta
 from fix_mate.domain.models import (
     Accepted,
     BoldSegment,
-    CachedConclusion,
     CheckResult,
     CodeSegment,
     Defect,
@@ -151,11 +150,6 @@ def _raw_seed_defects() -> list[Defect]:
             description="密码错误与账号不存在时,都提示「网络异常,请重试」,用户无法判断真实原因。",
             state="review",
             needs_recheck=True,
-            cached=CachedConclusion(
-                at=_ago(25),
-                base_commit="a3f9c21",
-                text="错误码已在 AuthService.login() 返回,但 UI 层统一吞掉并展示通用文案。方案:按错误码映射文案。注意该函数与账号校验逻辑相邻,可能被其它缺陷改动。",
-            ),
             fix=Fix(
                 confidence=88,
                 repro=Repro(

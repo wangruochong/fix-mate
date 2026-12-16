@@ -1,5 +1,4 @@
-import { BellRing, Check, ChevronRight, Code2, ExternalLink, Play, RefreshCw, RotateCcw, SkipForward, X } from 'lucide-react'
-import { cn } from 'cn'
+import { BellRing, Check, ChevronRight, Code2, ExternalLink, Play, RotateCcw, SkipForward, X } from 'lucide-react'
 import { actions } from '@/api/actions'
 import { useSetup } from '@/api/queries'
 import { Spinner } from '@/components/common/feedback'
@@ -60,7 +59,7 @@ function ReprocessButton({ defect, compact = false }: { defect: Defect; compact?
 
 /** 「接受并发布」的悬停说明:接受前要知道会发生什么,以及为什么现在点不了、或者要重试。 */
 function acceptTitle(defect: Defect) {
-  if (defect.needsRecheck) return '请先完成复核,再接受该方案'
+  if (defect.needsRecheck) return '接受时会先拉取最新 main,并在最新代码上核对这个方案'
   if (defect.acceptError) return '上次接受没有完成,重试会从失败的那一步继续,已完成的步骤不会重做'
   return '接受后将 cherry-pick 到 main、push 并通过 Jenkins 打 OTA'
 }
@@ -93,20 +92,6 @@ function ReviewLinks({ defectId }: { defectId: string }) {
         doneBody={`打开的是这个修复所在的完整项目。${note}`}
       />
     </>
-  )
-}
-
-/**
- * 点了还不能点的「接受并发布」时,把用户带到该做的那一步:滚动到「此方案需要复核」卡片并让它脉动两下。
- * (按钮是灰的,新用户不一定知道要先点「立即复核」。)
- */
-function guideToRecheck() {
-  const card = document.getElementById('recheck-card')
-  if (!card) return
-  card.scrollIntoView({ behavior: 'smooth', block: 'center' })
-  card.animate(
-    [{ boxShadow: '0 0 0 0 color-mix(in srgb, var(--primary) 0%, transparent)' }, { boxShadow: '0 0 0 5px color-mix(in srgb, var(--primary) 40%, transparent)' }, { boxShadow: '0 0 0 0 color-mix(in srgb, var(--primary) 0%, transparent)' }],
-    { duration: 800, iterations: 2, easing: 'ease-in-out' },
   )
 }
 
@@ -146,8 +131,6 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
 
   switch (defect.state) {
     case 'review': {
-      const mustRecheck = !!defect.needsRecheck && !defect.rechecking && !accepting // 要先复核:按钮看起来是灰的但可以点,点了会指给用户看该做什么
-      const blocked = !!defect.rechecking // 复核中:真的不能点。接受中时这个按钮变成「查看接受进度」,可以点
       return (
         <Bar
           left={
@@ -158,12 +141,6 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
             </>
           }
         >
-          {mustRecheck && (
-            <span className="mr-1 inline-flex min-w-0 items-center gap-1 text-xs whitespace-nowrap text-danger">
-              <RefreshCw className="size-3.5" />
-              先复核才能接受
-            </span>
-          )}
           <Button variant="outline" data-shortcut="pass" onClick={() => openDialog({ kind: 'pass', defectId: id })}>
             <SkipForward />
             跳过
@@ -176,11 +153,8 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
             variant="good"
             size="lg"
             data-shortcut="accept"
-            disabled={blocked}
-            aria-disabled={mustRecheck || blocked}
-            className={cn(mustRecheck && 'opacity-45')}
             title={accepting ? '接受正在后台进行,点开查看进度' : acceptTitle(defect)}
-            onClick={() => (mustRecheck ? guideToRecheck() : openDialog({ kind: 'accept', defectId: id }))}
+            onClick={() => openDialog({ kind: 'accept', defectId: id })}
           >
             {accepting ? <Spinner className="size-4" /> : <Check />}
             {accepting ? '查看接受进度' : defect.acceptError ? '重试接受' : '接受并发布'}

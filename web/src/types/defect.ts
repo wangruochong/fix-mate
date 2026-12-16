@@ -67,17 +67,8 @@ export interface Fix {
   conclusion: RichText
   files: FixFile[]
   conflicts: FixConflict[]
-  /** 复核后写入的结果说明 */
-  recheck?: string
   /** 生成后的自动检查结果。为空(没有改 coffee 文件、旧数据)时界面不显示 */
   checks: CheckResult[]
-}
-
-/** 修复时缓存的结论摘要,复核时使用。 */
-export interface CachedConclusion {
-  at: string
-  baseCommit: string
-  text: string
 }
 
 /**
@@ -235,12 +226,9 @@ export interface Defect {
   creatorKey?: string
   /** 被插队打断后恢复时,已把临时分支同步到最新 main */
   rebased?: boolean
-  /** 正在复核 */
-  rechecking?: boolean
   fix?: Fix
-  /** 待审核时,是否需要复核 */
+  /** 待审核时,main 上基线之后有提交改过方案改的文件。只是提示:接受时会自动在最新代码上核对 */
   needsRecheck?: boolean
-  cached?: CachedConclusion
   /** 待审核时,上一次接受失败的原因 */
   acceptError?: AcceptError
   /** accepted / rejected / passed 时的处理结果 */

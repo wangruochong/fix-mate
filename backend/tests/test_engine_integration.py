@@ -79,7 +79,7 @@ def build(repos, repo, saver, settings) -> tuple[GraphRunner, Scheduler, Command
     )
     scheduler = Scheduler(repo, runner, bus, notifier, clock, settings=lambda: settings)
     stub = StubExecutor(interval=None)
-    return runner, scheduler, Commands(repo, scheduler, stub, stub, bus, notifier, clock, attachments=store)
+    return runner, scheduler, Commands(repo, scheduler, stub, bus, notifier, clock, attachments=store)
 
 
 @pytest.fixture
@@ -218,7 +218,7 @@ async def asking(tmp_path):
         scheduler = Scheduler(repo, runner, bus, notifier, clock, settings=lambda: settings)
         asker = Asker(repo, scheduler, feishu, notifier, bus, clock)
         stub = StubExecutor(interval=None)
-        commands = Commands(repo, scheduler, stub, stub, bus, notifier, clock, asker=asker)
+        commands = Commands(repo, scheduler, stub, bus, notifier, clock, asker=asker)
         await scheduler.start()
         env = Real(repos, repo, commands, scheduler, runner, saver, settings)
         env.asker, env.feishu, env.fixer, env.clock = asker, feishu, fixer, clock  # type: ignore[attr-defined]

@@ -133,10 +133,8 @@ class FeishuSync:
             "step": None,
             "pause": None,
             "rebased": None,
-            "rechecking": None,
             "fix": None,
             "needs_recheck": None,
-            "cached": None,
             "accept_error": None,
             "wait": None,
             "source_changed": None,
@@ -171,7 +169,7 @@ class FeishuSync:
         await self._scheduler.discard_progress(defect_id)
         reason = status.reason()
         defect.state = "passed"
-        for f in ("step", "pause", "rebased", "rechecking", "fix", "needs_recheck", "cached", "accept_error"):
+        for f in ("step", "pause", "rebased", "fix", "needs_recheck", "accept_error"):
             setattr(defect, f, None)
         defect.source_changed = None
         defect.outcome = Passed(

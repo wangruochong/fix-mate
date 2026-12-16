@@ -96,7 +96,7 @@ function DefectRow({ defect: d, index }: { defect: Defect; index?: number }) {
           <PriorityDot priority={d.priority} />
           <PinTag defect={d} />
           {d.sourceChanged && <Tag tone="warn" title="飞书上改了这条缺陷的内容(已同步到这里)。需要的话点「重新处理」,让 AI 按最新内容再判断">飞书内容有更新</Tag>}
-          {d.state === 'review' && d.needsRecheck && <Tag tone="warn" title="方案生成于你审核其它缺陷期间,基于较早的代码,接受前要先复核">方案可能过期</Tag>}
+          {d.state === 'review' && d.needsRecheck && <Tag tone="warn" title="main 上基线之后有提交改过这个方案改的文件。接受时会自动拉取最新 main 并核对">main 有相关改动</Tag>}
         </div>
         <div className="my-0.5 truncate text-[14.5px] font-semibold">{d.title}</div>
         <div className="truncate text-xs text-faint">

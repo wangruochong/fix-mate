@@ -18,7 +18,7 @@ from fix_mate.api import routes
 from fix_mate.api.security import BodyLimitMiddleware, LocalOnlyMiddleware
 from fix_mate.clock import Clock, OffsetClock
 from fix_mate.config import Settings
-from fix_mate.engine.ports import Accepter, Rechecker, Runner
+from fix_mate.engine.ports import Accepter, Runner
 from fix_mate.runtime import Overrides, Runtime
 from fix_mate.seed import apply_seed
 from fix_mate.services.attachments import MAX_REQUEST_BYTES
@@ -38,11 +38,10 @@ def create_app(
     *,
     runner: Runner | None = None,
     accepter: Accepter | None = None,
-    rechecker: Rechecker | None = None,
     secrets: SecretStore | None = None,
     clock: Clock | None = None,
 ) -> FastAPI:
-    """runner、accepter、rechecker、secrets 是给测试注入替身用的;传了 runner 就不需要首次设置。"""
+    """runner、accepter、secrets 是给测试注入替身用的;传了 runner 就不需要首次设置。"""
     settings = settings or Settings.from_env()
     clock = clock or (OffsetClock() if settings.dev else Clock())  # 开发模式的时钟可以拨(「过一天」)
 
@@ -55,7 +54,7 @@ def create_app(
                 apply_seed(repo, clock.now())
 
         bus = EventBus()
-        runtime = Runtime(settings, repo, bus, clock, Overrides(runner, accepter, rechecker, secrets))
+        runtime = Runtime(settings, repo, bus, clock, Overrides(runner, accepter, secrets))
         app.state.bus = bus
         app.state.runtime = runtime
         await runtime.start()

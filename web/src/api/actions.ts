@@ -54,7 +54,6 @@ export const actions = {
   /** 置顶/取消置顶一个缺陷:置顶的缺陷追加到置顶列表末尾,优先处理 */
   pinDefect: (id: string) => call(`/defects/${id}/pin`, 'POST', undefined, false, { id, patch: { pinned: true } }),
   unpinDefect: (id: string) => call(`/defects/${id}/pin`, 'DELETE', undefined, false, { id, patch: { pinned: false } }),
-  recheck: (id: string) => call(`/defects/${id}/recheck`),
   accept: (id: string, prefix = '') => call(`/defects/${id}/accept`, 'POST', { prefix }),
   reject: (id: string, input: { keepChanges: boolean; category: RejectCategory; reason?: string }) => call(`/defects/${id}/reject`, 'POST', input, false, {
       id,

@@ -17,7 +17,6 @@ export const REPROCESS_PATCH: DefectPatch = {
   wait: undefined,
   step: undefined,
   needsRecheck: undefined,
-  cached: undefined,
   acceptError: undefined,
   sourceChanged: undefined,
 }

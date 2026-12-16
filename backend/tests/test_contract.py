@@ -77,7 +77,6 @@ INTERFACES = [
     ("defect.ts", "FixFile", m.FixFile),
     ("defect.ts", "DiffLine", m.DiffLine),
     ("defect.ts", "FixConflict", m.FixConflict),
-    ("defect.ts", "CachedConclusion", m.CachedConclusion),
     ("defect.ts", "PauseInfo", m.PauseInfo),
     ("defect.ts", "Repro", m.Repro),
     ("defect.ts", "WaitInfo", m.WaitInfo),

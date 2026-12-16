@@ -7,7 +7,6 @@ import pytest
 from fix_mate.adapters.git import GitError
 from fix_mate.domain.models import Fix, FixFile
 from fix_mate.engine.ports import Fixed
-from fix_mate.services.scheduler import plain_text
 from fix_mate.services.staleness import REFRESH_INTERVAL, Staleness, defect_of_subject
 from tests.conftest import make_defect
 from tests.git_helpers import Repos, run
@@ -69,14 +68,13 @@ class TestStaleness:
         d = env.defect("BUG-1")
         assert conflicts(env, "BUG-1") == [("BUG-7", "a.txt", "")]  # 缺陷编号取自 [..][BUG-7] 提交信息
         assert d.needs_recheck is True
-        assert d.cached and d.cached.base_commit == env.base and d.cached.text == plain_text(d.fix.conclusion)
 
     async def test_changes_to_other_files_do_not_make_it_stale(self, env):
         add_review(env, "BUG-1", "a.txt")
         env.repos.colleague_commit("other/b.txt", "x\n", "[BUG-7]改别的文件")
         await refresh(env)
         d = env.defect("BUG-1")
-        assert d.fix.conflicts == [] and not d.needs_recheck and d.cached is None
+        assert d.fix.conflicts == [] and not d.needs_recheck
 
     async def test_the_users_own_commit_counts_and_is_named_by_its_hash(self, env):
         add_review(env, "BUG-1", "a.txt")
@@ -179,7 +177,7 @@ class TestTriggers:
         defect = make_defect("BUG-1", "analyzing")
         await env.scheduler._apply_result(defect, Fixed(fix=make_fix("a.txt"), base_commit=env.base))
         saved = env.defect("BUG-1")
-        assert saved.state == "review" and saved.needs_recheck is True and saved.cached is not None
+        assert saved.state == "review" and saved.needs_recheck is True
         assert conflicts(env, "BUG-1") == [("BUG-7", "a.txt", "")]
         assert env.repo.get_fix_base("BUG-1") == env.base
 
@@ -217,35 +215,6 @@ class TestTriggers:
         await env.repos.workspace.fetch_main()
         await env.staleness.refresh()  # runtime 装配引擎后调用的就是它(不取远端)
         assert env.defect("BUG-1").needs_recheck is True
-
-    async def test_a_recheck_rebases_the_fix_and_clears_the_flag(self, env):
-        add_review(env, "BUG-1", "a.txt")
-        env.repos.colleague_commit("a.txt", "x\n", "[BUG-7]x")
-        await refresh(env)
-        assert env.defect("BUG-1").needs_recheck is True
-        env.commands._staleness = env.staleness
-        await env.commands.recheck("BUG-1")
-        await env.wait_until(lambda: not env.defect("BUG-1").rechecking)
-        d = env.defect("BUG-1")
-        assert d.needs_recheck is False and d.fix.conflicts == []
-        assert env.repo.get_fix_base("BUG-1") == env.repos.origin_main()  # 基线换成了新的 main
-        await refresh(env)
-        assert env.defect("BUG-1").needs_recheck is False  # 再算还是不过期:只看新基线之后的改动
-        env.repos.colleague_commit("a.txt", "y\n", "[BUG-8]又有新的")
-        await refresh(env)
-        assert conflicts(env, "BUG-1") == [("BUG-8", "a.txt", "")]  # 之后再有新提交,才又过期
-
-    async def test_a_recheck_keeps_the_old_base_when_main_cannot_be_read(self, env):
-        add_review(env, "BUG-1", "a.txt")
-
-        async def broken():
-            raise GitError("没有网络")
-
-        env.repos.workspace.fetch_main = broken
-        env.commands._staleness = env.staleness
-        await env.commands.recheck("BUG-1")
-        await env.wait_until(lambda: not env.defect("BUG-1").rechecking)
-        assert env.repo.get_fix_base("BUG-1") == env.base and env.defect("BUG-1").needs_recheck is False
 
     async def test_the_scheduler_tick_refreshes_with_a_fetch_at_most_every_five_minutes(self, env):
         add_review(env, "BUG-1", "a.txt")

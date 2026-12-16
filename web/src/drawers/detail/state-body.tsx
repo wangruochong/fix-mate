@@ -1,5 +1,4 @@
 import { AlertTriangle, Check, Clock, Flame, MessageCircleQuestion, Pause, RefreshCw, SkipForward, X } from 'lucide-react'
-import { actions } from '@/api/actions'
 import { useSetup } from '@/api/queries'
 import { Card, CardTitle, Mono, Note, Spinner } from '@/components/common/feedback'
 import { Rich } from '@/components/common/rich'
@@ -60,7 +59,7 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
               </Note>
             </Card>
           )}
-          {defect.needsRecheck && <RecheckCard defect={defect} />}
+          {defect.needsRecheck && <StaleHintCard />}
           {defect.fix && <FixCards fix={defect.fix} />}
         </>
       )
@@ -197,39 +196,14 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
   }
 }
 
-/** 方案可能过期:说明原因、给出缓存结论,并提供「立即复核」。 */
-function RecheckCard({ defect }: { defect: Defect }) {
+/** main 上有相关改动:只是提示,不用用户做任何事。接受时会先拉最新 main,冲突转给用户,有相关改动时让 AI 在最新代码上核对。 */
+function StaleHintCard() {
   return (
-    <Card tone="info" id="recheck-card">
-      <CardTitle
-        icon={RefreshCw}
-        sub={defect.cached ? `生成于 ${clock(defect.cached.at)} · 基线 ${defect.cached.baseCommit}` : undefined}
-      >
-        方案可能已过期,需要先复核
-      </CardTitle>
+    <Card tone="info">
+      <CardTitle icon={RefreshCw}>main 上有和这个方案相关的新改动</CardTitle>
       <p className="opacity-90">
-        该方案生成于你审核其它缺陷期间,基于较早的代码。接受前,AI 会结合<b>最新 main</b> 与下方<b>缓存结论</b>重新处理,避免与已合入的修改冲突。
+        这个方案基于较早的代码。你不用先做什么:点「接受并发布」时,FixMate 会先拉取最新 main,有冲突会告诉你并准备好冲突现场,没有冲突就让 AI 在最新代码上核对一遍,方案有调整会请你再确认。
       </p>
-      {defect.cached && (
-        <div className="mt-3 rounded-lg border border-dashed bg-panel-2 px-3 py-2.5 text-[13px] text-muted-foreground">
-          <b className="text-foreground">缓存结论</b>:{defect.cached.text}
-        </div>
-      )}
-      <div className="mt-3">
-        <Button size="sm" data-shortcut="recheck" disabled={defect.rechecking} onClick={() => void actions.recheck(defect.id)}>
-          {defect.rechecking ? (
-            <>
-              <Spinner />
-              正在复核…
-            </>
-          ) : (
-            <>
-              <RefreshCw />
-              立即复核
-            </>
-          )}
-        </Button>
-      </div>
     </Card>
   )
 }

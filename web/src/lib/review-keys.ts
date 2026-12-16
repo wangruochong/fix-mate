@@ -1,7 +1,7 @@
 import type { Defect } from '@/types/defect'
 
 /** 待审核详情里的快捷键能触发的动作。 */
-export type ReviewAction = 'next' | 'prev' | 'accept' | 'reject' | 'pass' | 'openReview' | 'openEditor' | 'recheck' | 'help'
+export type ReviewAction = 'next' | 'prev' | 'accept' | 'reject' | 'pass' | 'openReview' | 'openEditor' | 'help'
 
 /** 快捷键表,界面上的帮助说明也用它。接受、拒绝、跳过只是打开对应的确认框,不会直接生效。 */
 export const REVIEW_KEYS: { key: string; action: ReviewAction; label: string }[] = [
@@ -12,7 +12,6 @@ export const REVIEW_KEYS: { key: string; action: ReviewAction; label: string }[]
   { key: 'S', action: 'pass', label: '跳过(打开跳过框)' },
   { key: 'O', action: 'openReview', label: '去审核(用外部 git 客户端看改动)' },
   { key: 'E', action: 'openEditor', label: '在编辑器中打开' },
-  { key: 'C', action: 'recheck', label: '立即复核(方案可能过期时)' },
   { key: '?', action: 'help', label: '显示 / 隐藏这份快捷键说明' },
 ]
 

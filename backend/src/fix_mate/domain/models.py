@@ -111,8 +111,6 @@ class Fix(ApiModel):
     conclusion: RichText
     files: list[FixFile]
     conflicts: list[FixConflict]
-    #: 复核后写入的结果说明
-    recheck: str | None = None
     #: 生成后的自动检查结果。旧数据没有,按空处理(界面不显示)
     checks: list[CheckResult] = []
 
@@ -128,14 +126,6 @@ class DefectComment(ApiModel):
     content: str
     #: 评论里带了附件或图片。第一版不下载,只在交给 AI 时标明「含附件,未读取」
     has_attachment: bool = False
-
-
-class CachedConclusion(ApiModel):
-    """修复时缓存的结论摘要,复核时使用。"""
-
-    at: datetime
-    base_commit: str
-    text: str
 
 
 PauseCause = Literal[
@@ -332,12 +322,9 @@ class Defect(ApiModel):
     creator_key: str | None = None
     #: 被插队打断后恢复时,已把临时分支同步到最新 main
     rebased: bool | None = None
-    #: 正在复核
-    rechecking: bool | None = None
     fix: Fix | None = None
-    #: 待审核时,是否需要复核
+    #: 待审核时,main 上基线之后有提交改过方案改的文件(只是提示:接受时会自动在最新代码上核对)
     needs_recheck: bool | None = None
-    cached: CachedConclusion | None = None
     #: 待审核时,上一次接受失败的原因
     accept_error: AcceptError | None = None
     #: accepted / rejected / passed 时的处理结果
