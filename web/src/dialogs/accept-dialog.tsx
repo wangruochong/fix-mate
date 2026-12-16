@@ -26,7 +26,7 @@ function AcceptBody({ defect, onClose }: { defect: Defect; onClose: () => void }
   const live = useUi((s) => s.acceptProgress[defect.id])
   // 刷新页面后没有实时进度,但后端知道它在接受中:也显示进度,不再显示确认页
   const accepting = acceptingOf(defect, live)
-  const progress = live ?? (accepting ? { step: accepting.step, ota: accepting.ota } : undefined)
+  const progress = live ?? (accepting ? { step: accepting.step, ota: accepting.ota, note: accepting.note } : undefined)
   const branch = defect.fix!.branch
   const step = progress?.step ?? -1
   const finished = step >= 7
@@ -99,6 +99,26 @@ function AcceptBody({ defect, onClose }: { defect: Defect; onClose: () => void }
     )
   }
 
+  // 接受前阶段的两种结果(不是失败):冲突要用户去解决,方案被 AI 调整了要用户重新确认
+  if (failed && defect.acceptError?.kind) {
+    const conflict = defect.acceptError.kind === 'conflict'
+    return (
+      <DialogShell
+        open
+        onClose={done}
+        title={conflict ? `${defect.id} 和 main 上的最新代码冲突` : `${defect.id} 的方案已根据最新代码调整`}
+        desc={progress.error}
+        footer={<Button onClick={done}>知道了</Button>}
+      >
+        <Note>
+          {conflict
+            ? '什么都没有推送,也没有打包。冲突现场已经准备在审核目录里,详情页里有按钮可以直接打开;解决并提交后,点「我已解决并提交」。'
+            : '什么都没有推送,也没有打包。请在详情页重新看一下调整后的改动,没问题再点「接受并发布」。'}
+        </Note>
+      </DialogShell>
+    )
+  }
+
   // 失败:关闭时清掉进度,下次打开又是确认页;也可以直接点重试,会从失败的那一步继续
   if (failed) {
     return (
@@ -144,9 +164,15 @@ function AcceptBody({ defect, onClose }: { defect: Defect; onClose: () => void }
         )
       }
     >
+      {progress.note && (
+        <p className="mb-2 flex items-center gap-2 text-sm text-muted-foreground" data-testid="accept-note">
+          <Spinner className="size-3.5" />
+          {progress.note}
+        </p>
+      )}
       <ul className="flex flex-col gap-0.5">
         {acceptSteps(branch).map((_, i) => (
-          <StepRow key={i} index={i} state={i < step ? 'ok' : i === step ? 'run' : 'todo'}>
+          <StepRow key={i} index={i} state={i < step ? 'ok' : i === step && !progress.note ? 'run' : 'todo'}>
             <Rich text={acceptStepText(branch, i, step, progress.ota)} />
           </StepRow>
         ))}

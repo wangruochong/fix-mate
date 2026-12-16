@@ -55,6 +55,8 @@ export const actions = {
   pinDefect: (id: string) => call(`/defects/${id}/pin`, 'POST', undefined, false, { id, patch: { pinned: true } }),
   unpinDefect: (id: string) => call(`/defects/${id}/pin`, 'DELETE', undefined, false, { id, patch: { pinned: false } }),
   accept: (id: string, prefix = '') => call(`/defects/${id}/accept`, 'POST', { prefix }),
+  /** 接受时和 main 冲突:用户在审核目录解决并提交之后点这个,FixMate 校验、替他推到远端,再接着打包 */
+  conflictResolved: (id: string) => call(`/defects/${id}/conflict-resolved`),
   reject: (id: string, input: { keepChanges: boolean; category: RejectCategory; reason?: string }) => call(`/defects/${id}/reject`, 'POST', input, false, {
       id,
       patch: { state: 'rejected', pause: undefined, outcome: { kind: 'rejected', category: input.category, keepChanges: input.keepChanges, reason: input.reason } },
@@ -108,6 +110,8 @@ export const actions = {
     fail: () => call('/dev/fail', 'POST', {}),
     needsInfo: () => call('/dev/needs-info', 'POST', {}),
     notCode: () => call('/dev/not-code', 'POST', {}),
+    mainMoves: (kind: 'conflict' | 'related' | 'unrelated', id?: string) => call('/dev/main-moves', 'POST', { kind, id }),
+    adjustOnRecheck: () => call('/dev/adjust-on-recheck', 'POST', {}),
     reply: (enough: boolean) => call('/dev/reply', 'POST', { enough }),
     timeout: () => call('/dev/timeout', 'POST', {}),
     nextDay: () => call('/dev/next-day'),

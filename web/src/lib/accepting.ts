@@ -7,6 +7,6 @@ import type { AcceptingInfo, Defect } from '@/types/defect'
  * 失败或已完成的不算「接受中」。
  */
 export function acceptingOf(defect: Pick<Defect, 'accepting'>, live?: AcceptProgress): AcceptingInfo | null {
-  if (live) return live.error !== undefined || live.step >= 7 ? null : { step: live.step, ota: live.ota }
+  if (live) return live.error !== undefined || live.step >= 7 ? null : { step: live.step, ota: live.ota, note: live.note }
   return defect.accepting ?? null
 }

@@ -471,6 +471,74 @@ test('待审核的方案上显示自动检查的结果:语法通过,项目自带
   await expect(page.getByText('不是构建和测试')).toBeVisible() // 一直写明范围,免得被当成测过了
 })
 
+/** 调试接口:POST,带 JSON。 */
+async function devPost(page: Page, path: string, body: object = {}) {
+  await page.evaluate(
+    async ([p, b]) => {
+      const r = await fetch(p as string, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) })
+      if (!r.ok) throw new Error(`${p} ${r.status}`)
+    },
+    [path, body] as const,
+  )
+}
+
+test('接受时和 main 冲突:什么都不推,冲突现场准备好,接受键不可点,没解决就点「我已解决」会说清原因', async ({ page }) => {
+  await devPost(page, '/api/dev/main-moves', { id: 'BUG-2481', kind: 'conflict' }) // 同事往同一个文件推了不同的内容
+  await row(page, '登录页点击「忘记密码」无响应').click()
+  await page.getByRole('button', { name: '接受并发布' }).click()
+  await page.getByRole('button', { name: '确认接受' }).click()
+  await expect(page.getByText('BUG-2481 和 main 上的最新代码冲突')).toBeVisible({ timeout: 30_000 }) // 弹窗里说明
+  await page.getByRole('button', { name: '知道了' }).click()
+  // 详情里的冲突卡片:列出冲突文件,有打开审核目录的按钮和「我已解决并提交」
+  const card = page.locator('#conflict-card')
+  await expect(card).toContainText('和 main 上的最新代码冲突,需要你解决')
+  await expect(card).toContainText('fixmate-demo/BUG-2481.md')
+  await expect(card.getByRole('button', { name: '去审核' })).toBeVisible()
+  await expect(card.getByRole('button', { name: '在编辑器中打开' })).toBeVisible()
+  // 冲突没解决:不能再点接受(再点会覆盖用户解决到一半的现场)
+  await expect(page.locator('.flex-none.border-t').getByRole('button', { name: '接受并发布' })).toBeDisabled()
+  // 什么都没解决就点「我已解决并提交」:原因说清楚,仍然是冲突状态
+  await card.getByTestId('conflict-resolved').click()
+  await expect(page.getByText(/还有没提交的改动|没提交/).first()).toBeVisible({ timeout: 15_000 })
+  await expect(card).toBeVisible()
+  await page.keyboard.press('Escape') // 关掉详情,回到列表:行上有「有冲突」标签
+  await expect(row(page, '登录页点击「忘记密码」无响应')).toContainText('有冲突')
+})
+
+test('接受前 AI 在最新代码上核对后调整了方案:不接受,提示重新确认,确认后再接受成功', async ({ page }) => {
+  await devPost(page, '/api/dev/adjust-on-recheck', { id: 'BUG-2481' })
+  await devPost(page, '/api/dev/main-moves', { id: 'BUG-2481', kind: 'related' }) // 不冲突,但用到了方案里同名的东西
+  await row(page, '登录页点击「忘记密码」无响应').click()
+  await page.getByRole('button', { name: '接受并发布' }).click()
+  await page.getByRole('button', { name: '确认接受' }).click()
+  await expect(page.getByText('BUG-2481 的方案已根据最新代码调整')).toBeVisible({ timeout: 30_000 })
+  await page.getByRole('button', { name: '知道了' }).click()
+  await expect(page.getByText('方案已根据最新代码调整').first()).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(row(page, '登录页点击「忘记密码」无响应')).toContainText('方案已调整') // 列表行上也有标签
+  await row(page, '登录页点击「忘记密码」无响应').click()
+  // 重新确认后再点接受:main 没再动,直接走完
+  await page.getByRole('button', { name: '接受并发布' }).click()
+  await page.getByRole('button', { name: '确认接受' }).click()
+  await expect(page.getByRole('heading', { name: '已接受并发布' })).toBeVisible({ timeout: 30_000 })
+})
+
+test('main 上的相关改动但 AI 核对后方案没变:直接接受,不打扰', async ({ page }) => {
+  await devPost(page, '/api/dev/main-moves', { id: 'BUG-2481', kind: 'related' })
+  await row(page, '登录页点击「忘记密码」无响应').click()
+  await page.getByRole('button', { name: '接受并发布' }).click()
+  await page.getByRole('button', { name: '确认接受' }).click()
+  await expect(page.getByRole('heading', { name: '已接受并发布' })).toBeVisible({ timeout: 30_000 })
+})
+
+test('main 上有无关的新提交:接受时什么都不会多做,直接接受', async ({ page }) => {
+  await devPost(page, '/api/dev/main-moves', { id: 'BUG-2481', kind: 'unrelated' })
+  await row(page, '登录页点击「忘记密码」无响应').click()
+  await page.getByRole('button', { name: '接受并发布' }).click()
+  await page.getByRole('button', { name: '确认接受' }).click()
+  await expect(page.getByRole('heading', { name: '已接受并发布' })).toBeVisible({ timeout: 30_000 })
+})
+
 test('提示框:在左下角、有关闭按钮;点关闭只关闭,不会打开缺陷详情', async ({ page }) => {
   await row(page, '夜间模式下图表坐标轴标签看不清').getByRole('button', { name: '置顶', exact: true }).click()
   const toast = page.getByRole('status').filter({ hasText: '已置顶' })

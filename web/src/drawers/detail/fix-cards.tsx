@@ -129,6 +129,13 @@ export function FixCards({ fix }: { fix: Fix }) {
         ))}
       </Card>
 
+      {fix.adjusted && (
+        <Card tone="info">
+          <CardTitle icon={Sparkles}>方案已根据最新代码调整过</CardTitle>
+          <p className="opacity-90">{fix.adjusted}</p>
+        </Card>
+      )}
+
       {fix.checks && fix.checks.length > 0 && <ChecksCard checks={fix.checks} />}
 
       {fix.conflicts.length > 0 && (

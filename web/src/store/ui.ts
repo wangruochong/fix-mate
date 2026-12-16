@@ -19,6 +19,8 @@ export interface AcceptProgress {
   /** 第 5 步(打 OTA 包)的状态:正在打 / 排队等待 / 并入等待中的包 */
   /** 流程在 step 这一步失败,值是原因 */
   error?: string
+  /** 接受前阶段正在做的事(取最新代码、AI 核对方案……),step 仍是 0 */
+  note?: string
 }
 
 /** 纯界面状态。业务数据都来自接口,不放在这里。 */

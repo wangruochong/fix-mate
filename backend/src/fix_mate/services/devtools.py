@@ -4,10 +4,13 @@
 做法尽量走和真实情况同一条路(注入假飞书的回复、再让轮询检查去发现它),不绕过业务规则。
 """
 
+import tempfile
 import uuid
 from datetime import timedelta
+from pathlib import Path
 
 from fix_mate.adapters.fakes import ENOUGH_REPLY, INSUFFICIENT_REPLY, FakeCodeFixer, FakeFeishu
+from fix_mate.adapters.shell import run as run_command
 from fix_mate.clock import Clock
 from fix_mate.domain.models import Defect, DefectState
 from fix_mate.engine.external import Workspace
@@ -65,7 +68,7 @@ class DevTools:
             folder.mkdir(exist_ok=True)
             # 带上随机串:这个演示文件之前接受过的话,main 上已经有同名同内容的文件,
             # 写一样的就「没有任何修改」,引擎启动会失败
-            stamp = uuid.uuid4().hex[:8]
+            stamp = f"v{uuid.uuid4().hex[:7]}"
             (folder / f"{defect.id}.md").write_text(f"# {defect.id} {defect.title}\n\n演示用的修复提交({stamp})。\n")
             finished = await self._workspace.finish(defect.id, f"fix: {defect.id} {defect.title}")
             self._repo.save_fix_base(defect.id, finished.base_commit)
@@ -102,6 +105,73 @@ class DevTools:
                 self._fixer.fail_next(defect.id)  # 它的下一次 AI 调用会失败,走和真实出错一样的路
             else:
                 await self._scheduler.fail_now(defect, "模拟的故障:AI 处理失败")
+
+    async def main_moves(self, defect_id: str | None, kind: str) -> None:
+        """假装同事在远端 main 上推了新提交(调试接受前阶段):
+        conflict:往这个缺陷的方案改的同一个文件里推不同的内容,接受时一定冲突;
+        related:推一个不冲突、但改了方案列出的文件的提交,接受时 AI 会核对;
+        unrelated:推一个无关的提交,接受时什么都不会发生。"""
+        if self._workspace is None or kind not in ("conflict", "related", "unrelated"):
+            raise DomainError("这个操作需要真实的专属仓库,kind 只能是 conflict、related、unrelated")
+        defect = (
+            self._repo.get_defect(defect_id)
+            if defect_id
+            else next((d for d in self._repo.all_defects() if d.state == "review" and d.fix), None)
+        )
+        if defect is None or defect.fix is None or defect.state != "review":
+            raise NotFound("没有待审核的缺陷")
+        repo_dir: Path = self._workspace._repo  # type: ignore[attr-defined]
+        main: str = self._workspace._main  # type: ignore[attr-defined]
+        url = (await run_command(["git", "config", "--get", "remote.origin.url"], cwd=repo_dir)).out.strip()
+        if kind == "conflict":
+            # 方案真正改的文件(演示数据里 fix.files 是编造的,以修复提交里实际的为准):推不同的内容,接受时一定冲突
+            names = (
+                await run_command(
+                    ["git", "diff-tree", "--no-commit-id", "--name-only", "-r", defect.fix.commit], cwd=repo_dir
+                )
+            ).out.split()
+            if not names:
+                raise DomainError("找不到这个缺陷的修复提交里改了哪个文件")
+            path, text = names[0], f"同事也改了这个文件 {uuid.uuid4().hex[:6]}\n"
+        elif kind == "related":
+            # 推一个不冲突的提交,改的是方案界面上列出的文件(fix.files):接受前判断「改过方案改的文件」会发现它
+            path, text = defect.fix.files[0].name, f"同事也改了这个文件 {uuid.uuid4().hex[:6]}\n"
+        else:
+            path, text = f"fixmate-demo/colleague-{uuid.uuid4().hex[:6]}.md", "同事做的无关改动\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "c"
+            identity = ["-c", "user.name=同事", "-c", "user.email=colleague@example.com"]
+            for args in (
+                ["git", "clone", "-q", url, str(work)],
+                ["git", "checkout", "-q", main],
+            ):
+                result = await run_command(args, cwd=Path(tmp) if args[1] == "clone" else work, timeout=120)
+                if not result.ok:
+                    raise DomainError(f"{' '.join(args[:3])} 失败:{result.err.strip()[:200]}")
+            target = work / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
+            for args in (
+                ["git", *identity, "add", "-A"],
+                ["git", *identity, "commit", "-q", "-m", f"[同事-{kind}]{path}"],
+                ["git", "push", "-q", "origin", f"HEAD:{main}"],
+            ):
+                result = await run_command(args, cwd=work, timeout=120)
+                if not result.ok:
+                    raise DomainError(f"{' '.join(args[:3])} 失败:{result.err.strip()[:200]}")
+
+    def adjust_on_recheck(self, defect_id: str | None) -> None:
+        """接受前 AI 在最新代码上核对这个缺陷的方案时,调整一次方案(演示「方案被调整,请重新接受」)。"""
+        if self._fixer is None:
+            raise DomainError("当前用的不是假的改代码 AI,这个操作不可用")
+        defect = (
+            self._repo.get_defect(defect_id)
+            if defect_id
+            else next((d for d in self._repo.all_defects() if d.state == "review"), None)
+        )
+        if defect is None:
+            raise NotFound("没有待审核的缺陷")
+        self._fixer.adjust_on_recheck(defect.id)
 
     async def not_code(self, defect_id: str | None = None) -> None:
         """让 AI 判断正在处理的缺陷不是改代码能解决的:转给你确认(暂停,原因 not_code,带 AI 的理由)。"""

@@ -99,9 +99,23 @@ export function StateBadge({ defect }: { defect: Pick<Defect, 'id' | 'state' | '
       <Tag tone="accent" className="bg-success text-white" title="正在接受并发布,点开详情可以查看进度">
         接受中
         {/* 换步骤时用 key 重建这个节点,新文字从下方淡入(开了「减少动态效果」就直接切换) */}
-        <span key={accepting.step} className="motion-safe:animate-step-in font-medium opacity-90" data-testid="accept-step">
-          · {acceptBadgeText(accepting.step)}
+        <span key={accepting.note ?? accepting.step} className="motion-safe:animate-step-in font-medium opacity-90" data-testid="accept-step">
+          · {accepting.note ?? acceptBadgeText(accepting.step)}
         </span>
+      </Tag>
+    )
+  }
+  if (defect.state === 'review' && defect.acceptError?.kind === 'conflict') {
+    return (
+      <Tag tone="bad" title="接受时和 main 上的最新代码冲突,冲突现场在审核目录,要你解决">
+        有冲突
+      </Tag>
+    )
+  }
+  if (defect.state === 'review' && defect.acceptError?.kind === 'adjusted') {
+    return (
+      <Tag tone="warn" title="AI 在最新代码上调整了方案,请重新看一下再接受">
+        方案已调整
       </Tag>
     )
   }

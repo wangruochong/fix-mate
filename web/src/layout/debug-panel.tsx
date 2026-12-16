@@ -29,6 +29,27 @@ export function DebugPanel() {
         <button
           type="button"
           className={btn}
+          onClick={() => void actions.dev.mainMoves('conflict').catch(() => {})}
+        >
+          同事推了冲突的提交
+        </button>
+        <button
+          type="button"
+          className={btn}
+          onClick={() => void actions.dev.mainMoves('related').catch(() => {})}
+        >
+          同事推了相关的提交
+        </button>
+        <button
+          type="button"
+          className={btn}
+          onClick={() => void actions.dev.adjustOnRecheck().catch(() => {})}
+        >
+          接受核对时调整方案
+        </button>
+        <button
+          type="button"
+          className={btn}
           onClick={() => void actions.dev.needsInfo().catch(() => {})}
         >
           让当前缺陷信息不足

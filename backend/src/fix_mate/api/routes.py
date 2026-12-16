@@ -545,6 +545,26 @@ async def dev_not_code(dev: DevDep, body: DevTargetInput | None = None):
     return OK
 
 
+class DevMainMovesInput(BaseModel):
+    id: str | None = None
+    kind: str = "conflict"
+
+
+@dev_router.post("/main-moves")
+async def dev_main_moves(dev: DevDep, body: DevMainMovesInput | None = None):
+    """假装同事在远端 main 上推了新提交(conflict 冲突 / related 相关但不冲突 / unrelated 无关),用来调试接受前阶段。"""
+    body = body or DevMainMovesInput()
+    await dev.main_moves(body.id, body.kind)
+    return OK
+
+
+@dev_router.post("/adjust-on-recheck")
+async def dev_adjust_on_recheck(dev: DevDep, body: DevTargetInput | None = None):
+    """接受前 AI 核对这个缺陷的方案时,调整一次方案。"""
+    dev.adjust_on_recheck(body.id if body else None)
+    return OK
+
+
 @dev_router.post("/needs-info")
 async def dev_needs_info(dev: DevDep, body: DevTargetInput | None = None):
     """让 AI 判断正在处理的缺陷信息不足:@ 创建人等回复(或转给你)。"""

@@ -60,7 +60,7 @@ function ReprocessButton({ defect, compact = false }: { defect: Defect; compact?
 /** 「接受并发布」的悬停说明:接受前要知道会发生什么,以及为什么现在点不了、或者要重试。 */
 function acceptTitle(defect: Defect) {
   if (defect.needsRecheck) return '接受时会先拉取最新 main,并在最新代码上核对这个方案'
-  if (defect.acceptError) return '上次接受没有完成,重试会从失败的那一步继续,已完成的步骤不会重做'
+  if (defect.acceptError && !defect.acceptError.kind) return '上次接受没有完成,重试会从失败的那一步继续,已完成的步骤不会重做'
   return '接受后将 cherry-pick 到 main、push 并通过 Jenkins 打 OTA'
 }
 
@@ -69,13 +69,16 @@ function acceptTitle(defect: Defect) {
  * 它们和右边的「跳过 / 拒绝 / 接受并发布」不是同等的功能(只是辅助查看),所以分在两侧,不混在一起。
  * 两个都打开同一个审核目录(停在这个修复的提交上),只是用不同的应用:git 客户端看 diff,编辑器看整个项目。
  */
-function ReviewLinks({ defectId }: { defectId: string }) {
-  const note = '打开的是 FixMate 专门的审核目录,只用来查看,请不要在里面修改,下次打开时会被覆盖。'
+export function ReviewLinks({ defectId, conflict = false, shortcuts = true }: { defectId: string; conflict?: boolean; shortcuts?: boolean }) {
+  // 冲突现场就放在审核目录里:这时要在里面解决冲突并提交,不能再说「不要修改」
+  const note = conflict
+    ? '冲突现场就在这个审核目录里:请在这里解决冲突并提交(提交信息已预填好),然后回来点「我已解决并提交」。'
+    : '打开的是 FixMate 专门的审核目录,只用来查看,请不要在里面修改,下次打开时会被覆盖。'
   return (
     <>
       <OpenButton
         label="去审核"
-        shortcut="openReview"
+        shortcut={shortcuts ? 'openReview' : undefined}
         icon={ExternalLink}
         title="用你设置的 git 客户端查看这次修复的改动"
         run={() => actions.openReview(defectId)}
@@ -84,7 +87,7 @@ function ReviewLinks({ defectId }: { defectId: string }) {
       />
       <OpenButton
         label="在编辑器中打开"
-        shortcut="openEditor"
+        shortcut={shortcuts ? 'openEditor' : undefined}
         icon={Code2}
         title="用你设置的代码编辑器打开整个项目,看完整的上下文"
         run={() => actions.openEditor(defectId)}
@@ -131,11 +134,12 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
 
   switch (defect.state) {
     case 'review': {
+      const conflict = defect.acceptError?.kind === 'conflict' && !accepting // 有没解决的冲突:接受按钮不可用,要先解决
       return (
         <Bar
           left={
             <>
-              <ReviewLinks defectId={id} />
+              <ReviewLinks defectId={id} conflict={conflict} />
               {/* 待审核的底部栏已经很挤,只放图标 */}
               <ReprocessButton defect={defect} compact />
             </>
@@ -153,11 +157,12 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
             variant="good"
             size="lg"
             data-shortcut="accept"
-            title={accepting ? '接受正在后台进行,点开查看进度' : acceptTitle(defect)}
+            disabled={conflict}
+            title={accepting ? '接受正在后台进行,点开查看进度' : conflict ? '有没解决的冲突:请在审核目录解决并提交,再点「我已解决并提交」' : acceptTitle(defect)}
             onClick={() => openDialog({ kind: 'accept', defectId: id })}
           >
             {accepting ? <Spinner className="size-4" /> : <Check />}
-            {accepting ? '查看接受进度' : defect.acceptError ? '重试接受' : '接受并发布'}
+            {accepting ? '查看接受进度' : defect.acceptError && !defect.acceptError.kind ? '重试接受' : '接受并发布'}
           </Button>
         </Bar>
       )

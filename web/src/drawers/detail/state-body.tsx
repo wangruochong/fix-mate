@@ -1,4 +1,5 @@
-import { AlertTriangle, Check, Clock, Flame, MessageCircleQuestion, Pause, RefreshCw, SkipForward, X } from 'lucide-react'
+import { AlertTriangle, Check, Clock, Flame, GitMerge, MessageCircleQuestion, Pause, RefreshCw, SkipForward, Sparkles, X } from 'lucide-react'
+import { actions } from '@/api/actions'
 import { useSetup } from '@/api/queries'
 import { Card, CardTitle, Mono, Note, Spinner } from '@/components/common/feedback'
 import { Rich } from '@/components/common/rich'
@@ -14,6 +15,7 @@ import { cn } from 'cn'
 import { useAccepting } from '@/lib/use-accepting'
 import { useUi } from '@/store/ui'
 import type { Defect, WaitInfo } from '@/types/defect'
+import { ReviewLinks } from './action-bar'
 import { FixCards } from './fix-cards'
 
 const SKELETON = 'my-2 h-3 animate-shimmer rounded-sm bg-[linear-gradient(90deg,var(--subtle),var(--panel-2),var(--subtle))] bg-[length:200%_100%]'
@@ -33,10 +35,12 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
         <>
           {accepting && (
             <Card tone="good">
-              <CardTitle icon={Spinner} sub={`第 ${Math.min(accepting.step + 1, 7)} / 7 步`}>
+              <CardTitle icon={Spinner} sub={accepting.note ? '接受前' : `第 ${Math.min(accepting.step + 1, 7)} / 7 步`}>
                 正在接受并发布
               </CardTitle>
-              <p className="opacity-90">{ACCEPT_STEP_NAMES[Math.min(accepting.step, 6)]}…… 过程在后台进行,你可以继续做别的。</p>
+              <p className="opacity-90">
+                {accepting.note ?? `${ACCEPT_STEP_NAMES[Math.min(accepting.step, 6)]}……`} 过程在后台进行,你可以继续做别的。
+              </p>
               <div>
                 <Button size="sm" variant="outline" onClick={() => openDialog({ kind: 'accept', defectId: defect.id })}>
                   查看进度
@@ -44,7 +48,15 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
               </div>
             </Card>
           )}
-          {defect.acceptError && (
+          {defect.acceptError?.kind === 'conflict' && !accepting && <ConflictCard defect={defect} />}
+          {defect.acceptError?.kind === 'adjusted' && (
+            <Card tone="info">
+              <CardTitle icon={Sparkles}>方案已根据最新代码调整</CardTitle>
+              <p className="opacity-90">{defect.acceptError.message}</p>
+              {defect.fix?.adjusted && <Note>AI 的说明:{defect.fix.adjusted}</Note>}
+            </Card>
+          )}
+          {defect.acceptError && !defect.acceptError.kind && (
             <Card tone="warn">
               <CardTitle icon={AlertTriangle}>
                 {defect.acceptError.step < 0
@@ -194,6 +206,37 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
       )
     }
   }
+}
+
+/**
+ * 接受时和 main 上的最新代码冲突:冲突现场已经放在审核目录里(没有提交,冲突标记留在文件中)。
+ * 用户在里面解决并提交,点「我已解决并提交」,FixMate 校验后替他推到远端,再接着打包。
+ */
+function ConflictCard({ defect }: { defect: Defect }) {
+  const error = defect.acceptError!
+  return (
+    <Card tone="warn" id="conflict-card">
+      <CardTitle icon={GitMerge}>和 main 上的最新代码冲突,需要你解决</CardTitle>
+      <p className="opacity-90">{error.message}</p>
+      {error.files.length > 0 && (
+        <ul className="mt-2 flex flex-wrap gap-1.5">
+          {error.files.map((f) => (
+            <li key={f}>
+              <Mono>{f}</Mono>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="mt-3 flex flex-wrap items-center gap-2.5">
+        <ReviewLinks defectId={defect.id} conflict shortcuts={false} />
+        <Button size="sm" data-testid="conflict-resolved" onClick={() => void actions.conflictResolved(defect.id).catch(() => {})}>
+          <Check />
+          我已解决并提交
+        </Button>
+      </div>
+      <Note>不想自己解决,也可以点底部的「重新处理」,让 AI 基于最新代码重做一遍。</Note>
+    </Card>
+  )
 }
 
 /** main 上有相关改动:只是提示,不用用户做任何事。接受时会先拉最新 main,冲突转给用户,有相关改动时让 AI 在最新代码上核对。 */
