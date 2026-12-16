@@ -6,6 +6,7 @@ from fix_mate.domain.models import (
     Accepted,
     BoldSegment,
     CachedConclusion,
+    CheckResult,
     CodeSegment,
     Defect,
     DiffLine,
@@ -85,6 +86,14 @@ def _raw_seed_defects() -> list[Defect]:
                     ],
                 ),
                 branch="fixmate/BUG-2481",
+                checks=[
+                    CheckResult(name="coffee 语法", status="ok", detail="改动的 2 个 coffee 文件都能编译"),
+                    CheckResult(
+                        name="项目自带检查",
+                        status="warn",
+                        detail="client/game/login/LoginView.coffee 第 41 行在if判断中使用了=号,容易导致错误赋值",
+                    ),
+                ],
                 commit="e4b7a90",
                 judge="问题定位明确:链接的点击回调只更新了本地状态,没有触发路由跳转,属于可通过修改代码解决的确定性问题。",
                 summary=[

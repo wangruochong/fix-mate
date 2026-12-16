@@ -132,6 +132,21 @@ class CodeFixerError(Exception):
         self.transient = transient
 
 
+@dataclass(frozen=True)
+class CheckItem:
+    """一项自动检查的结果。status:ok 通过、warn 有提示不拦截、fail 有错误、skipped 没能检查。"""
+
+    name: str
+    status: str
+    detail: str = ""
+
+
+class CodeChecker(Protocol):
+    async def check(self, workdir: Path, base_commit: str) -> list[CheckItem]:
+        """检查工作目录里相对 base_commit 改动的文件(轻量:语法、项目自带的检查,不是构建和测试)。
+        没有相关改动就返回空列表。不抛出:检查本身出问题时返回一项 skipped。"""
+
+
 class CodeFixer(Protocol):
     async def assess(
         self,
@@ -166,8 +181,10 @@ class CodeFixer(Protocol):
         notes: Sequence[NoteView] = (),
         media: SourceMedia | None = None,
         assessment: str = "",
+        problems: str = "",
     ) -> FixReport:
         """在 workdir 里修改代码。comments、notes、media 同 assess。assessment 是判断阶段对这个缺陷的分析(理由),
+        problems 不为空表示这是**修检查发现的问题**:接着上次的会话,只修这些问题,不要动别的。
         修复是另一个会话,不给的话它得重新摸索,两个阶段还可能给出不同的方案。
 
         session_id 不为空表示接着上次的对话继续;拿到新会话的 id 时要立刻调用 on_session,

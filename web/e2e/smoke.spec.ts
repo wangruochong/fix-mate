@@ -497,6 +497,14 @@ test('AI 判断不是代码问题:不自动跳过,转到「需要你处理」,�
   await expect(page.getByRole('button', { name: '重新处理' })).toBeVisible()
 })
 
+test('待审核的方案上显示自动检查的结果:语法通过,项目自带检查有提示', async ({ page }) => {
+  await row(page, '登录页点击「忘记密码」无响应').click()
+  await expect(page.getByText('自动检查')).toBeVisible()
+  await expect(page.getByText('改动的 2 个 coffee 文件都能编译')).toBeVisible()
+  await expect(page.getByText('在if判断中使用了=号')).toBeVisible()
+  await expect(page.getByText('不是构建和测试')).toBeVisible() // 一直写明范围,免得被当成测过了
+})
+
 test('提示框:在左下角、有关闭按钮;点关闭只关闭,不会打开缺陷详情', async ({ page }) => {
   await row(page, '夜间模式下图表坐标轴标签看不清').getByRole('button', { name: '置顶', exact: true }).click()
   const toast = page.getByRole('status').filter({ hasText: '已置顶' })

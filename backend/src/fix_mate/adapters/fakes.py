@@ -131,6 +131,7 @@ class FakeCodeFixer:
         notes: Sequence[NoteView] = (),
         media: SourceMedia | None = None,
         assessment: str = "",
+        problems: str = "",
     ) -> FixReport:
         session_id = session_id or f"fake-{uuid.uuid4().hex[:8]}"
         on_session(session_id)

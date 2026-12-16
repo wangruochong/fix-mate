@@ -1,10 +1,10 @@
-import { AlertTriangle, ChevronRight, File, GitBranch, Layers, RefreshCw, Route, Sparkles } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ChevronRight, File, GitBranch, Layers, MinusCircle, RefreshCw, Route, ShieldCheck, Sparkles, XCircle } from 'lucide-react'
 import { useState } from 'react'
 import { cn } from 'cn'
 import { Card, CardTitle, Mono } from '@/components/common/feedback'
 import { Rich } from '@/components/common/rich'
 import { Tag } from '@/components/common/tag'
-import type { Fix, FixFile, Repro } from '@/types/defect'
+import type { CheckResult, Fix, FixFile, Repro } from '@/types/defect'
 
 const chip = 'inline-flex h-7 items-center gap-1.5 rounded-md bg-subtle px-2.5 text-[12.5px] text-muted-foreground'
 
@@ -46,6 +46,42 @@ function ReproCard({ repro }: { repro: Repro }) {
           没能从代码推断出复现路径。{repro.note}
         </p>
       )}
+    </Card>
+  )
+}
+
+const CHECK_ICON = {
+  ok: <CheckCircle2 className="mt-0.5 size-4 flex-none text-success" />,
+  warn: <AlertTriangle className="mt-0.5 size-4 flex-none text-warning" />,
+  fail: <XCircle className="mt-0.5 size-4 flex-none text-danger" />,
+  skipped: <MinusCircle className="mt-0.5 size-4 flex-none text-faint" />,
+} as const
+
+/**
+ * 自动检查:修复生成后 FixMate 做的轻量检查(coffee 语法、项目自带检查)。不是构建和测试,所以标题旁一直写明范围。
+ * 有错误时用琥珀色卡片:AI 已经被要求修过一次,还在的就是要你重点看的地方。
+ */
+function ChecksCard({ checks }: { checks: CheckResult[] }) {
+  const failed = checks.some((c) => c.status === 'fail')
+  const warned = checks.some((c) => c.status === 'warn')
+  return (
+    <Card tone={failed ? 'warn' : 'default'}>
+      <CardTitle icon={ShieldCheck}>
+        自动检查
+        <Tag tone={failed ? 'bad' : warned ? 'warn' : 'good'}>{failed ? '有错误' : warned ? '有提示' : '通过'}</Tag>
+      </CardTitle>
+      <ul className="flex flex-col gap-2">
+        {checks.map((c) => (
+          <li key={c.name} className="flex gap-2">
+            {CHECK_ICON[c.status]}
+            <div className="min-w-0">
+              <b>{c.name}</b>
+              <p className="whitespace-pre-wrap text-[13px] opacity-90">{c.detail}</p>
+            </div>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-2 text-xs text-muted-foreground">只是语法和项目自带的轻量检查,不是构建和测试,请审核时自己验证。</p>
     </Card>
   )
 }
@@ -92,6 +128,8 @@ export function FixCards({ fix }: { fix: Fix }) {
           <FileDiff key={f.name} file={f} defaultOpen={i === 0} />
         ))}
       </Card>
+
+      {fix.checks && fix.checks.length > 0 && <ChecksCard checks={fix.checks} />}
 
       {fix.recheck && (
         <Card tone="info">

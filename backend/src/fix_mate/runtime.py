@@ -18,6 +18,7 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass
 
 from fix_mate.adapters.claude import ClaudeCodeFixer
+from fix_mate.adapters.code_checks import CoffeeChecker
 from fix_mate.adapters.desktop_notify import DesktopNotifier
 from fix_mate.adapters.fakes import DevFakes, FakeCodeFixer, FakeFeishu, FakeJenkins
 from fix_mate.adapters.feishu import FeishuProject
@@ -414,6 +415,7 @@ class Runtime:
             fetch_comments=feishu.fetch_comments,  # AI 处理缺陷时实时读取飞书上的评论
             note_views=self._note_views,  # 处理人的补充(文字和图片路径)也交给 AI
             source_media=lambda defect: feishu.fetch_media(defect.id),  # 飞书里的图片(下载到本机)和视频名
+            checker=CoffeeChecker(self._startup.data_dir / "tools"),  # 改完代码后的轻量检查(coffee 语法等)
         )
 
         accepter = GraphAccepter(

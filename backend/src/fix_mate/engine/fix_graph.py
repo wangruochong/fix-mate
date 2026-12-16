@@ -1,16 +1,17 @@
 """修复图:AI 修复一个缺陷的完整流程。
 
-    START ─▶ assess ──可修复──▶ prepare_workspace ─▶ write_code ─▶ collect_result ─▶ END
+    START ─▶ assess ──可修复──▶ prepare_workspace ─▶ write_code ─▶ check_code ─▶ collect_result ─▶ END
       │         │                       ▲
       │         ├──信息不足──▶ END       │   (信息不足:交给调度去 @ 创建人等回复)
       │         └──不可修复──▶ END       │
       └───已经判断过可修复(恢复时)───────┘
 
-四个节点,每个只做一件事:
+五个节点,每个只做一件事:
 
     assess             AI 只读地看代码,判断能修、信息不足还是不可修复,并推断复现路径  (界面第 1 步)
     prepare_workspace  创建这个缺陷专用的 git 工作目录和分支                       (界面第 2 步)
     write_code         Claude Code 在工作目录里改代码                              (界面第 3 步)
+    check_code         对改动的文件做轻量检查(coffee 语法、项目自带检查);有错误就让 AI 修一次  (界面第 3 步)
     collect_result     把所有改动整理成一个提交,删除工作目录,只留分支            (界面第 3 步)
 
 ## 暂停和恢复
@@ -50,6 +51,8 @@ from fix_mate.adapters.git import GitError
 from fix_mate.domain.models import Defect, DefectComment, RichSegment, RichText, SourceMediaInfo
 from fix_mate.engine.external import (
     Assessment,
+    CheckItem,
+    CodeChecker,
     CodeFixer,
     CodeFixerError,
     FixReport,
@@ -63,7 +66,7 @@ from fix_mate.engine.external import (
 log = logging.getLogger(__name__)
 
 #: 每个节点在界面上对应第几步(从 0 开始)。collect_result 在界面上仍算「改代码」这一步。
-STEP_OF_NODE = {"assess": 0, "prepare_workspace": 1, "write_code": 2, "collect_result": 2}
+STEP_OF_NODE = {"assess": 0, "prepare_workspace": 1, "write_code": 2, "check_code": 2, "collect_result": 2}
 
 # RichText 存进检查点时转成纯 JSON,读出来再还原
 _RICH = TypeAdapter(RichText)
@@ -109,6 +112,8 @@ class FixState(TypedDict, total=False):
     # write_code 的产出
     summary: list
     conclusion: list
+    # check_code 的产出:自动检查的结果(CheckItem 转成的 JSON 列表),AI 修过一次错误之后的最终结果
+    checks: list
     # collect_result 的产出
     commit: str
 
@@ -131,7 +136,10 @@ class FixNodes:
         mark_notes_used: Callable[[str, list[str]], None] | None = None,
         source_media: Callable[[Defect], Awaitable[SourceMedia]] | None = None,
         on_source_media: Callable[[str, SourceMediaInfo], None] | None = None,
+        checker: CodeChecker | None = None,
     ):
+        #: 改完代码后的轻量检查。没有就不检查
+        self._checker = checker
         #: 取飞书缺陷里的图片和视频(图片已下载到本机)。没有就不带;取到之后汇报摘要,界面据此显示一行说明
         self._source_media = source_media
         self._on_source_media = on_source_media or (lambda _id, _info: None)
@@ -318,6 +326,58 @@ class FixNodes:
             raise PauseRequested
         return {"summary": rich_list_to_json(report.summary), "conclusion": rich_to_json(report.conclusion)}
 
+    async def check_code(self, state: FixState) -> FixState:
+        """AI 改完后做轻量检查。有**错误**(语法编译不过)就让 AI 接着上次的会话修一次,再检查一遍;
+        还有就留着,让用户在方案上看到。**警告**只提示,不拦截。
+
+        检查本身出问题只会得到「没有检查」,不会让修复失败。重跑:重新检查一遍,有错误还会让 AI 修(最多一次)。
+        """
+        if self._checker is None:
+            return {"checks": []}
+        self._stop_if_pause_requested()
+        defect = self._load_defect(state["defect_id"])
+        workdir, base = Path(state["workdir"]), state["base_commit"]
+        items = await self._checker.check(workdir, base)
+        errors = [i for i in items if i.status == "fail"]
+        if errors:
+            log.info("%s 的修复没通过检查,让 AI 修一次:%s", defect.id, "; ".join(i.detail for i in errors)[:300])
+            problems = "\n\n".join(f"【{i.name}】\n{i.detail}" for i in errors)
+            notes = self._notes(defect)
+            comments, _ = await self._comments(defect.id)
+            media, _ = await self._media(defect)
+            self._stop_if_pause_requested()
+            session_id = self._sessions.get(defect.id)
+            try:
+                report = await self._billed(
+                    self._fixer.fix(
+                        defect,
+                        workdir,
+                        session_id=session_id,
+                        on_session=lambda new_id: self._sessions.save(defect.id, new_id),
+                        interrupt=self._pause,
+                        comments=comments,
+                        notes=notes,
+                        media=media,
+                        assessment=state.get("reason", ""),
+                        problems=problems,
+                    ),
+                    defect.id,
+                    session_id is not None,
+                )
+            except CodeFixerError as e:  # 让 AI 修检查发现的问题失败,不该连累已经做好的修复:带着错误让用户看
+                log.warning("%s 让 AI 修检查发现的问题时失败:%s", defect.id, e)
+                return {"checks": _checks_to_json(items)}
+            if report.interrupted:
+                raise PauseRequested
+            items = await self._checker.check(workdir, base)
+            items = [
+                CheckItem(i.name, i.status, i.detail + "\n(AI 已根据第一次检查的错误修改过一次)")
+                if i.status == "ok" and i.name in {e.name for e in errors}
+                else i
+                for i in items
+            ]
+        return {"checks": _checks_to_json(items)}
+
     async def collect_result(self, state: FixState) -> FixState:
         """把所有改动压成一个提交,删除工作目录。
 
@@ -327,6 +387,10 @@ class FixNodes:
         defect = self._load_defect(state["defect_id"])
         finished = await self._workspace.finish(defect.id, f"fix: {defect.id} {defect.title}")
         return {"commit": finished.commit, "base_commit": finished.base_commit}
+
+
+def _checks_to_json(items: list[CheckItem]) -> list:
+    return [{"name": i.name, "status": i.status, "detail": i.detail} for i in items]
 
 
 def route_at_start(state: FixState) -> str:
@@ -345,11 +409,13 @@ def build_fix_graph(nodes: FixNodes, checkpointer: BaseCheckpointSaver) -> Compi
     graph.add_node("assess", nodes.assess)
     graph.add_node("prepare_workspace", nodes.prepare_workspace)
     graph.add_node("write_code", nodes.write_code)
+    graph.add_node("check_code", nodes.check_code)
     graph.add_node("collect_result", nodes.collect_result)
 
     graph.add_conditional_edges(START, route_at_start, ["assess", "prepare_workspace"])
     graph.add_conditional_edges("assess", route_after_assess, ["prepare_workspace", END])
     graph.add_edge("prepare_workspace", "write_code")
-    graph.add_edge("write_code", "collect_result")
+    graph.add_edge("write_code", "check_code")
+    graph.add_edge("check_code", "collect_result")
     graph.add_edge("collect_result", END)
     return graph.compile(checkpointer=checkpointer)

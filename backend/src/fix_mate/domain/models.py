@@ -86,6 +86,18 @@ class Repro(ApiModel):
     note: str | None = None
 
 
+CheckStatus = Literal["ok", "warn", "fail", "skipped"]
+
+
+class CheckResult(ApiModel):
+    """修复生成后自动做的一项代码检查的结果(语法能不能编译、项目自带的检查)。不是构建和测试。"""
+
+    name: str
+    #: ok 通过;warn 有提示但不拦截;fail 有错误(AI 已经被要求修过一次,还在就留给用户看);skipped 没能检查(工具没装好等)
+    status: CheckStatus
+    detail: str = ""
+
+
 class Fix(ApiModel):
     """AI 生成的修复方案。"""
 
@@ -101,6 +113,8 @@ class Fix(ApiModel):
     conflicts: list[FixConflict]
     #: 复核后写入的结果说明
     recheck: str | None = None
+    #: 生成后的自动检查结果。旧数据没有,按空处理(界面不显示)
+    checks: list[CheckResult] = []
 
 
 class DefectComment(ApiModel):

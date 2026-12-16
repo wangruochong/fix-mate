@@ -98,7 +98,7 @@ async def test_a_fixable_defect_runs_through_all_steps_and_ends_with_a_single_co
     result = await rec.wait_finished()
 
     assert isinstance(result, Fixed)
-    assert rec.steps == [0, 1, 2, 2]  # 判断、建分支、改代码、整理(界面上仍是改代码)
+    assert rec.steps == [0, 1, 2, 2, 2]  # 判断、建分支、改代码、检查、整理(界面上后三个都是改代码)
     fix = result.fix
     assert fix.branch == "fixmate/BUG-1" and fix.confidence == 90
     assert [f.name for f in fix.files] == [demo_name(sessions)] and fix.files[0].additions == 3
@@ -113,7 +113,7 @@ async def test_an_unfixable_defect_is_skipped_without_creating_a_branch(repos):
     runner.start(RunRef("SUG-1", 1), DEFECTS["SUG-1"], False, rec)
     result = await rec.wait_finished()
 
-    assert isinstance(result, Skipped) and "已自动跳过" in result.reason
+    assert isinstance(result, Skipped) and result.reason  # 理由原文,调度器转给用户确认,不写「已自动跳过」
     assert rec.steps == [0]
     assert run(repos.clone, "branch", "--list", "fixmate/*") == ""
 
@@ -690,3 +690,73 @@ class TestReevaluate:
         assert await runner.reset("BUG-1") is True
         assert not worktree_dir(repos).exists()
         assert "half.txt" in run(repos.clone, "show", "--stat", "--format=", "fixmate/BUG-1")  # 改动存进了临时提交
+
+
+class ScriptedChecker:
+    """按顺序给出每次检查的结果。"""
+
+    def __init__(self, *rounds):
+        self.rounds = list(rounds)
+        self.calls = 0
+
+    async def check(self, workdir, base_commit):
+        self.calls += 1
+        return self.rounds.pop(0) if len(self.rounds) > 1 else self.rounds[0]
+
+
+class ProblemsRecordingFixer(FakeCodeFixer):
+    def __init__(self):
+        super().__init__(delay=0.01)
+        self.problems: list[str] = []
+
+    async def fix(self, *args, problems="", **kw):
+        self.problems.append(problems)
+        return await super().fix(*args, problems=problems, **kw)
+
+
+async def test_the_check_results_end_up_on_the_fix(repos):
+    from fix_mate.engine.external import CheckItem
+
+    checker = ScriptedChecker(
+        [CheckItem("coffee 语法", "ok", "都能编译"), CheckItem("项目自带检查", "warn", "第 4 行")]
+    )
+    rec, runner = Recorder(), make_runner(repos, checker=checker)
+    runner.start(RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, rec)
+    result = await rec.wait_finished()
+    assert [(c.name, c.status) for c in result.fix.checks] == [("coffee 语法", "ok"), ("项目自带检查", "warn")]
+    assert checker.calls == 1  # 只有警告:不让 AI 再修
+
+
+async def test_a_syntax_error_makes_the_ai_fix_it_once_and_the_final_result_is_kept(repos):
+    from fix_mate.engine.external import CheckItem
+
+    checker = ScriptedChecker(
+        [CheckItem("coffee 语法", "fail", "A.coffee:1:5: error: missing )")],
+        [CheckItem("coffee 语法", "ok", "都能编译")],
+    )
+    fixer = ProblemsRecordingFixer()
+    rec, runner = Recorder(), make_runner(repos, fixer=fixer, checker=checker)
+    runner.start(RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, rec)
+    result = await rec.wait_finished()
+    assert fixer.problems[0] == "" and "missing )" in fixer.problems[1]  # 第二次调用是修检查发现的错误
+    assert checker.calls == 2
+    [check] = result.fix.checks
+    assert check.status == "ok" and "AI 已根据第一次检查的错误修改过一次" in check.detail
+
+
+async def test_an_error_that_is_still_there_after_one_fix_is_left_for_the_user_and_no_third_try(repos):
+    from fix_mate.engine.external import CheckItem
+
+    still = [CheckItem("coffee 语法", "fail", "A.coffee:1:5: error")]
+    checker, fixer = ScriptedChecker(still), ProblemsRecordingFixer()
+    rec, runner = Recorder(), make_runner(repos, fixer=fixer, checker=checker)
+    runner.start(RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, rec)
+    result = await rec.wait_finished()
+    assert isinstance(result, Fixed) and result.fix.checks[0].status == "fail"  # 仍然出方案,让用户看到
+    assert len(fixer.problems) == 2 and checker.calls == 2
+
+
+async def test_without_a_checker_the_fix_simply_has_no_checks(repos):
+    rec, runner = Recorder(), make_runner(repos)
+    runner.start(RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, rec)
+    assert (await rec.wait_finished()).fix.checks == []

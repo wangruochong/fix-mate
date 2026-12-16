@@ -25,8 +25,8 @@ from pathlib import Path
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
-from fix_mate.domain.models import Defect, DefectComment, Fix, Repro
-from fix_mate.engine.external import CodeFixer, NoteView, SessionStore, SourceMedia, Workspace
+from fix_mate.domain.models import CheckResult, Defect, DefectComment, Fix, Repro
+from fix_mate.engine.external import CodeChecker, CodeFixer, NoteView, SessionStore, SourceMedia, Workspace
 from fix_mate.engine.fix_graph import (
     STEP_OF_NODE,
     FixNodes,
@@ -64,7 +64,10 @@ class GraphRunner:
         fetch_comments: Callable[[str], Awaitable[list[DefectComment]]] | None = None,
         note_views: Callable[[Defect], list[NoteView]] | None = None,
         source_media: Callable[[Defect], Awaitable[SourceMedia]] | None = None,
+        checker: CodeChecker | None = None,
     ):
+        #: 改完代码后的轻量检查(语法等)。没有就不检查
+        self._checker = checker
         #: 实时取飞书缺陷里的图片和视频(图片下载到本机),交给 AI 参考。没有就不带
         self._source_media = source_media
         #: 把缺陷上的补充信息转成交给 AI 的样子(图片换成本机路径)。没有就不带补充
@@ -156,6 +159,7 @@ class GraphRunner:
             mark_notes_used=lambda _, note_ids: observer.notes_used(run, note_ids),
             source_media=self._source_media,
             on_source_media=lambda _, info: observer.source_media_read(run, info),
+            checker=self._checker,
         )
         graph = build_fix_graph(nodes, self._checkpointer)
         config = {"configurable": {"thread_id": run.defect_id}}
@@ -188,7 +192,7 @@ class GraphRunner:
         if final["verdict"] == "needs_info":
             return NeedsInfo(questions=list(final.get("questions") or []), repro=repro)
         if final["verdict"] != "fixable":
-            return Skipped(f"AI 判断:{final['judge']}已自动跳过。如需处理请手动调整。")
+            return Skipped(str(final["judge"]))  # 理由原文:调度器会把它转给用户确认,写在缺陷上
         fix = Fix(
             confidence=final["confidence"],
             repro=repro,
@@ -199,6 +203,7 @@ class GraphRunner:
             conclusion=rich_from_json(final["conclusion"]),
             files=await self._workspace.diff(final["base_commit"], final["commit"]),
             conflicts=[],
+            checks=[CheckResult.model_validate(c) for c in final.get("checks") or []],
         )
         return Fixed(fix=fix, base_commit=final["base_commit"])
 

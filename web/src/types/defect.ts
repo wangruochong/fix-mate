@@ -49,6 +49,13 @@ export interface Repro {
 }
 
 /** AI 生成的修复方案。 */
+/** 修复生成后自动做的一项检查。ok 通过;warn 有提示不拦截;fail 有错误(AI 已修过一次还在);skipped 没能检查 */
+export interface CheckResult {
+  name: string
+  status: 'ok' | 'warn' | 'fail' | 'skipped'
+  detail: string
+}
+
 export interface Fix {
   confidence: number
   /** 复现路径(推断)。没有这个字段表示旧数据或 AI 没给 */
@@ -62,6 +69,8 @@ export interface Fix {
   conflicts: FixConflict[]
   /** 复核后写入的结果说明 */
   recheck?: string
+  /** 生成后的自动检查结果。为空(没有改 coffee 文件、旧数据)时界面不显示 */
+  checks: CheckResult[]
 }
 
 /** 修复时缓存的结论摘要,复核时使用。 */

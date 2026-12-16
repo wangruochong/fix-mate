@@ -181,6 +181,7 @@ class ClaudeCodeFixer:
         notes: Sequence[NoteView] = (),
         media: SourceMedia | None = None,
         assessment: str = "",
+        problems: str = "",
     ) -> FixReport:
         options = self._options(
             workdir,
@@ -193,11 +194,12 @@ class ClaudeCodeFixer:
             resume=session_id,
             read_roots=_read_roots(notes, media),
         )
-        prompt = (
-            resume_prompt(comments, notes, media, assessment)
-            if session_id
-            else fix_prompt(defect, comments, notes, media, assessment)
-        )
+        if problems and session_id:
+            prompt = problems_prompt(problems)
+        elif session_id:
+            prompt = resume_prompt(comments, notes, media, assessment)
+        else:
+            prompt = fix_prompt(defect, comments, notes, media, assessment)
         result, interrupted = await self._converse(options, prompt, interrupt=interrupt, on_session=on_session)
         if interrupted:  # 是我们自己要求停下的,不是失败;已经做的修改在目录里,会话号已保存
             return FixReport(
@@ -629,6 +631,16 @@ def fix_prompt(
 
 
 RESUME_PROMPT = "上次的修复被暂停了。先查看工作目录里已经做了哪些修改,然后接着完成;如果已经完成,直接给出总结。"
+
+
+def problems_prompt(problems: str) -> str:
+    """修复做完后,自动检查发现了错误:让 AI 接着上次的会话,只修这些错误。"""
+    return (
+        "你上次的修改做完之后,FixMate 自动检查了一遍,发现了下面的错误:\n\n"
+        f"{problems}\n\n"
+        "请只修复这些错误(通常是你刚改的地方语法写错了),不要改动别的,也不要推倒重来。"
+        "修好之后,像之前一样给出修复的总结。"
+    )
 
 
 def resume_prompt(
