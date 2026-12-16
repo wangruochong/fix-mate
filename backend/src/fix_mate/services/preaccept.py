@@ -130,7 +130,8 @@ class PreAcceptResult:
 def identifiers(fix: Fix) -> list[str]:
     """方案改动里出现的、有区分度的标识符(函数名、变量名、事件名),拿去 main 的新改动里找同名的。
 
-    只取有区分度的:带大写字母、下划线或数字的,或者足够长的;太常见的词不要。越靠前的(先出现的)越优先。
+    只取有区分度的:驼峰(中间有大写字母)、带下划线或数字的,或者很长的(12 个字符以上)。
+    `controller` 这类普通英文单词会让几乎每个提交都命中,不要。越靠前(先出现)的越优先。
     """
     seen: dict[str, None] = {}
     for f in fix.files:
@@ -140,7 +141,12 @@ def identifiers(fix: Fix) -> list[str]:
             for word in _IDENT.findall(line.text):
                 if word.lower() in _COMMON or word in seen:
                     continue
-                if any(c.isupper() for c in word) or "_" in word or any(c.isdigit() for c in word) or len(word) >= 8:
+                if (
+                    any(c.isupper() for c in word[1:])
+                    or "_" in word
+                    or any(c.isdigit() for c in word)
+                    or len(word) >= 12
+                ):
                     seen[word] = None
     return list(seen)[:MAX_IDENTIFIERS]
 

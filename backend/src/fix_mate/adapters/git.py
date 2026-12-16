@@ -23,6 +23,9 @@ from fix_mate.domain.models import FixFile
 from fix_mate.engine.diffs import parse_diff
 from fix_mate.engine.external import FinishedBranch, PreparedBranch
 
+#: 符号重叠最多看多少个命中的文件(热点名字可能出现在几百个文件里,全列出来没有意义)
+MAX_SYMBOL_FILES = 15
+
 #: 缺陷编号只允许字母、数字和连字符。它会被拼进分支名和目录名,必须严格校验,防止路径穿越或参数注入
 _DEFECT_ID = re.compile(r"[A-Za-z]+-\d+")
 
@@ -354,18 +357,42 @@ class GitWorkspace:
         """基线之后 origin/main 上,改动里出现了这些标识符的提交,返回(短提交号, 标题),新的在前。
 
         用来发现「改动位置不重叠、但逻辑上相关」的情况:别人动了这个修复用到的函数或事件名。
-        `git log -G` 只看改动的行,不看整个文件,所以只有真的改到这些名字才会命中。
+        做法:取基线到 main 最新的**一份合并的 diff**(只有增删的行),在里面找这些名字,再查改到这些文件的提交。
+        不用 `git log -G`:它对每个提交各算一次 diff,在 7 万个文件的真实仓库上 156 个提交要 27 秒,
+        而一份合并的 diff 只要 0.3 秒。代价是标出的提交是「改过含这些名字的文件」的提交,不一定每个都改到了这个名字。
         """
         names = [i for i in identifiers if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", i)][:40]
         if not names:
             return []
-        pattern = "(^|[^A-Za-z0-9_])(" + "|".join(names) + ")([^A-Za-z0-9_]|$)"
+        pattern = re.compile("(?:^|[^A-Za-z0-9_])(?:" + "|".join(names) + ")(?:[^A-Za-z0-9_]|$)")
+        tip = f"{self._remote}/{self._main}"
         async with self._lock:
-            out = await self._git(
-                "log", "--no-merges", "-E", f"-G{pattern}", "--format=%h%x09%s", f"{base}..{self._remote}/{self._main}",
+            diff = await self._git(
+                "-c", "core.quotepath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", base, tip,
                 check=False,
             )  # fmt: skip
-        return [tuple(line.split("\t", 1)) for line in out.splitlines() if "\t" in line]  # type: ignore[misc]
+            files: list[str] = []
+            current = ""
+            for line in diff.splitlines():
+                if line.startswith("+++ "):
+                    current = line[4:].removeprefix("b/") if line != "+++ /dev/null" else ""
+                elif current and line[:1] in "+-" and not line.startswith("---") and pattern.search(line[1:]):
+                    if current not in files:
+                        files.append(current)
+                    current = ""  # 这个文件已经命中,不用再往下看它的其它行
+                    if len(files) >= MAX_SYMBOL_FILES:
+                        break
+            found: dict[str, str] = {}
+            for name in files:
+                out = await self._git(
+                    "-c", "core.quotepath=false", "--literal-pathspecs", "log", "--no-merges", "-n", "3",
+                    "--format=%h%x09%s", f"{base}..{tip}", "--", name, check=False,
+                )  # fmt: skip
+                for entry in out.splitlines():
+                    short, _, subject = entry.partition("\t")
+                    if short:
+                        found.setdefault(short, subject)
+        return list(found.items())
 
     async def review_targets(self, defect_id: str, *, limit: int = 20) -> list["ReviewTarget"]:
         """这个缺陷的修复改了哪些文件(不含只删除的文件),以及每个文件里第一处改动在第几行,按 diff 里的顺序。
