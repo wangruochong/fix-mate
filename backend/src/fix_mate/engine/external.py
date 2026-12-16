@@ -182,9 +182,12 @@ class CodeFixer(Protocol):
         media: SourceMedia | None = None,
         assessment: str = "",
         problems: str = "",
+        recheck: str = "",
     ) -> FixReport:
         """在 workdir 里修改代码。comments、notes、media 同 assess。assessment 是判断阶段对这个缺陷的分析(理由),
         problems 不为空表示这是**修检查发现的问题**:接着上次的会话,只修这些问题,不要动别的。
+        recheck 不为空表示这是**接受前在最新代码上核对方案**:它是完整的指令(方案摘要、main 上的相关提交、要核对什么),
+        有上次的会话就接着它,没有就连同缺陷信息一起交给新会话;仍然正确就不要改文件,需要调整才改。
         修复是另一个会话,不给的话它得重新摸索,两个阶段还可能给出不同的方案。
 
         session_id 不为空表示接着上次的对话继续;拿到新会话的 id 时要立刻调用 on_session,
@@ -263,6 +266,34 @@ class Workspace(Protocol):
 
     async def delete_branch(self, defect_id: str) -> None:
         """接受完成后删除该缺陷的临时分支。分支已不存在时忽略。"""
+
+    # ---- 接受前阶段:拉最新 main,判断相关性,冲突时准备现场
+    async def fetch_main(self) -> None:
+        """取远端主分支的最新提交(只更新 origin/main)。"""
+
+    async def main_tip(self) -> str:
+        """origin/main(最近一次取到的)的提交。"""
+
+    async def parent(self, commit: str) -> str:
+        """一个提交的父提交(修复是压成一个提交的,父提交就是基线)。"""
+
+    async def commits_touching(self, base: str, files: list[str]) -> list[tuple[str, str, str]]:
+        """基线之后 origin/main 上改过这些文件的提交:(短提交号, 标题, 文件名)。"""
+
+    async def symbol_overlap(self, base: str, identifiers: list[str]) -> list[tuple[str, str]]:
+        """基线之后 origin/main 上,改动里出现了这些标识符的提交:(短提交号, 标题)。"""
+
+    async def patch_id(self, commit: str) -> str:
+        """提交的改动指纹:只看增删的行。变基后提交号变了,但改动没变指纹就不变。"""
+
+    async def prepare_conflict_site(self, defect_id: str, message: str) -> list[str]:
+        """在审核目录里重现冲突现场(不提交,留着冲突标记),返回冲突的文件。"""
+
+    async def reset_main(self) -> None:
+        """把本地 main 对齐到远端(丢掉没推送的提交)。"""
+
+    async def publish_resolved(self, defect_id: str) -> str:
+        """用户在审核目录解决冲突并提交之后,校验并推到远端 main,返回提交号。"""
 
 
 class SessionStore(Protocol):

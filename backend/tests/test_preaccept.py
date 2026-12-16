@@ -1,0 +1,396 @@
+"""接受前阶段:拉最新 main、判断有没有相关改动、冲突转人工(现场在审核目录)、AI 在最新代码上核对、解决冲突后回流。
+
+真实的 git + 假的 AI/飞书/Jenkins。重点:没有相关改动时不花钱、冲突时不留半成品、方案变没变看改动指纹。
+"""
+
+from pathlib import Path
+
+import pytest
+
+from fix_mate.adapters.fakes import FakeCodeFixer, FakeFeishu, FakeJenkins
+from fix_mate.adapters.git import GitError, GitWorkspace
+from fix_mate.domain.models import Fix
+from fix_mate.domain.settings import AppSettings
+from fix_mate.engine.accepter import GraphAccepter
+from fix_mate.engine.external import CheckItem
+from fix_mate.services.preaccept import PreAccept, identifiers
+from fix_mate.store.repository import RepositoryAcceptProgress
+from tests.conftest import MemorySessions, make_defect
+from tests.git_helpers import IDENTITY, Repos, run
+
+DEFECT_ID = "BUG-1"
+
+
+class CountingFixer(FakeCodeFixer):
+    """记下每次调用带的参数。"""
+
+    def __init__(self):
+        super().__init__(delay=0.001)
+        self.calls: list[dict] = []
+
+    async def fix(self, *args, **kw):
+        self.calls.append(kw)
+        return await super().fix(*args, **kw)
+
+
+class ScriptedChecker:
+    def __init__(self, *rounds):
+        self.rounds = list(rounds)
+        self.calls = 0
+
+    async def check(self, workdir, base_commit):
+        self.calls += 1
+        return self.rounds.pop(0) if len(self.rounds) > 1 else self.rounds[0]
+
+
+class Env:
+    def __init__(self, tmp_path):
+        self.repos = Repos(tmp_path)
+        self.review = tmp_path / "review"
+        self.workspace = GitWorkspace(self.repos.clone, tmp_path / "worktrees", env=IDENTITY, review_dir=self.review)
+        from fix_mate.store.db import open_database
+        from fix_mate.store.repository import Repository
+
+        self.repo = Repository(open_database(":memory:"))
+        self.settings = AppSettings()
+        self.fixer = CountingFixer()
+        self.sessions = MemorySessions()
+        self.costs: list[tuple[str, float]] = []
+        self.checker = None
+        self.notes: list[str] = []
+
+    def preaccept(self) -> PreAccept:
+        return PreAccept(
+            repo=self.repo,
+            workspace=self.workspace,
+            fixer=self.fixer,
+            sessions=self.sessions,
+            settings=lambda: self.settings,
+            on_cost=lambda defect_id, usd: self.costs.append((defect_id, usd)),
+            checker=self.checker,
+        )
+
+    async def make_fix(self, content: str = "line1\nline2\nFIXED\n", name: str = "a.txt") -> tuple[Fix, str]:
+        """修复:在专属仓库里建分支、改文件、压成一个提交,记下基线。返回方案和基线。"""
+        prepared = await self.workspace.prepare(DEFECT_ID)
+        (prepared.path / name).write_text(content)
+        done = await self.workspace.finish(DEFECT_ID, f"fix: {DEFECT_ID} 标题")
+        files = await self.workspace.diff(done.base_commit, done.commit)
+        fix = Fix(
+            confidence=90, branch=f"fixmate/{DEFECT_ID}", commit=done.commit, judge="", summary=[["改了一处"]],
+            conclusion=["结论"], files=files, conflicts=[],
+        )  # fmt: skip
+        self.repo.save_fix_base(DEFECT_ID, done.base_commit)
+        return fix, done.base_commit
+
+    def defect(self, fix: Fix):
+        return make_defect(DEFECT_ID, "review", title="标题", fix=fix)
+
+    async def run(self, fix: Fix, prefix: str = ""):
+        return await self.preaccept().run(self.defect(fix), prefix, self.notes.append)
+
+
+@pytest.fixture
+def env(tmp_path):
+    return Env(tmp_path)
+
+
+def test_identifiers_are_distinctive_words_from_the_changed_lines():
+    from fix_mate.domain.models import DiffLine, FixFile
+
+    lines = [
+        DiffLine(kind="hunk", text="@@ -1 +1 @@ ZimIgnoredHunkText"),
+        DiffLine(kind="ctx", text="  ZimContextOnly()"),
+        DiffLine(kind="del", text="-  if oldValue then ZimMapNpcTask.refresh()"),
+        DiffLine(kind="add", text="+  return unless ZimMapNpcTask.canShow and ab_c"),
+    ]
+    fix = Fix(
+        confidence=1, branch="b", commit="c", judge="", summary=[], conclusion=[],
+        files=[FixFile(name="f", additions=1, deletions=1, lines=lines)], conflicts=[],
+    )  # fmt: skip
+    found = identifiers(fix)
+    assert "ZimMapNpcTask" in found and "canShow" in found and "ab_c" not in found  # ab_c 太短(不到 5 个字符)
+    assert "ZimContextOnly" not in found and "ZimIgnoredHunkText" not in found  # 没改的行、改动块标题不算
+    assert "return" not in found and "unless" not in found and "then" not in found  # 语法关键字没有区分度
+
+
+class TestFastPath:
+    async def test_main_has_not_moved_so_nothing_happens(self, env):
+        fix, _ = await env.make_fix()
+        result = await env.run(fix)
+        assert result.kind == "proceed" and result.fix is None
+        assert env.fixer.calls == []  # 没花钱
+
+    async def test_main_moved_but_nothing_related_so_nothing_happens(self, env):
+        fix, _ = await env.make_fix()
+        before = run(env.repos.clone, "rev-parse", f"fixmate/{DEFECT_ID}")
+        env.repos.colleague_commit("other/b.txt", "无关的改动\n", "[BUG-9]别的文件")
+        result = await env.run(fix)
+        assert result.kind == "proceed" and result.fix is None
+        assert env.fixer.calls == []
+        assert run(env.repos.clone, "rev-parse", f"fixmate/{DEFECT_ID}") == before  # 分支没动
+
+    async def test_a_defect_without_a_base_and_without_the_commit_is_let_through(self, env):
+        fix, _ = await env.make_fix()
+        env.repo.delete_fix_base(DEFECT_ID)
+        broken = fix.model_copy(update={"commit": "e4b7a90"})  # 演示数据里编造的提交号
+        result = await env.run(broken)
+        assert result.kind == "proceed"
+
+
+class TestRelatedChanges:
+    async def test_a_commit_touching_the_same_file_without_conflict_triggers_the_ai_and_an_unchanged_fix_proceeds(
+        self, env
+    ):
+        fix, _ = await env.make_fix()
+        env.repos.colleague_commit("a.txt", "CHANGED\nline2\nline3\n", "[BUG-9]改了第一行")  # 同一个文件,不同的行
+        result = await env.run(fix)
+        assert result.kind == "proceed" and result.fix is not None
+        assert result.fix.commit != fix.commit  # 变基之后是新的提交
+        assert result.base == env.repos.origin_main()  # 基线换成最新的 main
+        assert len(env.fixer.calls) == 1 and env.fixer.calls[0]["recheck"]  # 只让 AI 核对了一次
+        assert "改了第一行" in env.fixer.calls[0]["recheck"] and "a.txt" in env.fixer.calls[0]["recheck"]
+        assert env.costs and env.costs[0][0] == DEFECT_ID  # 花的钱记到了缺陷上
+        assert any("核对" in n for n in env.notes)
+
+    async def test_a_commit_using_a_name_the_fix_uses_triggers_the_ai_even_in_another_file(self, env):
+        fix, _ = await env.make_fix("line1\nZimSpecialHelper()\nline3\n")
+        env.repos.colleague_commit("other/b.txt", "ZimSpecialHelper = 2\n", "[BUG-9]别的文件里动了同名的东西")
+        result = await env.run(fix)
+        assert len(env.fixer.calls) == 1 and "同名" in env.fixer.calls[0]["recheck"]
+        assert result.kind == "proceed"
+
+    async def test_the_defects_own_commits_do_not_count_as_related(self, env):
+        fix, _ = await env.make_fix()
+        env.repos.colleague_commit("a.txt", "x\nFIXED\nline3\n", f"[{DEFECT_ID}]上次接受已经推过的")
+        result = await env.run(fix)
+        assert env.fixer.calls == [] and result.kind == "proceed"
+
+    async def test_an_ai_that_adjusts_the_fix_means_the_user_must_confirm_again(self, env):
+        fix, _ = await env.make_fix()
+        env.fixer.adjust_on_recheck(DEFECT_ID)
+        env.repos.colleague_commit("a.txt", "CHANGED\nline2\nline3\n", "[BUG-9]改了第一行")
+        result = await env.run(fix)
+        assert result.kind == "adjusted" and result.fix is not None
+        assert "调整" in result.fix.adjusted and "重新" in result.message
+        assert any(f.name.endswith("-adjusted.md") for f in result.fix.files)  # 新的改动内容
+        assert result.fix.commit != fix.commit and result.base == env.repos.origin_main()
+
+    async def test_always_verify_checks_even_when_main_has_not_moved(self, env):
+        fix, _ = await env.make_fix()
+        env.settings = AppSettings(accept_verify_always=True)
+        result = await env.run(fix)
+        assert len(env.fixer.calls) == 1 and result.kind == "proceed"
+
+    async def test_a_syntax_error_after_the_check_is_repaired_once(self, env):
+        fix, _ = await env.make_fix()
+        env.checker = ScriptedChecker(
+            [CheckItem("coffee 语法", "fail", "A.coffee:1:5: error: missing )")],
+            [CheckItem("coffee 语法", "ok", "都能编译")],
+        )
+        env.repos.colleague_commit("a.txt", "CHANGED\nline2\nline3\n", "[BUG-9]改了第一行")
+        result = await env.run(fix)
+        assert [bool(c.get("problems")) for c in env.fixer.calls] == [False, True]  # 第二次是修语法错误
+        assert [c.status for c in result.fix.checks] == ["ok"]
+
+    async def test_an_ai_failure_keeps_the_branch_and_removes_the_worktree(self, env):
+        fix, _ = await env.make_fix()
+        env.repos.colleague_commit("a.txt", "CHANGED\nline2\nline3\n", "[BUG-9]改了第一行")
+        env.fixer.fail_next(DEFECT_ID)
+        with pytest.raises(Exception, match="模拟的故障"):
+            await env.run(fix)
+        assert run(env.repos.clone, "branch", "--list", f"fixmate/{DEFECT_ID}")  # 分支还在,下次重试能接着来
+        assert not (env.repos.clone.parent / "worktrees" / DEFECT_ID).exists()
+
+
+class TestConflict:
+    async def conflicting(self, env):
+        fix, _ = await env.make_fix("line1\nFIXED\nline3\n")
+        env.repos.colleague_commit("a.txt", "line1\nTHEIRS\nline3\n", "[BUG-9]别人也改了第二行")
+        return fix
+
+    async def test_a_rebase_conflict_leaves_the_conflict_in_the_review_directory_and_nothing_else(self, env):
+        fix = await self.conflicting(env)
+        result = await env.run(fix, prefix="版本A")
+        assert result.kind == "conflict" and result.files == ["a.txt"]
+        assert env.fixer.calls == []  # 冲突了就不让 AI 核对
+        # 现场:审核目录里 a.txt 带着冲突标记,没有提交
+        assert "<<<<<<<" in (env.review / "a.txt").read_text()
+        assert run(env.review, "diff", "--name-only", "--diff-filter=U") == "a.txt"
+        assert run(env.review, "rev-parse", "HEAD") == env.repos.origin_main()  # 停在最新的 main 上
+        # 提交信息模板已预填:[前缀][缺陷编号]标题
+        assert run(env.review, "config", "commit.template")
+        template = Path(run(env.review, "config", "commit.template"))
+        assert "[版本A][BUG-1]标题" in template.read_text()
+        # 专属仓库的主工作区是干净的,修复分支还在,没有变基的残留
+        assert run(env.repos.clone, "status", "--porcelain") == ""
+        assert run(env.repos.clone, "branch", "--show-current") == "main"
+        assert run(env.repos.clone, "rev-parse", f"fixmate/{DEFECT_ID}") == fix.commit
+        assert not (env.repos.clone.parent / "worktrees" / DEFECT_ID).exists()
+
+    async def test_opening_the_review_directory_again_keeps_the_conflict_site(self, env):
+        fix = await self.conflicting(env)
+        await env.run(fix)
+        await env.workspace.checkout_for_review(DEFECT_ID)  # 「去审核」「在编辑器中打开」
+        assert "<<<<<<<" in (env.review / "a.txt").read_text()  # 没有被覆盖
+
+    async def test_a_new_fix_for_the_same_defect_replaces_a_stale_site(self, env):
+        fix = await self.conflicting(env)
+        await env.run(fix)
+        run(env.repos.clone, "branch", "-f", f"fixmate/{DEFECT_ID}", fix.commit + "~1")  # 方案变了:分支指向别的提交
+        await env.workspace.checkout_for_review(DEFECT_ID)
+        assert "<<<<<<<" not in (env.review / "a.txt").read_text()
+
+    async def test_resolving_and_publishing_pushes_the_users_commit(self, env):
+        fix = await self.conflicting(env)
+        await env.run(fix)
+        (env.review / "a.txt").write_text("line1\nMERGED\nline3\n")
+        run(env.review, "add", "-A")
+        run(env.review, "commit", "-m", "[BUG-1]标题")
+        commit = await env.preaccept().publish_resolved(DEFECT_ID)
+        assert env.repos.origin_main() == commit
+        assert env.repos.origin_file("a.txt") == "line1\nMERGED\nline3"
+        assert not run(env.repos.clone, "branch", "--list", f"fixmate/{DEFECT_ID}")  # 临时分支删了
+        assert run(env.repos.clone, "status", "--porcelain") == ""
+
+    @pytest.mark.parametrize(
+        ("setup", "expected"),
+        [
+            ("dirty", "没提交"),
+            ("nocommit", "还没有新的提交"),
+            ("nodefectid", "缺陷编号"),
+            ("moved", "又有了新提交"),
+        ],
+    )
+    async def test_publishing_checks_what_the_user_did(self, env, setup, expected):
+        fix = await self.conflicting(env)
+        await env.run(fix)
+        if setup == "dirty":
+            pass  # 冲突还在,什么都没做
+        elif setup == "nocommit":
+            run(env.review, "checkout", "--", ".") if False else None
+            run(env.review, "reset", "--hard")  # 把冲突丢了,没有新提交
+        else:
+            (env.review / "a.txt").write_text("line1\nMERGED\nline3\n")
+            run(env.review, "add", "-A")
+            run(env.review, "commit", "-m", "没带编号的提交" if setup == "nodefectid" else "[BUG-1]标题")
+            if setup == "moved":
+                env.repos.colleague_commit("c.txt", "又来了\n", "[BUG-8]main 又前进了")
+        origin_before = env.repos.origin_main()
+        with pytest.raises(GitError, match=expected):
+            await env.preaccept().publish_resolved(DEFECT_ID)
+        assert env.repos.origin_main() == origin_before or setup == "moved"  # 校验没过,什么都没推
+
+    async def test_publishing_without_a_site_is_refused(self, env):
+        await env.make_fix()
+        with pytest.raises(GitError, match="没有这个缺陷的冲突现场"):
+            await env.preaccept().publish_resolved(DEFECT_ID)
+
+
+class TestThroughCommands:
+    """从「点接受」走完整个流程:冲突、解决后回流、方案被调整。"""
+
+    @pytest.fixture
+    async def world(self, empty_world, env):
+        w = empty_world
+        w.env = env
+        w.jenkins, w.feishu_fake = FakeJenkins(), FakeFeishu()
+        progress = RepositoryAcceptProgress(w.repo)
+        env.repo = w.repo
+        w.commands._accepter = GraphAccepter(
+            workspace=env.workspace, jenkins=w.jenkins, feishu=w.feishu_fake, progress=progress
+        )
+        w.commands._preaccept = env.preaccept()
+        w.commands._reviewer = None
+        return w
+
+    async def review_defect(self, w, content="line1\nline2\nFIXED\n"):
+        fix, _ = await w.env.make_fix(content)
+        w.repo.save_defect(make_defect(DEFECT_ID, "review", title="标题", fix=fix))
+        return fix
+
+    async def test_a_conflict_is_reported_with_the_files_and_accepting_is_refused_until_resolved(self, world):
+        w = world
+        await self.review_defect(w, "line1\nFIXED\nline3\n")
+        w.env.repos.colleague_commit("a.txt", "line1\nTHEIRS\nline3\n", "[BUG-9]别人也改了第二行")
+        await w.commands.accept(DEFECT_ID)
+        await w.wait_until(lambda: w.defect(DEFECT_ID).accept_error is not None)
+        d = w.defect(DEFECT_ID)
+        assert d.state == "review" and d.accept_error.kind == "conflict" and d.accept_error.files == ["a.txt"]
+        assert d.accept_error.step == -1 and DEFECT_ID not in w.commands._accepting
+        assert w.jenkins.builds == []  # 什么都没打包
+        from fix_mate.services.errors import DomainError
+
+        with pytest.raises(DomainError, match="没解决的冲突"):
+            await w.commands.accept(DEFECT_ID)  # 再点接受会覆盖用户解决到一半的现场,不允许
+
+    async def test_resolving_pushes_for_the_user_and_finishes_the_remaining_steps(self, world):
+        w = world
+        await self.review_defect(w, "line1\nFIXED\nline3\n")
+        w.env.repos.colleague_commit("a.txt", "line1\nTHEIRS\nline3\n", "[BUG-9]别人也改了第二行")
+        await w.commands.accept(DEFECT_ID)
+        await w.wait_until(lambda: w.defect(DEFECT_ID).accept_error is not None)
+        review = w.env.review
+        (review / "a.txt").write_text("line1\nMERGED\nline3\n")
+        run(review, "add", "-A")
+        run(review, "commit", "-m", "[BUG-1]标题")
+        await w.commands.conflict_resolved(DEFECT_ID)
+        await w.wait_until(lambda: w.defect(DEFECT_ID).state == "accepted")
+        d = w.defect(DEFECT_ID)
+        assert d.outcome.kind == "accepted" and d.outcome.ota
+        assert w.env.repos.origin_file("a.txt") == "line1\nMERGED\nline3"  # 推的是用户解决后的提交
+        assert w.jenkins.builds == [w.env.repos.origin_main()]  # 对它打包
+        assert w.feishu_fake.resolved == [DEFECT_ID]
+
+    async def test_a_bad_resolution_is_explained_and_the_user_can_try_again(self, world):
+        w = world
+        await self.review_defect(w, "line1\nFIXED\nline3\n")
+        w.env.repos.colleague_commit("a.txt", "line1\nTHEIRS\nline3\n", "[BUG-9]别人也改了第二行")
+        await w.commands.accept(DEFECT_ID)
+        await w.wait_until(lambda: w.defect(DEFECT_ID).accept_error is not None)
+        await w.commands.conflict_resolved(DEFECT_ID)  # 什么都没解决
+        await w.wait_until(lambda: DEFECT_ID not in w.commands._accepting)
+        e = w.defect(DEFECT_ID).accept_error
+        assert e.kind == "conflict" and e.files == ["a.txt"] and "没提交" in e.message  # 还是冲突状态,原因说清楚了
+
+    async def test_an_adjusted_fix_is_saved_and_not_accepted_until_confirmed(self, world):
+        w = world
+        fix = await self.review_defect(w)
+        w.env.fixer.adjust_on_recheck(DEFECT_ID)
+        w.env.repos.colleague_commit("a.txt", "CHANGED\nline2\nline3\n", "[BUG-9]改了第一行")
+        await w.commands.accept(DEFECT_ID)
+        await w.wait_until(lambda: w.defect(DEFECT_ID).accept_error is not None)
+        d = w.defect(DEFECT_ID)
+        assert d.state == "review" and d.accept_error.kind == "adjusted" and d.fix.adjusted
+        assert d.fix.commit != fix.commit and d.needs_recheck is False
+        assert w.jenkins.builds == []
+        # 用户确认后再点接受:main 没再动,直接走完
+        await w.commands.accept(DEFECT_ID)
+        await w.wait_until(lambda: w.defect(DEFECT_ID).state == "accepted")
+
+    async def test_a_fix_that_is_still_right_goes_straight_through(self, world):
+        w = world
+        await self.review_defect(w)
+        w.env.repos.colleague_commit("a.txt", "CHANGED\nline2\nline3\n", "[BUG-9]改了第一行")
+        await w.commands.accept(DEFECT_ID)
+        await w.wait_until(lambda: w.defect(DEFECT_ID).state == "accepted")
+        assert "FIXED" in w.env.repos.origin_file("a.txt") and "CHANGED" in w.env.repos.origin_file("a.txt")
+
+    async def test_a_retry_after_the_steps_started_does_not_run_the_pre_phase_again(self, world):
+        w = world
+        await self.review_defect(w)
+        w.jenkins.fail_next = True if hasattr(w.jenkins, "fail_next") else None
+        calls = []
+        real = w.commands._preaccept.run
+
+        async def spy(*a, **k):
+            calls.append(1)
+            return await real(*a, **k)
+
+        w.commands._preaccept.run = spy
+        from fix_mate.domain.models import AcceptRecord
+
+        w.repo.save_accept_record(DEFECT_ID, AcceptRecord(done=2))  # 七步已经开始过(比如打包失败后重试)
+        await w.commands.accept(DEFECT_ID)
+        await w.wait_until(lambda: w.defect(DEFECT_ID).state == "accepted" or w.defect(DEFECT_ID).accept_error)
+        assert calls == []

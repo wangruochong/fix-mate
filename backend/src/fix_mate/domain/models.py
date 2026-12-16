@@ -113,6 +113,8 @@ class Fix(ApiModel):
     conflicts: list[FixConflict]
     #: 生成后的自动检查结果。旧数据没有,按空处理(界面不显示)
     checks: list[CheckResult] = []
+    #: 接受前 AI 在最新代码上核对后调整了方案:这里是调整说明(AI 的结论)。没有调整就是空
+    adjusted: str | None = None
 
 
 class DefectComment(ApiModel):
@@ -248,6 +250,11 @@ class AcceptError(ApiModel):
     #: 失败的步骤,从 0 开始(共 7 步);-1 表示接受前的检查没通过(还没做任何改动)
     step: int
     message: str
+    #: 不是「失败」而是接受前阶段的两种结果:conflict 和 main 上的最新代码冲突,冲突现场在审核目录,要用户解决;
+    #: adjusted AI 在最新代码上核对后调整了方案,请用户重新确认再接受。空表示普通的失败
+    kind: Literal["conflict", "adjusted"] | None = None
+    #: kind 为 conflict 时,冲突的文件
+    files: list[str] = []
 
 
 class NoteImage(ApiModel):
@@ -288,6 +295,8 @@ class AcceptingInfo(ApiModel):
     step: int
     #: 打完包之后才有的 OTA 版本号
     ota: str | None = None
+    #: 接受前阶段正在做的事(「正在取最新代码」「AI 在最新代码上核对方案」)。进入 7 步之后为空
+    note: str | None = None
 
 
 class Defect(ApiModel):
@@ -427,6 +436,8 @@ class AcceptProgressEvent(ApiModel):
     ota: str | None = None
     #: 流程在 step 这一步失败,值是原因
     error: str | None = None
+    #: 接受前阶段正在做的事,step 仍是 0。没有就是 7 步里的进度
+    note: str | None = None
 
 
 ServerEvent = ChangedEvent | ToastEvent | AcceptProgressEvent

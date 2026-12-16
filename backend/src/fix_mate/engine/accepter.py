@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import Callable
 
-from fix_mate.adapters.git import commit_message
+from fix_mate.adapters.git import ConflictError, commit_message
 from fix_mate.domain.models import Defect
 from fix_mate.engine.accept_graph import ACCEPT_STEPS, NODE_NAMES, AcceptNeedsCheck, AcceptNodes, build_accept_graph
 from fix_mate.engine.external import AcceptProgressStore, Feishu, Jenkins, Workspace
@@ -71,7 +71,7 @@ class GraphAccepter:
         except AcceptNeedsCheck as e:
             raise AcceptFailed(step, str(e)) from e
         except Exception as e:
-            raise AcceptFailed(step, f"{ACCEPT_STEPS[step]}失败:{e}") from e
+            raise AcceptFailed(step, f"{ACCEPT_STEPS[step]}失败:{e}", conflict=isinstance(e, ConflictError)) from e
 
         record = self._progress.get(defect.id)
         assert record.ota and record.pushed_commit

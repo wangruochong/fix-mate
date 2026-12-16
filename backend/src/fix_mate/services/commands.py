@@ -29,6 +29,7 @@ from fix_mate.domain.models import (
     AcceptError,
     AcceptingInfo,
     AcceptProgressEvent,
+    AcceptRecord,
     AppNotification,
     Defect,
     DefectList,
@@ -43,7 +44,7 @@ from fix_mate.domain.models import (
 from fix_mate.domain.schedule import queue_order
 from fix_mate.domain.stats import Stats
 from fix_mate.engine.external import Feishu
-from fix_mate.engine.ports import Accepter, AcceptFailed
+from fix_mate.engine.ports import PRECHECK_STEP, Accepter, AcceptFailed
 from fix_mate.seed import apply_seed
 from fix_mate.services.asker import Asker
 from fix_mate.services.attachments import AttachmentStore, validate_note
@@ -51,6 +52,7 @@ from fix_mate.services.errors import DomainError, InvalidInput, NotFound
 from fix_mate.services.events import EventBus
 from fix_mate.services.feishu_sync import FeishuSync
 from fix_mate.services.notifier import Notifier
+from fix_mate.services.preaccept import PreAccept, conflict_message
 from fix_mate.services.scheduler import Scheduler
 from fix_mate.services.staleness import Staleness
 from fix_mate.services.stats import RANGE_DAYS, compute_stats, fold_events
@@ -80,7 +82,12 @@ class Commands:
         asker: Asker | None = None,
         staleness: Staleness | None = None,
         attachments: AttachmentStore | None = None,
+        preaccept: PreAccept | None = None,
     ):
+        #: 接受前阶段(拉最新 main、冲突转人工、AI 在最新代码上核对)。没有(早期演示、部分测试)就直接开始七步
+        self._preaccept = preaccept
+        #: 接受前阶段正在做的事,界面显示用(不存库)
+        self._accept_notes: dict[str, str] = {}
         #: 补充信息的图片文件。没有(部分测试)时不能添加补充
         self._attachments = attachments
         #: 方案可能过期的重算。没有(早期演示、测试)时不重算
@@ -529,14 +536,15 @@ class Commands:
             defect = self._get_review_defect(defect_id)
             if defect_id in self._accepting:
                 return
+            if defect.accept_error is not None and defect.accept_error.kind == "conflict":
+                raise DomainError(
+                    "这个缺陷和 main 有没解决的冲突:请在审核目录解决并提交,再点「我已解决并提交」;或点「重新处理」。"
+                )
             self._accepting.add(defect_id)
         self._bus.changed()  # 列表和详情要马上标出「接受中」
         self._spawn(self._run_accept(defect, prefix))
 
     async def _run_accept(self, defect: Defect, prefix: str = "") -> None:
-        def progress(step: int, ota: str | None) -> None:
-            self._bus.publish(AcceptProgressEvent(defect_id=defect.id, step=step, ota=ota))
-
         async with self._scheduler.lock:  # 重试时,先清掉上一次的失败提示
             fresh = self._get_defect(defect.id)
             if fresh.accept_error:
@@ -545,10 +553,67 @@ class Commands:
                 self._bus.changed()
 
         log.info("开始接受 %s", defect.id)
+        if self._preaccept is not None and self._is_fresh_accept(defect.id):
+            updated = await self._run_preaccept(defect, prefix)
+            if updated is None:  # 冲突、方案被调整或出错:已经记下,不继续
+                return
+            defect = updated
+        await self._run_steps(defect, prefix)
+
+    def _is_fresh_accept(self, defect_id: str) -> bool:
+        """七步还没有开始过。开始过(重试、已经推送)就不能再跑接受前阶段:它会换掉已经推送的提交。"""
+        record = self._repo.get_accept_record(defect_id)
+        return record.done == 0 and record.running is None
+
+    def _set_note(self, defect_id: str, text: str | None) -> None:
+        if text is None:
+            self._accept_notes.pop(defect_id, None)
+        else:
+            self._accept_notes[defect_id] = text
+            self._bus.publish(AcceptProgressEvent(defect_id=defect_id, step=0, note=text))
+        self._bus.changed()
+
+    async def _run_preaccept(self, defect: Defect, prefix: str) -> Defect | None:
+        """接受前阶段。返回换成了新方案的缺陷(继续七步);冲突、方案被调整、出错返回 None(已经记下原因)。"""
+        assert self._preaccept is not None
+        try:
+            result = await self._preaccept.run(defect, prefix, lambda text: self._set_note(defect.id, text))
+        except Exception as e:  # git、AI 出的任何错都要告诉用户,不能让后台任务悄悄死掉。重试会再跑一遍
+            log.exception("接受 %s 前核对最新代码失败", defect.id)
+            self._set_note(defect.id, None)
+            await self._record_accept_failure(defect.id, PRECHECK_STEP, f"接受前取最新代码、核对方案时出错:{e}")
+            return None
+        self._set_note(defect.id, None)
+        if result.kind == "conflict":
+            log.info("接受 %s:和最新 main 冲突(%s)", defect.id, "、".join(result.files))
+            await self._record_accept_failure(
+                defect.id, PRECHECK_STEP, result.message, kind="conflict", files=result.files
+            )
+            return None
+        async with self._scheduler.lock:
+            fresh = self._get_defect(defect.id)
+            if result.fix is not None:
+                fresh.fix = result.fix
+                fresh.needs_recheck = False  # 已经基于最新代码核对过
+                if result.base:
+                    self._repo.save_fix_base(defect.id, result.base)
+                self._repo.save_defect(fresh)
+        if result.kind == "adjusted":
+            log.info("接受 %s:方案已根据最新代码调整,等用户重新确认", defect.id)
+            await self._record_accept_failure(defect.id, PRECHECK_STEP, result.message, kind="adjusted")
+            return None
+        return self._get_defect(defect.id)
+
+    async def _run_steps(self, defect: Defect, prefix: str = "") -> None:
+        def progress(step: int, ota: str | None) -> None:
+            self._bus.publish(AcceptProgressEvent(defect_id=defect.id, step=step, ota=ota))
+
         try:
             result = await self._accepter.accept(defect, progress, prefix)
         except AcceptFailed as e:
             log.warning("接受 %s 在第 %d 步失败:%s", defect.id, e.step + 1, e.message)
+            if e.conflict and self._preaccept is not None and await self._conflict_after_steps(defect, prefix):
+                return
             await self._record_accept_failure(defect.id, e.step, e.message)
             return
         except Exception as e:  # 别的执行器抛出的未知错误也要汇报给用户,不能让后台任务悄悄死掉
@@ -575,6 +640,55 @@ class Commands:
             )
         await self._refresh_staleness()  # main 动了:别的待审核方案可能因此过期
 
+    async def _conflict_after_steps(self, defect: Defect, prefix: str) -> bool:
+        """七步里把修复放进 main 时冲突了(快速通道里 git 偶发的):重试没有用,改走冲突现场。成功返回 True。"""
+        assert self._preaccept is not None
+        try:
+            files = await self._preaccept.conflict_site(defect, prefix)
+        except Exception:
+            log.exception("准备 %s 的冲突现场失败", defect.id)
+            return False
+        self._repo.delete_accept_record(defect.id)  # 没有任何一步真正生效(放进 main 没成功,本地 main 已对齐回远端)
+        await self._record_accept_failure(
+            defect.id, PRECHECK_STEP, conflict_message(files), kind="conflict", files=files
+        )
+        return True
+
+    async def conflict_resolved(self, defect_id: str) -> None:
+        """用户在审核目录解决了冲突并提交:校验、替他推到远端 main,再接着做打 OTA 和回写飞书。后台执行。"""
+        if self._preaccept is None:
+            raise DomainError("当前模式不支持这个操作")
+        async with self._scheduler.lock:
+            defect = self._get_review_defect(defect_id)
+            if defect.accept_error is None or defect.accept_error.kind != "conflict":
+                raise DomainError("这个缺陷没有待解决的冲突")
+            if defect_id in self._accepting:
+                return
+            self._accepting.add(defect_id)
+        self._bus.changed()
+        self._spawn(self._run_resolved(defect))
+
+    async def _run_resolved(self, defect: Defect) -> None:
+        assert self._preaccept is not None and defect.accept_error is not None
+        files = list(defect.accept_error.files)
+        self._set_note(defect.id, "正在校验你的提交并推送到远端…")
+        try:
+            commit = await self._preaccept.publish_resolved(defect.id)
+        except Exception as e:  # 校验没通过或推送被拒绝:原因要让用户看懂,他改好后可以再点
+            self._set_note(defect.id, None)
+            log.warning("%s 解决冲突后的提交没能推送:%s", defect.id, e)
+            await self._record_accept_failure(defect.id, PRECHECK_STEP, str(e), kind="conflict", files=files)
+            return
+        self._set_note(defect.id, None)
+        log.info("%s 解决冲突后的提交 %s 已推送,接着打包", defect.id, commit[:10])
+        # 前四步(同步、放入、删分支、推送)已经由这一次推送完成:预填进度,七步从第 5 步(打 OTA)接着走
+        self._repo.save_accept_record(defect.id, AcceptRecord(done=4, picked_commit=commit, pushed_commit=commit))
+        async with self._scheduler.lock:
+            fresh = self._get_defect(defect.id)
+            fresh.accept_error = None
+            self._repo.save_defect(fresh)
+        await self._run_steps(self._get_defect(defect.id))
+
     async def _refresh_staleness(self) -> None:
         if self._staleness is None:
             return
@@ -583,11 +697,15 @@ class Commands:
         except Exception:  # 只是提示,不能因此让接受的后台任务报错
             log.exception("重算方案是否过期失败")
 
-    async def _record_accept_failure(self, defect_id: str, step: int, message: str) -> None:
-        """接受失败:缺陷仍是待审核,记下卡在哪一步和原因,用户再点接受会从这一步继续。"""
+    async def _record_accept_failure(
+        self, defect_id: str, step: int, message: str, *, kind: Literal["conflict", "adjusted"] | None = None,
+        files: list[str] | None = None,
+    ) -> None:  # fmt: skip
+        """接受失败:缺陷仍是待审核,记下卡在哪一步和原因,用户再点接受会从这一步继续。
+        kind 不为空时不是普通失败:冲突(现场在审核目录)或方案被 AI 调整了(请重新确认)。"""
         async with self._scheduler.lock:
             fresh = self._get_defect(defect_id)
-            fresh.accept_error = AcceptError(step=step, message=message)
+            fresh.accept_error = AcceptError(step=step, message=message, kind=kind, files=files or [])
             self._repo.save_defect(fresh)
             self._accepting.discard(defect_id)
             self._bus.publish(AcceptProgressEvent(defect_id=defect_id, step=step, error=message))
@@ -719,7 +837,7 @@ class Commands:
         defect.pinned = True if defect.is_undone and defect.id in pins else None
         if defect.id in self._accepting:
             record = self._repo.get_accept_record(defect.id)
-            defect.accepting = AcceptingInfo(step=record.done, ota=record.ota)
+            defect.accepting = AcceptingInfo(step=record.done, ota=record.ota, note=self._accept_notes.get(defect.id))
         else:
             defect.accepting = None
         return defect

@@ -63,6 +63,8 @@ class AppSettings(ApiModel):
     auto_daily_limit: int = 0
     #: 每天最多花费多少钱(美元),到了上限和个数用完一样。0 表示不限制。置顶和手动继续的不受限制
     auto_daily_budget: float = 20
+    #: 接受前总是让 AI 在最新代码上核对方案(默认只在 main 上有相关改动时才核对)。更稳,但每次多花一次 AI 费用
+    accept_verify_always: bool = False
     #: AI 判断信息不足时,在飞书评论区 @ 创建人请他补充并等待回复;关闭后转给用户手动处理
     ask_creator: bool = True
     notify_new_defect: bool = True

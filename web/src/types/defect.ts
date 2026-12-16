@@ -69,6 +69,8 @@ export interface Fix {
   conflicts: FixConflict[]
   /** 生成后的自动检查结果。为空(没有改 coffee 文件、旧数据)时界面不显示 */
   checks: CheckResult[]
+  /** 接受前 AI 在最新代码上核对后调整了方案:调整说明。没有调整就没有这个字段 */
+  adjusted?: string
 }
 
 /**
@@ -153,6 +155,8 @@ export type Outcome =
 export interface AcceptingInfo {
   step: number
   ota?: string
+  /** 接受前阶段正在做的事(取最新代码、AI 核对方案……),进入七步之后没有 */
+  note?: string
 }
 
 /** 接受流程卡在了哪一步。缺陷仍是待审核,用户再点接受会从这一步继续,已完成的步骤不会重做。 */
@@ -160,6 +164,10 @@ export interface AcceptError {
   /** 失败的步骤,从 0 开始(共 7 步);-1 表示接受前的检查没通过(还没做任何改动) */
   step: number
   message: string
+  /** 接受前阶段的两种结果(不是普通失败):conflict 和 main 上的最新代码冲突,现场在审核目录;adjusted AI 在最新代码上调整了方案,请重新确认 */
+  kind?: 'conflict' | 'adjusted'
+  /** kind 为 conflict 时,冲突的文件 */
+  files: string[]
 }
 
 export interface NoteImage {

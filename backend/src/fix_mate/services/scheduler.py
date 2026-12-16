@@ -303,6 +303,9 @@ class Scheduler:
         self._repo.save_defect(defect)
         self._bus.changed()
 
+    def add_cost(self, defect_id: str, usd: float) -> None:
+        self._add_cost(defect_id, usd)
+
     def _add_cost(self, defect_id: str, usd: float) -> None:
         """累计到缺陷上并记进事件日志(今天的花费额度从日志算)。缺陷累计保留到 0.0001 美元:
         一次判断可能只有几分钱的零头,每次都进位到分会越攒越偏。"""

@@ -191,35 +191,181 @@ class GitWorkspace:
         选中的就是别的分支(比如同事刚推的 beta)上更新的提交,而不是这个修复。只留这一条线,修复提交就是最上面那个。
         它用**游离 HEAD**停在提交上,不检出分支(分支删除、再检出都不受影响);用户在里面留下的改动会被强制丢掉。
         不碰主工作区(接受流程在那里操作),也不碰每个缺陷处理时的目录。
+
+        例外:这个缺陷正处在**冲突现场**(接受时和 main 冲突,现场就放在审核目录里等用户解决)且方案没变,
+        就原样返回,不能把用户解决到一半的内容覆盖掉。
         """
         if self._review_dir is None:
             raise GitError("没有配置审核目录,不能去审核。")
         branch, _ = self._names(defect_id)
-        review = self._review_dir
         async with self._lock:
             if not await self._branch_exists(branch):
                 raise GitError(f"修复分支不存在:{branch}。可能已经被接受或丢弃了。")
             commit = await self._rev(branch)
-            if (review / ".git").is_file():  # 旧版本留下的链接 worktree:换成独立的共享克隆
-                await self._git("worktree", "remove", "--force", str(review))
-            await self._git("worktree", "prune")  # 目录被手动删掉过时,清掉残留记录
-            if not (review / ".git").is_dir():
-                if review.exists():
-                    shutil.rmtree(review)
-                review.parent.mkdir(parents=True, exist_ok=True)
-                await self._git(
-                    "clone", "--shared", "--no-checkout", "--no-tags", "--single-branch", "-b", branch,
-                    str(self._repo), str(review), cwd=review.parent,
-                )  # fmt: skip
-            else:
-                await self._git("checkout", "-f", "--detach", commit, cwd=review)  # 先脱离分支,才能删它
-                refs = await self._git("for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes", cwd=review)
-                for ref in refs.split():
-                    await self._git("update-ref", "-d", ref, cwd=review)
-                # 不用 fetch:共享克隆能直接读专属仓库的对象,建一个引用就行(fetch 要重新协商整段历史,实测 15 秒以上)
-                await self._git("update-ref", f"refs/heads/{branch}", commit, cwd=review)
-            await self._git("checkout", "-f", "--detach", commit, cwd=review)
-            return review
+            if self._conflict_site(defect_id) == commit:
+                return self._review_dir
+            await self._refresh_review_clone(branch, commit)
+            self._clear_conflict_site()
+            return self._review_dir
+
+    async def _refresh_review_clone(self, branch: str, commit: str) -> None:
+        """审核目录是只含 branch 这一条线的共享克隆,停在 commit(游离 HEAD)。没有就建,有就换。"""
+        review = self._review_dir
+        assert review is not None
+        if (review / ".git").is_file():  # 旧版本留下的链接 worktree:换成独立的共享克隆
+            await self._git("worktree", "remove", "--force", str(review))
+        await self._git("worktree", "prune")  # 目录被手动删掉过时,清掉残留记录
+        if not (review / ".git").is_dir():
+            if review.exists():
+                shutil.rmtree(review)
+            review.parent.mkdir(parents=True, exist_ok=True)
+            await self._git(
+                "clone", "--shared", "--no-checkout", "--no-tags", "--single-branch", "-b", branch,
+                str(self._repo), str(review), cwd=review.parent,
+            )  # fmt: skip
+        else:
+            await self._git("checkout", "-f", "--detach", commit, cwd=review)  # 先脱离分支,才能删它
+            refs = await self._git("for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes", cwd=review)
+            for ref in refs.split():
+                await self._git("update-ref", "-d", ref, cwd=review)
+            # 不用 fetch:共享克隆能直接读专属仓库的对象,建一个引用就行(fetch 要重新协商整段历史,实测 15 秒以上)
+            await self._git("update-ref", f"refs/heads/{branch}", commit, cwd=review)
+        await self._git("checkout", "-f", "--detach", commit, cwd=review)
+        await self._git("clean", "-fdq", cwd=review)  # 上次冲突现场留下的新文件也清掉
+
+    # ---------------------------------------------------------------- 接受前:冲突现场、核对
+
+    def _conflict_marker(self) -> Path | None:
+        return self._review_dir / ".git" / "fixmate-conflict" if self._review_dir is not None else None
+
+    def _conflict_site(self, defect_id: str) -> str | None:
+        """审核目录里是不是正放着这个缺陷的冲突现场;是就返回当时的修复提交,不是返回 None。"""
+        marker = self._conflict_marker()
+        if marker is None or not marker.is_file():
+            return None
+        who, _, commit = marker.read_text().partition("\n")
+        return commit.strip() if who == defect_id else None
+
+    def _clear_conflict_site(self) -> None:
+        marker = self._conflict_marker()
+        if marker is not None:
+            marker.unlink(missing_ok=True)
+
+    async def prepare_conflict_site(self, defect_id: str, message: str) -> list[str]:
+        """接受时和最新 main 冲突:在审核目录里重现冲突现场,返回冲突的文件。
+
+        审核目录检出最新的 origin/main,再 `cherry-pick -n` 这个缺陷的修复提交,**冲突标记原样留在文件里,不提交**,
+        用户用编辑器或 git 客户端解决后自己提交。提交信息模板预先写好(`[前缀][缺陷编号]标题`)。
+        现场放在审核目录而不是专属仓库的主工作区:接受流程所有缺陷共用主工作区,留着冲突会让别的接受都失败。
+        """
+        if self._review_dir is None:
+            raise GitError("没有配置审核目录,没法准备冲突现场。")
+        branch, _ = self._names(defect_id)
+        review = self._review_dir
+        async with self._lock:
+            commit = await self._rev(branch)
+            tip = await self._rev(f"{self._remote}/{self._main}")
+            await self._refresh_review_clone(branch, commit)
+            await self._git("update-ref", "refs/heads/main-latest", tip, cwd=review)
+            await self._git("checkout", "-f", "--detach", tip, cwd=review)
+            await self._git("cherry-pick", "-n", commit, cwd=review, check=False)
+            template = review / ".git" / "fixmate-commit-message"
+            template.write_text(message + "\n")
+            await self._git("config", "commit.template", str(template), cwd=review)
+            out = await self._git("diff", "--name-only", "--diff-filter=U", cwd=review)
+            files = [line.strip() for line in out.splitlines() if line.strip()]
+            self._conflict_marker().write_text(f"{defect_id}\n{commit}\n")  # type: ignore[union-attr]
+            return files
+
+    async def reset_main(self) -> None:
+        """把专属仓库的本地 main 对齐到远端(丢掉还没推送的提交)。冲突之后清理现场用。"""
+        async with self._lock:
+            await self._fetch_main()
+            await self._git("checkout", self._main)
+            await self._git("reset", "--hard", f"{self._remote}/{self._main}")
+
+    async def publish_resolved(self, defect_id: str) -> str:
+        """用户在审核目录解决冲突并提交之后:校验,把这个提交推到远端 main,返回它的提交号。
+
+        审核目录的 origin 是专属仓库,不是公司的远端,用户没法自己推,所以由 FixMate 来推。校验:现场还是这个缺陷的、
+        工作区没有未提交的改动、提交建立在最新的 origin/main 之上(main 又前进了就要重新来)、提交信息带着缺陷编号。
+        只做快进推送,被拒绝就报错,不强推、也不替用户重放(重放会丢掉他解决冲突的结果)。
+        """
+        if self._review_dir is None:
+            raise GitError("没有配置审核目录。")
+        review = self._review_dir
+        branch, _ = self._names(defect_id)
+        async with self._lock:
+            if self._conflict_site(defect_id) is None:
+                raise GitError("审核目录里没有这个缺陷的冲突现场了(可能被别的缺陷的审核覆盖)。请重新点「接受并发布」。")
+            if (await self._git("status", "--porcelain", cwd=review)).strip():
+                raise GitError("审核目录里还有没提交的改动。请先解决全部冲突并提交(git add、git commit)。")
+            head = await self._rev("HEAD", cwd=review)
+            await self._fetch_main()
+            tip = await self._rev(f"{self._remote}/{self._main}")
+            if head == tip:
+                raise GitError("审核目录里还没有新的提交。请解决冲突后提交,再点「我已解决并提交」。")
+            if not await self._succeeded_in(review, "merge-base", "--is-ancestor", tip, head):
+                raise GitError("main 在你解决冲突期间又有了新提交,你的提交不在最新 main 之上。请重新点「接受并发布」。")
+            subject = (await self._git("log", "-1", "--format=%s%n%b", head, cwd=review)).strip()
+            if f"[{defect_id}]" not in subject:
+                raise GitError(
+                    f"提交信息里需要带上缺陷编号 [{defect_id}](提交信息已按模板预填好),用 git commit --amend 改一下。"
+                )
+            await self._git("fetch", "--no-tags", str(review), head)
+            await self._git("checkout", self._main)
+            await self._git("merge", "--ff-only", head)
+            try:
+                await self._push()
+            except PushRejected as e:
+                await self._git("reset", "--hard", f"{self._remote}/{self._main}")
+                raise GitError(f"推送被拒绝:远端 main 又有了新提交。请重新点「接受并发布」。({e})") from e
+            if await self._branch_exists(branch):
+                await self._git("branch", "-D", branch)
+            self._clear_conflict_site()
+            return head
+
+    async def _succeeded_in(self, cwd: Path, *args: str) -> bool:
+        proc = await asyncio.create_subprocess_exec(
+            "git", *args, cwd=cwd, env=self._env, stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+        )  # fmt: skip
+        return await proc.wait() == 0
+
+    async def parent(self, commit: str) -> str:
+        """一个提交的父提交(修复是压成一个提交、放在基线上的,它的父提交就是基线)。"""
+        async with self._lock:
+            return await self._rev(f"{commit}^")
+
+    async def patch_id(self, commit: str) -> str:
+        """这个提交的改动指纹(`git patch-id --stable`,不带上下文):只看增删的行,不看行号和上下文。
+        变基之后提交号会变、行号和旁边的行可能变,但改动本身没变的话指纹不变,用它判断「方案有没有变」。"""
+        async with self._lock:
+            # -U0:不带上下文行。patch-id 默认连上下文一起算,变基后上下文常常变了(别人改了旁边的行),指纹就不一样了
+            diff = await self._git("diff-tree", "-p", "-U0", "--no-color", "--no-ext-diff", commit)
+            proc = await asyncio.create_subprocess_exec(
+                "git", "patch-id", "--stable", cwd=self._repo, env=self._env,
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )  # fmt: skip
+            out, _ = await proc.communicate(diff.encode())
+            return out.decode().split()[0] if out.strip() else ""
+
+    async def symbol_overlap(self, base: str, identifiers: list[str]) -> list[tuple[str, str]]:
+        """基线之后 origin/main 上,改动里出现了这些标识符的提交,返回(短提交号, 标题),新的在前。
+
+        用来发现「改动位置不重叠、但逻辑上相关」的情况:别人动了这个修复用到的函数或事件名。
+        `git log -G` 只看改动的行,不看整个文件,所以只有真的改到这些名字才会命中。
+        """
+        names = [i for i in identifiers if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", i)][:40]
+        if not names:
+            return []
+        pattern = "(^|[^A-Za-z0-9_])(" + "|".join(names) + ")([^A-Za-z0-9_]|$)"
+        async with self._lock:
+            out = await self._git(
+                "log", "--no-merges", "-E", f"-G{pattern}", "--format=%h%x09%s", f"{base}..{self._remote}/{self._main}",
+                check=False,
+            )  # fmt: skip
+        return [tuple(line.split("\t", 1)) for line in out.splitlines() if "\t" in line]  # type: ignore[misc]
 
     async def review_targets(self, defect_id: str, *, limit: int = 20) -> list["ReviewTarget"]:
         """这个缺陷的修复改了哪些文件(不含只删除的文件),以及每个文件里第一处改动在第几行,按 diff 里的顺序。

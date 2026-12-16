@@ -60,6 +60,12 @@ class FakeCodeFixer:
         self._totals: dict[str, float] = {}
         self._needs_info: set[str] = set()
         self._failing: set[str] = set()
+        #: 接受前核对时会调整方案的缺陷(只生效一次),演示「方案被调整,请重新接受」
+        self._adjusting: set[str] = set()
+
+    def adjust_on_recheck(self, defect_id: str) -> None:
+        """接受前在最新代码上核对这个缺陷的方案时,调整一次方案(只生效一次)。"""
+        self._adjusting.add(defect_id)
 
     def request_needs_info(self, defect_id: str) -> None:
         """下一次判断这个缺陷时,结论是信息不足(只生效一次)。"""
@@ -132,9 +138,27 @@ class FakeCodeFixer:
         media: SourceMedia | None = None,
         assessment: str = "",
         problems: str = "",
+        recheck: str = "",
     ) -> FixReport:
         session_id = session_id or f"fake-{uuid.uuid4().hex[:8]}"
         on_session(session_id)
+        if recheck:  # 接受前在最新代码上核对:默认方案没问题,不改文件;被要求调整时多写一行
+            self._raise_if_failing(defect.id)
+            if defect.id in self._adjusting:
+                self._adjusting.discard(defect.id)
+                demo = workdir / "fixmate-demo"
+                demo.mkdir(exist_ok=True)
+                with (demo / f"{defect.id}-adjusted.md").open("a") as f:
+                    f.write(f"{defect.id} 按最新代码调整了一处\n")
+                conclusion = ["最新代码里调用方改了,已相应调整方案。"]
+            else:
+                conclusion = ["已在最新代码上核对,方案没有问题。"]
+            return FixReport(
+                summary=[[f"修改了 fixmate-demo/{defect.id}.md"], ["补充必要的说明"]],
+                conclusion=conclusion,
+                session_id=session_id,
+                cost=self._charge(session_id),
+            )
         # 文件名带上会话号:接着上次的会话改,改的是同一个文件;全新处理一次,就是一个新文件,一定有改动
         target = workdir / "fixmate-demo" / f"{defect.id}-{session_id[-6:]}.md"
         target.parent.mkdir(exist_ok=True)

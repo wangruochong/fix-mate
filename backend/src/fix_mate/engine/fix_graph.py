@@ -118,6 +118,40 @@ class FixState(TypedDict, total=False):
     commit: str
 
 
+class Biller:
+    """AI 调用的记账:等一次调用结束,立刻汇报它的花费。修复图和接受前的核对共用。"""
+
+    def __init__(self, sessions: SessionStore, on_cost: Callable[[float], None]):
+        self._sessions = sessions
+        self._on_cost = on_cost
+
+    async def run[T: Assessment | FixReport](self, call: Awaitable[T], key: str, resumed: bool) -> T:
+        """等一次 AI 调用结束,并立刻汇报它的花费。失败的调用也花了钱,同样汇报后再抛出。
+
+        Claude 返回的 `total_cost_usd` 是**会话的累计费用**:接着旧会话(resume)时,它包含以前所有调用的钱
+        (用真实 Claude 验证过:同一个会话连续调用三次,返回 0.025、0.051、0.086)。所以这次花了多少,
+        要减去上次记下的累计值;累计值存在会话旁边(键加 `#cost`),新会话从 0 算。
+        """
+        try:
+            result = await call
+        except CodeFixerError as e:
+            self._report(self._delta(key, e.cost, resumed))
+            raise
+        self._report(self._delta(key, result.cost, resumed))
+        return result
+
+    def _delta(self, key: str, total: float, resumed: bool) -> float:
+        cost_key = f"{key}#cost"
+        previous = float(self._sessions.get(cost_key) or 0) if resumed else 0.0
+        if total > 0:
+            self._sessions.save(cost_key, repr(total))
+        return max(total - previous, 0.0)
+
+    def _report(self, usd: float) -> None:
+        if usd > 0:
+            self._on_cost(usd)
+
+
 class FixNodes:
     """图里的四个节点。依赖(改代码、git、数据库)都从构造函数传入,节点本身不碰任何外部系统的细节。"""
 
@@ -147,7 +181,7 @@ class FixNodes:
         self._note_views = note_views or (lambda _: [])
         self._mark_notes_used = mark_notes_used or (lambda _id, _ids: None)
         #: 每次调用 AI 之后汇报花了多少钱(失败和被打断的调用也汇报)
-        self._on_cost = on_cost or (lambda _: None)
+        self._biller = Biller(sessions, on_cost or (lambda _: None))
         #: 实时读取缺陷在飞书上的评论。没有(早期演示、开发)就不读
         self._fetch_comments = fetch_comments
         self._fixer = fixer
@@ -189,35 +223,12 @@ class FixNodes:
         return media, None
 
     async def _billed[T: Assessment | FixReport](self, call: Awaitable[T], key: str, resumed: bool) -> T:
-        """等一次 AI 调用结束,并立刻汇报它的花费。失败的调用也花了钱,同样汇报后再抛出。
-
-        Claude 返回的 `total_cost_usd` 是**会话的累计费用**:接着旧会话(resume)时,它包含以前所有调用的钱
-        (用真实 Claude 验证过:同一个会话连续调用三次,返回 0.025、0.051、0.086)。所以这次花了多少,
-        要减去上次记下的累计值;累计值存在会话旁边(键加 `#cost`),新会话从 0 算。
-        """
-        try:
-            result = await call
-        except CodeFixerError as e:
-            self._report_cost(self._delta(key, e.cost, resumed))
-            raise
-        self._report_cost(self._delta(key, result.cost, resumed))
-        return result
-
-    def _delta(self, key: str, total: float, resumed: bool) -> float:
-        cost_key = f"{key}#cost"
-        previous = float(self._sessions.get(cost_key) or 0) if resumed else 0.0
-        if total > 0:
-            self._sessions.save(cost_key, repr(total))
-        return max(total - previous, 0.0)
+        return await self._biller.run(call, key, resumed)
 
     def _report_notes_used(self, defect: Defect, notes: list[NoteView]) -> None:
         """补充已经交给 AI 了(出错、被打断的调用也算:提示词已经发出去了)。note_views 给的是缺陷上的全部补充。"""
         if notes:
             self._mark_notes_used(defect.id, [n.id for n in defect.notes])
-
-    def _report_cost(self, usd: float) -> None:
-        if usd > 0:
-            self._on_cost(usd)
 
     def _notes(self, defect: Defect) -> list[NoteView]:
         """最新的补充信息(每次都从库里取:AI 运行期间用户可能又加了)。"""

@@ -182,6 +182,7 @@ class ClaudeCodeFixer:
         media: SourceMedia | None = None,
         assessment: str = "",
         problems: str = "",
+        recheck: str = "",
     ) -> FixReport:
         options = self._options(
             workdir,
@@ -194,7 +195,9 @@ class ClaudeCodeFixer:
             resume=session_id,
             read_roots=_read_roots(notes, media),
         )
-        if problems and session_id:
+        if recheck:
+            prompt = recheck if session_id else f"{_defect_block(defect)}\n\n{recheck}"
+        elif problems and session_id:
             prompt = problems_prompt(problems)
         elif session_id:
             prompt = resume_prompt(comments, notes, media, assessment)

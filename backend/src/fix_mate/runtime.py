@@ -48,6 +48,7 @@ from fix_mate.services.errors import DomainError
 from fix_mate.services.events import EventBus
 from fix_mate.services.notifier import Notifier
 from fix_mate.services.poller import FeishuPoller
+from fix_mate.services.preaccept import PreAccept
 from fix_mate.services.presence import Presence
 from fix_mate.services.recorder import Recorder
 from fix_mate.services.scheduler import Scheduler
@@ -291,6 +292,7 @@ class Runtime:
         runner, accepter, feishu = ov.runner, ov.accepter, None
         workspace: GitWorkspace | None = None
         self._reviewer = None  # 真实引擎装配时才有:假的引擎没有真实的专属仓库可打开
+        self._preaccept = None  # 同上:接受前阶段要真实的 git 和改代码的 AI
         self._fake_fixer = None
 
         if runner is None and self._startup.engine == "graph":
@@ -328,6 +330,7 @@ class Runtime:
             asker,
             staleness,
             self._attachments,
+            preaccept=self._preaccept,
         )
         await scheduler.start()
         await commands.recover_accepts()
@@ -401,6 +404,7 @@ class Runtime:
             feishu = self.feishu
         fixer = self._build_fixer(settings)
         self._fake_fixer = fixer if isinstance(fixer, FakeCodeFixer) else None
+        checker = CoffeeChecker(self._startup.data_dir / "tools")  # 改完代码后的轻量检查(coffee 语法等)
         runner = GraphRunner(
             fixer=fixer,
             workspace=workspace,
@@ -411,7 +415,7 @@ class Runtime:
             fetch_comments=feishu.fetch_comments,  # AI 处理缺陷时实时读取飞书上的评论
             note_views=self._note_views,  # 处理人的补充(文字和图片路径)也交给 AI
             source_media=lambda defect: feishu.fetch_media(defect.id),  # 飞书里的图片(下载到本机)和视频名
-            checker=CoffeeChecker(self._startup.data_dir / "tools"),  # 改完代码后的轻量检查(coffee 语法等)
+            checker=checker,
         )
 
         accepter = GraphAccepter(
@@ -422,7 +426,22 @@ class Runtime:
             # 演示模式把每一步拉长一点,才看得到步骤切换(演示速度 0.1 时约 1.2 秒);真实模式不停
             step_delay=0.12 / self._startup.stub_speed if self._startup.dev else 0.0,
         )
+        # 接受前阶段:点接受后先拉最新 main,冲突转人工,有相关改动时让 AI 在最新代码上核对方案
+        self._preaccept = PreAccept(
+            repo=self._repo,
+            workspace=workspace,
+            fixer=fixer,
+            sessions=RepositorySessions(self._repo),
+            settings=self.setup.settings,
+            on_cost=lambda defect_id, usd: self._scheduler_add_cost(defect_id, usd),
+            checker=checker,
+        )
         return runner, accepter, feishu, workspace
+
+    def _scheduler_add_cost(self, defect_id: str, usd: float) -> None:
+        """接受前核对花的钱记到缺陷上。调度器在引擎装配完成后才有,调用时(接受时)一定已经有了。"""
+        if self.engine is not None:
+            self.engine.scheduler.add_cost(defect_id, usd)
 
     def _note_views(self, defect: Defect) -> list[NoteView]:
         """缺陷上的补充 → 交给 AI 的样子:图片换成本机文件的绝对路径(文件已被删掉的不带)。"""

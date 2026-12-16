@@ -128,10 +128,12 @@ PRECHECK_STEP = -1
 class AcceptFailed(Exception):
     """接受流程在某一步失败了。缺陷保持待审核,用户再点接受会从这一步继续。"""
 
-    def __init__(self, step: int, message: str):
+    def __init__(self, step: int, message: str, *, conflict: bool = False):
         super().__init__(message)
         self.step = step
         self.message = message
+        #: 失败是因为把修复放进 main 时和最新代码冲突:重试没有用,要走冲突现场(见 services/preaccept.py)
+        self.conflict = conflict
 
 
 class Accepter(Protocol):
