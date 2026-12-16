@@ -432,7 +432,6 @@ class Runtime:
             workspace=workspace,
             fixer=fixer,
             sessions=RepositorySessions(self._repo),
-            settings=self.setup.settings,
             on_cost=lambda defect_id, usd: self._scheduler_add_cost(defect_id, usd),
             checker=checker,
         )

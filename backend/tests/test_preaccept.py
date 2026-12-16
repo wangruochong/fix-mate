@@ -10,7 +10,6 @@ import pytest
 from fix_mate.adapters.fakes import FakeCodeFixer, FakeFeishu, FakeJenkins
 from fix_mate.adapters.git import GitError, GitWorkspace
 from fix_mate.domain.models import Fix
-from fix_mate.domain.settings import AppSettings
 from fix_mate.engine.accepter import GraphAccepter
 from fix_mate.engine.external import CheckItem
 from fix_mate.services.preaccept import PreAccept, identifiers
@@ -52,7 +51,6 @@ class Env:
         from fix_mate.store.repository import Repository
 
         self.repo = Repository(open_database(":memory:"))
-        self.settings = AppSettings()
         self.fixer = CountingFixer()
         self.sessions = MemorySessions()
         self.costs: list[tuple[str, float]] = []
@@ -65,7 +63,6 @@ class Env:
             workspace=self.workspace,
             fixer=self.fixer,
             sessions=self.sessions,
-            settings=lambda: self.settings,
             on_cost=lambda defect_id, usd: self.costs.append((defect_id, usd)),
             checker=self.checker,
         )
@@ -175,12 +172,6 @@ class TestRelatedChanges:
         assert "调整" in result.fix.adjusted and "重新" in result.message
         assert any(f.name.endswith("-adjusted.md") for f in result.fix.files)  # 新的改动内容
         assert result.fix.commit != fix.commit and result.base == env.repos.origin_main()
-
-    async def test_always_verify_checks_even_when_main_has_not_moved(self, env):
-        fix, _ = await env.make_fix()
-        env.settings = AppSettings(accept_verify_always=True)
-        result = await env.run(fix)
-        assert len(env.fixer.calls) == 1 and result.kind == "proceed"
 
     async def test_a_syntax_error_after_the_check_is_repaired_once(self, env):
         fix, _ = await env.make_fix()

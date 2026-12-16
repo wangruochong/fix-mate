@@ -9,7 +9,7 @@
                                                 └─ 方案变了 ─▶ 不接受,请用户重新看一眼再接受
 
 「相关改动」分两层,都不花钱:改过方案所改的文件(`commits_touching`);改动里出现了方案用到的标识符(`symbol_overlap`,
-抓「位置不重叠、逻辑上相关」的情况)。设置里可以打开「总是核对」,不管有没有相关改动都让 AI 核对。
+抓「位置不重叠、逻辑上相关」的情况)。
 「方案变没变」看改动指纹(`patch_id`):变基后提交号会变、行号会挪,但增删的行没变,指纹就不变。
 
 这一阶段在 7 步之前,不占七步的编号(进行中的接受记录升级后不会错位);没有任何不可撤销的动作。
@@ -26,7 +26,6 @@ from typing import Literal
 
 from fix_mate.adapters.git import ConflictError, GitError, commit_message
 from fix_mate.domain.models import CheckResult, CodeSegment, Defect, Fix, RichText
-from fix_mate.domain.settings import AppSettings
 from fix_mate.engine.external import CodeChecker, CodeFixer, SessionStore, Workspace
 from fix_mate.engine.fix_graph import Biller
 from fix_mate.services.staleness import defect_of_subject
@@ -163,7 +162,6 @@ class PreAccept:
         workspace: Workspace,
         fixer: CodeFixer,
         sessions: SessionStore,
-        settings: Callable[[], AppSettings],
         on_cost: Callable[[str, float], None],
         checker: CodeChecker | None = None,
     ):
@@ -171,7 +169,6 @@ class PreAccept:
         self._ws = workspace
         self._fixer = fixer
         self._sessions = sessions
-        self._settings = settings
         self._on_cost = on_cost
         self._checker = checker
 
@@ -191,12 +188,11 @@ class PreAccept:
             except GitError:
                 log.warning("%s 的方案基线和提交都找不到,跳过接受前的核对", defect.id)
                 return PreAcceptResult("proceed")
-        always = self._settings().accept_verify_always
-        if base == tip and not always:
+        if base == tip:
             return PreAcceptResult("proceed")  # main 没动
 
         hits = await self._related(defect, base, fix)
-        if not hits and not always:
+        if not hits:
             return PreAcceptResult("proceed")  # main 动了,但和这个方案没有关系
 
         old_patch = await self._ws.patch_id(fix.commit)  # 变基会换提交,先记下原来的指纹

@@ -1,4 +1,4 @@
-import { Bell, BellRing, Bot, Code2, Copy, FolderOpen, GitCompare, GitMerge, MessageCircleQuestion, User, Zap } from 'lucide-react'
+import { Bell, BellRing, Bot, Code2, Copy, FolderOpen, GitCompare, MessageCircleQuestion, User, Zap } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useState } from 'react'
 import { notify } from '@/lib/toast'
@@ -158,13 +158,6 @@ function SettingsForm({ setup }: { setup: SetupState }) {
           desc="AI 觉得描述不清楚时,会在飞书缺陷的评论区 @ 创建人,请他补充,并等待回复(最多 3 轮、3 天)。关闭后,信息不足的缺陷会转给你手动处理。"
         >
           <Switch label="信息不足时 @ 创建人" checked={saved.askCreator} onCheckedChange={(v) => toggle({ askCreator: v })} />
-        </SettingRow>
-        <SettingRow
-          icon={GitMerge}
-          title="接受前总是让 AI 核对方案"
-          desc="点「接受并发布」时会先拉取最新 main:没有冲突、main 上也没有相关改动就直接接受。打开后,即使没有相关改动,也让 AI 在最新代码上核对一遍方案,更稳,但每次接受多花一次 AI 费用和一两分钟。"
-        >
-          <Switch label="接受前总是让 AI 核对方案" checked={saved.acceptVerifyAlways} onCheckedChange={(v) => toggle({ acceptVerifyAlways: v })} />
         </SettingRow>
       </Section>
 
