@@ -92,6 +92,10 @@ _MAX_NOTE_TEXT = 2000
 _MAX_NOTES_TOTAL = 8000
 
 
+#: 命令行返回的单条消息上限。读图片时一条消息就是整张图的 base64(约原图的 4/3 倍)
+MAX_MESSAGE_BYTES = 64 * 1024 * 1024
+
+
 class ClaudeError(CodeFixerError):
     """Claude Code 没有完成任务。消息会直接展示给用户。"""
 
@@ -236,6 +240,8 @@ class ClaudeCodeFixer:
             add_dirs=list(read_roots),  # 让 Claude 自己的权限也认这些目录;写入由守卫挡住(只读根不允许改)
             max_turns=max_turns,
             max_budget_usd=budget,
+            # AI 读一张大截图,命令行会把整张图(base64)放在一条消息里返回,SDK 默认 1MB 就报错;飞书截图常有 2MB 以上
+            max_buffer_size=MAX_MESSAGE_BYTES,
             output_format={"type": "json_schema", "schema": schema},
             resume=resume,
         )

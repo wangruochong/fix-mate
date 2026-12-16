@@ -103,6 +103,14 @@ class TestAssess:
         assert set(options[0].tools) == {"Read", "Grep", "Glob"}  # 没有任何修改能力
         assert options[0].permission_mode == "dontAsk"
 
+    async def test_the_message_buffer_fits_a_large_screenshot(self, tmp_path):
+        """真实故障:AI 读了 2MB 的飞书截图,命令行把整张图放在一条消息里,超过 SDK 默认的 1MB 上限就报错。"""
+        fixer, _, options = fixer_with(
+            [result(structured={"verdict": "unfixable", "confidence": 60, "reason": "x", **NO_EXTRAS})]
+        )
+        await fixer.assess(DEFECT, tmp_path)
+        assert options[0].max_buffer_size >= 16 * 1024 * 1024
+
 
 class TestAssessVerdicts:
     def data(self, **kw):
