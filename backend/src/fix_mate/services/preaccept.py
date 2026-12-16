@@ -3,7 +3,7 @@
     取最新 main ─▶ main 没动 ─────────────────────────────────────────▶ 直接接受
                 └▶ 动了,但没有改到方案的文件、也没碰方案用到的名字 ─▶ 直接接受(接受第 2 步 git 自己会发现冲突)
                 └▶ 有相关改动 ─▶ 把修复分支变基到最新 main
-                                  ├─ 冲突 ───▶ 冲突现场放进审核目录,交给用户(不能自动解决)
+                                  ├─ 冲突 ───▶ 变基停在冲突上,留在这个缺陷自己的工作目录里,交给用户解决
                                   └─ 不冲突 ─▶ AI 在最新代码上核对方案(需要就直接调整)
                                                 ├─ 方案没变 ─▶ 用变基后的提交接受
                                                 └─ 方案变了 ─▶ 不接受,请用户重新看一眼再接受
@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from fix_mate.adapters.git import ConflictError, GitError, commit_message
+from fix_mate.adapters.git import ConflictError, GitError
 from fix_mate.domain.models import CheckResult, CodeSegment, Defect, Fix, RichText
 from fix_mate.engine.external import CodeChecker, CodeFixer, SessionStore, Workspace
 from fix_mate.engine.fix_graph import Biller
@@ -174,7 +174,7 @@ class PreAccept:
 
     # ------------------------------------------------------------ 入口
 
-    async def run(self, defect: Defect, prefix: str, note: Callable[[str], None]) -> PreAcceptResult:
+    async def run(self, defect: Defect, note: Callable[[str], None]) -> PreAcceptResult:
         """跑接受前阶段。出错(git、AI)直接抛出,由调用方记成「接受前的检查没通过」,用户重试会再跑一遍。"""
         fix = defect.fix
         assert fix is not None
@@ -200,7 +200,7 @@ class PreAccept:
         try:
             prepared = await self._ws.prepare(defect.id)
         except ConflictError:
-            files = await self.conflict_site(defect, prefix)
+            files = await self.conflict_site(defect)
             return PreAcceptResult("conflict", files=files, message=conflict_message(files))
         try:
             return await self._verify(defect, fix, prepared.path, prepared.base_commit, hits, old_patch, note)
@@ -208,15 +208,39 @@ class PreAccept:
             await self._ws.save_progress(defect.id)  # 留着分支,删掉临时目录;下次重试从分支重建
             raise
 
-    async def publish_resolved(self, defect_id: str) -> str:
-        """用户在审核目录解决冲突并提交之后:校验并推到远端 main,返回提交号。"""
-        return await self._ws.publish_resolved(defect_id)
-
-    async def conflict_site(self, defect: Defect, prefix: str) -> list[str]:
-        """在审核目录里准备冲突现场,返回冲突的文件。接受第 2 步偶发的冲突也走这里。"""
-        files = await self._ws.prepare_conflict_site(defect.id, commit_message(defect.id, defect.title, prefix))
+    async def conflict_site(self, defect: Defect) -> list[str]:
+        """准备冲突现场:变基停在冲突上,留在这个缺陷自己的工作目录里,返回冲突的文件。接受第 2 步偶发的冲突也走这里。"""
+        files = await self._ws.prepare_conflict(defect.id)
         await self._ws.reset_main()  # 接受第 2 步可能已经在本地 main 上放了提交:对齐回远端,不留半成品
         return files
+
+    async def conflict_resolved(self, defect: Defect, note: Callable[[str], None]) -> PreAcceptResult:
+        """用户解决了冲突(做完了 `git rebase --continue`):校验,跑语法检查,压成一个提交,更新方案。
+
+        不替用户推送:结果回到待审核(kind 为 adjusted),请他重新看一眼解决后的改动再接受,接受仍走七步。
+        校验没通过(变基还没结束、有未提交的改动、不在最新 main 之上、语法错误)抛出 GitError,原因写给用户。
+        """
+        fix = defect.fix
+        assert fix is not None
+        note("正在校验你解决后的代码…")
+        workdir, tip = await self._ws.check_resolved(defect.id)
+        checks = []
+        if self._checker is not None:
+            checks = await self._checker.check(workdir, tip)
+            errors = [i for i in checks if i.status == "fail"]
+            if errors:  # 用户解决冲突的结果不让 AI 改,拒绝并说明,他改好再点
+                raise GitError("语法检查没通过:" + "；".join(f"{i.name}:{i.detail}" for i in errors))
+        finished = await self._ws.finish(defect.id, f"fix: {defect.id} {defect.title}")
+        update: dict = {
+            "commit": finished.commit,
+            "files": await self._ws.diff(finished.base_commit, finished.commit),
+            "conflicts": [],
+            "adjusted": "冲突已由你解决,这里是解决后的改动。",
+        }
+        if checks:
+            update["checks"] = [CheckResult(name=i.name, status=i.status, detail=i.detail) for i in checks]  # type: ignore[arg-type]
+        message = "冲突已解决,方案已更新。请重新看一下解决后的改动,没问题再点「接受并发布」。"
+        return PreAcceptResult("adjusted", fix=_updated(fix, update), base=finished.base_commit, message=message)
 
     # ------------------------------------------------------------ 有没有相关改动
 
@@ -323,6 +347,7 @@ def _recheck_prompt(fix: Fix, hits: list[tuple[str, str]]) -> str:
 def conflict_message(files: list[str]) -> str:
     shown = "、".join(files[:5]) + ("等" if len(files) > 5 else "")
     return (
-        f"和 main 上的最新代码冲突{f'(冲突的文件:{shown})' if files else ''}。冲突现场已经准备在审核目录里:"
-        "用「在编辑器中打开」或「去审核」打开,解决冲突并提交(提交信息已预填好),再点「我已解决并提交」。"
+        f"和 main 上的最新代码冲突{f'(冲突的文件:{shown})' if files else ''}。冲突现场已经准备在这个缺陷自己的"
+        "工作目录里(变基停在冲突上):用「在编辑器中打开」或「去审核」打开,解决冲突后 `git add`、`git rebase --continue`"
+        "(Fork 里点「继续变基」),再点「我已解决冲突」。"
     )

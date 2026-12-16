@@ -83,8 +83,13 @@ class Env:
     def defect(self, fix: Fix):
         return make_defect(DEFECT_ID, "review", title="标题", fix=fix)
 
-    async def run(self, fix: Fix, prefix: str = ""):
-        return await self.preaccept().run(self.defect(fix), prefix, self.notes.append)
+    async def run(self, fix: Fix):
+        return await self.preaccept().run(self.defect(fix), self.notes.append)
+
+    @property
+    def site(self) -> Path:
+        """冲突现场:这个缺陷自己的工作目录。"""
+        return self.repos.clone.parent / "worktrees" / DEFECT_ID
 
 
 @pytest.fixture
@@ -200,82 +205,109 @@ class TestConflict:
         env.repos.colleague_commit("a.txt", "line1\nTHEIRS\nline3\n", "[BUG-9]别人也改了第二行")
         return fix
 
-    async def test_a_rebase_conflict_leaves_the_conflict_in_the_review_directory_and_nothing_else(self, env):
+    @staticmethod
+    def resolve(env, content="line1\nMERGED\nline3\n"):
+        """用户的做法:改文件、git add、git rebase --continue。"""
+        (env.site / "a.txt").write_text(content)
+        run(env.site, "add", "-A")
+        run(env.site, "-c", "core.editor=true", "rebase", "--continue")
+
+    async def test_a_rebase_conflict_stops_in_the_defects_own_worktree_and_nothing_else_is_left(self, env):
         fix = await self.conflicting(env)
-        result = await env.run(fix, prefix="版本A")
+        result = await env.run(fix)
         assert result.kind == "conflict" and result.files == ["a.txt"]
         assert env.fixer.calls == []  # 冲突了就不让 AI 核对
-        # 现场:审核目录里 a.txt 带着冲突标记,没有提交
-        assert "<<<<<<<" in (env.review / "a.txt").read_text()
-        assert run(env.review, "diff", "--name-only", "--diff-filter=U") == "a.txt"
-        assert run(env.review, "rev-parse", "HEAD") == env.repos.origin_main()  # 停在最新的 main 上
-        # 提交信息模板已预填:[前缀][缺陷编号]标题
-        assert run(env.review, "config", "commit.template")
-        template = Path(run(env.review, "config", "commit.template"))
-        assert "[版本A][BUG-1]标题" in template.read_text()
-        # 专属仓库的主工作区是干净的,修复分支还在,没有变基的残留
+        # 现场:缺陷自己的工作目录里,变基停在冲突上(没有撤销),文件带着冲突标记
+        assert "<<<<<<<" in (env.site / "a.txt").read_text()
+        assert run(env.site, "diff", "--name-only", "--diff-filter=U") == "a.txt"
+        assert "rebase in progress" in run(env.site, "status")
+        # 专属仓库的主工作区是干净的,修复分支还指着原来的修复提交
         assert run(env.repos.clone, "status", "--porcelain") == ""
         assert run(env.repos.clone, "branch", "--show-current") == "main"
         assert run(env.repos.clone, "rev-parse", f"fixmate/{DEFECT_ID}") == fix.commit
-        assert not (env.repos.clone.parent / "worktrees" / DEFECT_ID).exists()
+        assert not env.review.exists()  # 没有动审核目录
 
-    async def test_opening_the_review_directory_again_keeps_the_conflict_site(self, env):
+    async def test_the_open_buttons_point_at_the_conflict_worktree_and_leave_it_alone(self, env):
         fix = await self.conflicting(env)
         await env.run(fix)
-        await env.workspace.checkout_for_review(DEFECT_ID)  # 「去审核」「在编辑器中打开」
-        assert "<<<<<<<" in (env.review / "a.txt").read_text()  # 没有被覆盖
+        opened = await env.workspace.checkout_for_review(DEFECT_ID)  # 「去审核」「在编辑器中打开」
+        assert opened == env.site and "<<<<<<<" in (env.site / "a.txt").read_text()  # 没有被覆盖
 
-    async def test_a_new_fix_for_the_same_defect_replaces_a_stale_site(self, env):
+    async def test_another_defects_review_does_not_touch_this_conflict(self, env):
+        """真实风险:审核目录所有缺陷共用,点别的缺陷的「去审核」会清掉用户解决到一半的内容。现场独立之后不会。"""
         fix = await self.conflicting(env)
         await env.run(fix)
-        run(env.repos.clone, "branch", "-f", f"fixmate/{DEFECT_ID}", fix.commit + "~1")  # 方案变了:分支指向别的提交
-        await env.workspace.checkout_for_review(DEFECT_ID)
-        assert "<<<<<<<" not in (env.review / "a.txt").read_text()
+        (env.site / "a.txt").write_text("用户解决到一半的内容\n")
+        run(env.repos.clone, "branch", "fixmate/BUG-2", "main")  # 另一个待审核缺陷
+        await env.workspace.checkout_for_review("BUG-2")
+        assert (env.site / "a.txt").read_text() == "用户解决到一半的内容\n"
 
-    async def test_resolving_and_publishing_pushes_the_users_commit(self, env):
+    async def test_resolving_updates_the_fix_and_hands_it_back_for_a_second_look_without_pushing(self, env):
         fix = await self.conflicting(env)
         await env.run(fix)
-        (env.review / "a.txt").write_text("line1\nMERGED\nline3\n")
-        run(env.review, "add", "-A")
-        run(env.review, "commit", "-m", "[BUG-1]标题")
-        commit = await env.preaccept().publish_resolved(DEFECT_ID)
-        assert env.repos.origin_main() == commit
-        assert env.repos.origin_file("a.txt") == "line1\nMERGED\nline3"
-        assert not run(env.repos.clone, "branch", "--list", f"fixmate/{DEFECT_ID}")  # 临时分支删了
-        assert run(env.repos.clone, "status", "--porcelain") == ""
+        origin_before = env.repos.origin_main()
+        self.resolve(env)
+        result = await env.preaccept().conflict_resolved(env.defect(fix), env.notes.append)
+        assert result.kind == "adjusted" and "冲突已解决" in result.message
+        assert result.fix.commit not in (fix.commit, origin_before) and result.fix.adjusted
+        assert result.base == origin_before  # 建立在最新 main 之上
+        assert [f.name for f in result.fix.files] == ["a.txt"]
+        assert env.repos.origin_main() == origin_before  # 什么都没推
+        assert not env.site.exists()  # 现场清理了,分支留着
+        assert run(env.repos.clone, "rev-parse", f"fixmate/{DEFECT_ID}") == result.fix.commit
+        assert run(env.repos.clone, "show", f"{result.fix.commit}:a.txt") == "line1\nMERGED\nline3"
 
     @pytest.mark.parametrize(
         ("setup", "expected"),
         [
-            ("dirty", "没提交"),
-            ("nocommit", "还没有新的提交"),
-            ("nodefectid", "缺陷编号"),
-            ("moved", "又有了新提交"),
+            ("not_continued", "变基还没有结束"),
+            ("aborted", "还不在最新 main 之上"),
+            ("moved", "还不在最新 main 之上"),
+            ("site_gone", "现场不见了"),
         ],
     )
-    async def test_publishing_checks_what_the_user_did(self, env, setup, expected):
+    async def test_resolving_checks_what_the_user_did(self, env, setup, expected):
         fix = await self.conflicting(env)
         await env.run(fix)
-        if setup == "dirty":
-            pass  # 冲突还在,什么都没做
-        elif setup == "nocommit":
-            run(env.review, "checkout", "--", ".") if False else None
-            run(env.review, "reset", "--hard")  # 把冲突丢了,没有新提交
-        else:
-            (env.review / "a.txt").write_text("line1\nMERGED\nline3\n")
-            run(env.review, "add", "-A")
-            run(env.review, "commit", "-m", "没带编号的提交" if setup == "nodefectid" else "[BUG-1]标题")
-            if setup == "moved":
-                env.repos.colleague_commit("c.txt", "又来了\n", "[BUG-8]main 又前进了")
-        origin_before = env.repos.origin_main()
+        if setup == "not_continued":
+            (env.site / "a.txt").write_text("line1\nMERGED\nline3\n")  # 改了,但没有 add 和 --continue
+        elif setup == "aborted":
+            run(env.site, "rebase", "--abort")
+        elif setup == "moved":
+            self.resolve(env)
+            env.repos.colleague_commit("c.txt", "又来了\n", "[BUG-8]main 又前进了")
+        elif setup == "site_gone":
+            run(env.repos.clone, "worktree", "remove", "--force", str(env.site))
         with pytest.raises(GitError, match=expected):
-            await env.preaccept().publish_resolved(DEFECT_ID)
-        assert env.repos.origin_main() == origin_before or setup == "moved"  # 校验没过,什么都没推
+            await env.preaccept().conflict_resolved(env.defect(fix), env.notes.append)
+        if setup != "site_gone":
+            assert env.site.exists()  # 校验没过:现场原样留着,用户可以接着解决
 
-    async def test_publishing_without_a_site_is_refused(self, env):
-        await env.make_fix()
-        with pytest.raises(GitError, match="没有这个缺陷的冲突现场"):
-            await env.preaccept().publish_resolved(DEFECT_ID)
+    async def test_a_syntax_error_in_the_users_resolution_is_refused_not_fixed_by_the_ai(self, env):
+        fix = await self.conflicting(env)
+        await env.run(fix)
+        self.resolve(env)
+        env.checker = ScriptedChecker([CheckItem("coffee 语法", "fail", "a.coffee:1:5: error: missing )")])
+        with pytest.raises(GitError, match=r"语法检查没通过.*missing"):
+            await env.preaccept().conflict_resolved(env.defect(fix), env.notes.append)
+        assert env.fixer.calls == [] and env.site.exists()  # 用户的解决结果不让 AI 改,现场还在
+
+    async def test_reprocessing_a_conflicted_defect_aborts_the_rebase_instead_of_committing_the_markers(self, env):
+        """重新处理会先 save_progress:不能把冲突标记提交成临时提交,也不能让 AI 在冲突现场里接着改。"""
+        fix = await self.conflicting(env)
+        await env.run(fix)
+        await env.workspace.save_progress(DEFECT_ID)
+        assert not env.site.exists()  # 目录删了
+        assert (
+            run(env.repos.clone, "rev-parse", f"fixmate/{DEFECT_ID}") == fix.commit
+        )  # 分支还是原来的修复提交,没有多出临时提交
+
+    async def test_asking_again_rebuilds_the_site_from_scratch(self, env):
+        fix = await self.conflicting(env)
+        await env.run(fix)
+        (env.site / "a.txt").write_text("没解决完\n")
+        assert await env.workspace.prepare_conflict(DEFECT_ID) == ["a.txt"]  # 重新准备(accept 会被拦,这里直接测底层)
+        assert "<<<<<<<" in (env.site / "a.txt").read_text()
 
 
 class TestThroughCommands:
@@ -315,23 +347,23 @@ class TestThroughCommands:
         with pytest.raises(DomainError, match="没解决的冲突"):
             await w.commands.accept(DEFECT_ID)  # 再点接受会覆盖用户解决到一半的现场,不允许
 
-    async def test_resolving_pushes_for_the_user_and_finishes_the_remaining_steps(self, world):
+    async def test_resolving_hands_the_fix_back_and_the_second_accept_finishes_through_the_seven_steps(self, world):
         w = world
         await self.review_defect(w, "line1\nFIXED\nline3\n")
         w.env.repos.colleague_commit("a.txt", "line1\nTHEIRS\nline3\n", "[BUG-9]别人也改了第二行")
         await w.commands.accept(DEFECT_ID)
         await w.wait_until(lambda: w.defect(DEFECT_ID).accept_error is not None)
-        review = w.env.review
-        (review / "a.txt").write_text("line1\nMERGED\nline3\n")
-        run(review, "add", "-A")
-        run(review, "commit", "-m", "[BUG-1]标题")
+        origin_before = w.env.repos.origin_main()
+        TestConflict.resolve(w.env)
         await w.commands.conflict_resolved(DEFECT_ID)
-        await w.wait_until(lambda: w.defect(DEFECT_ID).state == "accepted")
+        await w.wait_until(lambda: (w.defect(DEFECT_ID).accept_error or object()).kind == "adjusted")
         d = w.defect(DEFECT_ID)
-        assert d.outcome.kind == "accepted" and d.outcome.ota
-        assert w.env.repos.origin_file("a.txt") == "line1\nMERGED\nline3"  # 推的是用户解决后的提交
-        assert w.jenkins.builds == [w.env.repos.origin_main()]  # 对它打包
-        assert w.feishu_fake.resolved == [DEFECT_ID]
+        assert d.state == "review" and d.fix.adjusted and w.env.repos.origin_main() == origin_before  # 还没推
+        assert w.jenkins.builds == []
+        await w.commands.accept(DEFECT_ID)  # 用户重新看过,再点接受
+        await w.wait_until(lambda: w.defect(DEFECT_ID).state == "accepted")
+        assert w.env.repos.origin_file("a.txt") == "line1\nMERGED\nline3"  # 推的是解决后的内容
+        assert w.jenkins.builds == [w.env.repos.origin_main()] and w.feishu_fake.resolved == [DEFECT_ID]
 
     async def test_a_bad_resolution_is_explained_and_the_user_can_try_again(self, world):
         w = world
@@ -342,7 +374,9 @@ class TestThroughCommands:
         await w.commands.conflict_resolved(DEFECT_ID)  # 什么都没解决
         await w.wait_until(lambda: DEFECT_ID not in w.commands._accepting)
         e = w.defect(DEFECT_ID).accept_error
-        assert e.kind == "conflict" and e.files == ["a.txt"] and "没提交" in e.message  # 还是冲突状态,原因说清楚了
+        assert (
+            e.kind == "conflict" and e.files == ["a.txt"] and "变基还没有结束" in e.message
+        )  # 还是冲突状态,原因说清楚了
 
     async def test_an_adjusted_fix_is_saved_and_not_accepted_until_confirmed(self, world):
         w = world

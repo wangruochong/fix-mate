@@ -29,7 +29,6 @@ from fix_mate.domain.models import (
     AcceptError,
     AcceptingInfo,
     AcceptProgressEvent,
-    AcceptRecord,
     AppNotification,
     Defect,
     DefectList,
@@ -554,7 +553,7 @@ class Commands:
 
         log.info("开始接受 %s", defect.id)
         if self._preaccept is not None and self._is_fresh_accept(defect.id):
-            updated = await self._run_preaccept(defect, prefix)
+            updated = await self._run_preaccept(defect)
             if updated is None:  # 冲突、方案被调整或出错:已经记下,不继续
                 return
             defect = updated
@@ -573,11 +572,11 @@ class Commands:
             self._bus.publish(AcceptProgressEvent(defect_id=defect_id, step=0, note=text))
         self._bus.changed()
 
-    async def _run_preaccept(self, defect: Defect, prefix: str) -> Defect | None:
+    async def _run_preaccept(self, defect: Defect) -> Defect | None:
         """接受前阶段。返回换成了新方案的缺陷(继续七步);冲突、方案被调整、出错返回 None(已经记下原因)。"""
         assert self._preaccept is not None
         try:
-            result = await self._preaccept.run(defect, prefix, lambda text: self._set_note(defect.id, text))
+            result = await self._preaccept.run(defect, lambda text: self._set_note(defect.id, text))
         except Exception as e:  # git、AI 出的任何错都要告诉用户,不能让后台任务悄悄死掉。重试会再跑一遍
             log.exception("接受 %s 前核对最新代码失败", defect.id)
             self._set_note(defect.id, None)
@@ -612,7 +611,7 @@ class Commands:
             result = await self._accepter.accept(defect, progress, prefix)
         except AcceptFailed as e:
             log.warning("接受 %s 在第 %d 步失败:%s", defect.id, e.step + 1, e.message)
-            if e.conflict and self._preaccept is not None and await self._conflict_after_steps(defect, prefix):
+            if e.conflict and self._preaccept is not None and await self._conflict_after_steps(defect):
                 return
             await self._record_accept_failure(defect.id, e.step, e.message)
             return
@@ -640,11 +639,11 @@ class Commands:
             )
         await self._refresh_staleness()  # main 动了:别的待审核方案可能因此过期
 
-    async def _conflict_after_steps(self, defect: Defect, prefix: str) -> bool:
+    async def _conflict_after_steps(self, defect: Defect) -> bool:
         """七步里把修复放进 main 时冲突了(快速通道里 git 偶发的):重试没有用,改走冲突现场。成功返回 True。"""
         assert self._preaccept is not None
         try:
-            files = await self._preaccept.conflict_site(defect, prefix)
+            files = await self._preaccept.conflict_site(defect)
         except Exception:
             log.exception("准备 %s 的冲突现场失败", defect.id)
             return False
@@ -655,7 +654,7 @@ class Commands:
         return True
 
     async def conflict_resolved(self, defect_id: str) -> None:
-        """用户在审核目录解决了冲突并提交:校验、替他推到远端 main,再接着做打 OTA 和回写飞书。后台执行。"""
+        """用户在冲突现场解决了冲突(做完 `git rebase --continue`):校验、更新方案,回到待审核请他重新确认。后台执行。"""
         if self._preaccept is None:
             raise DomainError("当前模式不支持这个操作")
         async with self._scheduler.lock:
@@ -671,23 +670,23 @@ class Commands:
     async def _run_resolved(self, defect: Defect) -> None:
         assert self._preaccept is not None and defect.accept_error is not None
         files = list(defect.accept_error.files)
-        self._set_note(defect.id, "正在校验你的提交并推送到远端…")
         try:
-            commit = await self._preaccept.publish_resolved(defect.id)
-        except Exception as e:  # 校验没通过或推送被拒绝:原因要让用户看懂,他改好后可以再点
+            result = await self._preaccept.conflict_resolved(defect, lambda text: self._set_note(defect.id, text))
+        except Exception as e:  # 校验没通过(变基没结束、有未提交的改动、语法错误……):原因让用户看懂,他改好后可以再点
             self._set_note(defect.id, None)
-            log.warning("%s 解决冲突后的提交没能推送:%s", defect.id, e)
+            log.warning("%s 解决冲突后的校验没通过:%s", defect.id, e)
             await self._record_accept_failure(defect.id, PRECHECK_STEP, str(e), kind="conflict", files=files)
             return
         self._set_note(defect.id, None)
-        log.info("%s 解决冲突后的提交 %s 已推送,接着打包", defect.id, commit[:10])
-        # 前四步(同步、放入、删分支、推送)已经由这一次推送完成:预填进度,七步从第 5 步(打 OTA)接着走
-        self._repo.save_accept_record(defect.id, AcceptRecord(done=4, picked_commit=commit, pushed_commit=commit))
+        log.info("%s 的冲突已解决,方案已更新,等用户重新确认", defect.id)
         async with self._scheduler.lock:
             fresh = self._get_defect(defect.id)
-            fresh.accept_error = None
+            fresh.fix = result.fix
+            fresh.needs_recheck = False
+            if result.base:
+                self._repo.save_fix_base(defect.id, result.base)
             self._repo.save_defect(fresh)
-        await self._run_steps(self._get_defect(defect.id))
+        await self._record_accept_failure(defect.id, PRECHECK_STEP, result.message, kind="adjusted")
 
     async def _refresh_staleness(self) -> None:
         if self._staleness is None:

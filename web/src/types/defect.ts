@@ -164,7 +164,7 @@ export interface AcceptError {
   /** 失败的步骤,从 0 开始(共 7 步);-1 表示接受前的检查没通过(还没做任何改动) */
   step: number
   message: string
-  /** 接受前阶段的两种结果(不是普通失败):conflict 和 main 上的最新代码冲突,现场在审核目录;adjusted AI 在最新代码上调整了方案,请重新确认 */
+  /** 接受前阶段的两种结果(不是普通失败):conflict 和 main 上的最新代码冲突,现场在这个缺陷自己的工作目录里(变基停在冲突上);adjusted AI 在最新代码上调整了方案,请重新确认 */
   kind?: 'conflict' | 'adjusted'
   /** kind 为 conflict 时,冲突的文件 */
   files: string[]

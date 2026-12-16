@@ -209,8 +209,8 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
 }
 
 /**
- * 接受时和 main 上的最新代码冲突:冲突现场已经放在审核目录里(没有提交,冲突标记留在文件中)。
- * 用户在里面解决并提交,点「我已解决并提交」,FixMate 校验后替他推到远端,再接着打包。
+ * 接受时和 main 上的最新代码冲突:冲突现场放在这个缺陷自己的工作目录里(变基停在冲突上,冲突标记留在文件中)。
+ * 用户在里面解决、git add、git rebase --continue,点「我已解决冲突」,FixMate 校验后更新方案并回到待审核,请他重新看一眼再接受。
  */
 function ConflictCard({ defect }: { defect: Defect }) {
   const error = defect.acceptError!
@@ -231,7 +231,7 @@ function ConflictCard({ defect }: { defect: Defect }) {
         <ReviewLinks defectId={defect.id} conflict shortcuts={false} />
         <Button size="sm" data-testid="conflict-resolved" onClick={() => void actions.conflictResolved(defect.id).catch(() => {})}>
           <Check />
-          我已解决并提交
+          我已解决冲突
         </Button>
       </div>
       <Note>不想自己解决,也可以点底部的「重新处理」,让 AI 基于最新代码重做一遍。</Note>

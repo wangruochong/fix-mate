@@ -107,7 +107,7 @@ export function StateBadge({ defect }: { defect: Pick<Defect, 'id' | 'state' | '
   }
   if (defect.state === 'review' && defect.acceptError?.kind === 'conflict') {
     return (
-      <Tag tone="bad" title="接受时和 main 上的最新代码冲突,冲突现场在审核目录,要你解决">
+      <Tag tone="bad" title="接受时和 main 上的最新代码冲突,冲突现场在这个缺陷自己的工作目录里,要你解决">
         有冲突
       </Tag>
     )

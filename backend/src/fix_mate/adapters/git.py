@@ -151,6 +151,8 @@ class GitWorkspace:
         async with self._lock:
             if not path.exists():
                 return
+            if await self._rebase_in_progress(path):  # 冲突现场(变基停在冲突上):撤销它,否则会把冲突标记提交成临时提交
+                await self._git("rebase", "--abort", cwd=path, check=False)
             await self._commit_everything(path, f"wip: {defect_id}")
             await self._git("worktree", "remove", str(path))
 
@@ -195,20 +197,19 @@ class GitWorkspace:
         它用**游离 HEAD**停在提交上,不检出分支(分支删除、再检出都不受影响);用户在里面留下的改动会被强制丢掉。
         不碰主工作区(接受流程在那里操作),也不碰每个缺陷处理时的目录。
 
-        例外:这个缺陷正处在**冲突现场**(接受时和 main 冲突,现场就放在审核目录里等用户解决)且方案没变,
-        就原样返回,不能把用户解决到一半的内容覆盖掉。
+        例外:这个缺陷正处在**冲突现场**(接受时和 main 冲突,变基停在冲突上等用户解决)时,现场在它自己的工作目录里,
+        就返回那个目录:用户要在那里解决冲突,而审核目录是所有缺陷共用的、每次打开都会被覆盖。
         """
         if self._review_dir is None:
             raise GitError("没有配置审核目录,不能去审核。")
-        branch, _ = self._names(defect_id)
+        branch, path = self._names(defect_id)
         async with self._lock:
             if not await self._branch_exists(branch):
                 raise GitError(f"修复分支不存在:{branch}。可能已经被接受或丢弃了。")
+            if path.exists():  # 待审核的缺陷平时没有自己的工作目录;有,就是冲突现场
+                return path
             commit = await self._rev(branch)
-            if self._conflict_site(defect_id) == commit:
-                return self._review_dir
             await self._refresh_review_clone(branch, commit)
-            self._clear_conflict_site()
             return self._review_dir
 
     async def _refresh_review_clone(self, branch: str, commit: str) -> None:
@@ -238,47 +239,25 @@ class GitWorkspace:
 
     # ---------------------------------------------------------------- 接受前:冲突现场、核对
 
-    def _conflict_marker(self) -> Path | None:
-        return self._review_dir / ".git" / "fixmate-conflict" if self._review_dir is not None else None
+    async def prepare_conflict(self, defect_id: str) -> list[str]:
+        """接受时和最新 main 冲突:把冲突现场放在**这个缺陷自己的工作目录**里,返回冲突的文件。
 
-    def _conflict_site(self, defect_id: str) -> str | None:
-        """审核目录里是不是正放着这个缺陷的冲突现场;是就返回当时的修复提交,不是返回 None。"""
-        marker = self._conflict_marker()
-        if marker is None or not marker.is_file():
-            return None
-        who, _, commit = marker.read_text().partition("\n")
-        return commit.strip() if who == defect_id else None
-
-    def _clear_conflict_site(self) -> None:
-        marker = self._conflict_marker()
-        if marker is not None:
-            marker.unlink(missing_ok=True)
-
-    async def prepare_conflict_site(self, defect_id: str, message: str) -> list[str]:
-        """接受时和最新 main 冲突:在审核目录里重现冲突现场,返回冲突的文件。
-
-        审核目录检出最新的 origin/main,再 `cherry-pick -n` 这个缺陷的修复提交,**冲突标记原样留在文件里,不提交**,
-        用户用编辑器或 git 客户端解决后自己提交。提交信息模板预先写好(`[前缀][缺陷编号]标题`)。
-        现场放在审核目录而不是专属仓库的主工作区:接受流程所有缺陷共用主工作区,留着冲突会让别的接受都失败。
+        用分支重建工作目录(`worktrees/<缺陷编号>`,分支在那里检出),再 `git rebase origin/main`,**遇到冲突就停下,
+        不撤销**:变基停在冲突上,冲突标记留在文件里,这是 git 最自然的冲突状态。用户在里面解决、`git add`、
+        `git rebase --continue`(Fork、VS Code 里都能做),再回来告诉 FixMate(`check_resolved`)。
+        每个缺陷一个目录,互不覆盖;不放在审核目录(所有缺陷共用,每次打开都会被覆盖),
+        也不放在专属仓库的主工作区(接受流程所有缺陷共用,留着冲突会让别的接受都失败)。
+        注意:同一分支不能在两个目录检出,所以 main 本身不能在这里检出,变基基于 origin/main。
         """
-        if self._review_dir is None:
-            raise GitError("没有配置审核目录,没法准备冲突现场。")
-        branch, _ = self._names(defect_id)
-        review = self._review_dir
+        branch, path = self._names(defect_id)
         async with self._lock:
-            commit = await self._rev(branch)
-            tip = await self._rev(f"{self._remote}/{self._main}")
-            await self._refresh_review_clone(branch, commit)
-            await self._git("update-ref", "refs/heads/main-latest", tip, cwd=review)
-            await self._git("checkout", "-f", "--detach", tip, cwd=review)
-            await self._git("cherry-pick", "-n", commit, cwd=review, check=False)
-            template = review / ".git" / "fixmate-commit-message"
-            template.write_text(message + "\n")
-            await self._git("config", "commit.template", str(template), cwd=review)
-            out = await self._git("diff", "--name-only", "--diff-filter=U", cwd=review)
-            files = [line.strip() for line in out.splitlines() if line.strip()]
-            self._conflict_marker().write_text(f"{defect_id}\n{commit}\n")  # type: ignore[union-attr]
-            return files
+            await self._git("worktree", "prune")
+            if path.exists():  # 上次的现场:重新来,用户没解决完的也丢掉(是他再次点接受才走到这里)
+                await self._git("worktree", "remove", "--force", str(path))
+            await self._git("worktree", "add", str(path), branch)
+            await self._git("rebase", f"{self._remote}/{self._main}", cwd=path, check=False)
+            out = await self._git("diff", "--name-only", "--diff-filter=U", cwd=path)
+            return [line.strip() for line in out.splitlines() if line.strip()]
 
     async def reset_main(self) -> None:
         """把专属仓库的本地 main 对齐到远端(丢掉还没推送的提交)。冲突之后清理现场用。"""
@@ -287,46 +266,38 @@ class GitWorkspace:
             await self._git("checkout", self._main)
             await self._git("reset", "--hard", f"{self._remote}/{self._main}")
 
-    async def publish_resolved(self, defect_id: str) -> str:
-        """用户在审核目录解决冲突并提交之后:校验,把这个提交推到远端 main,返回它的提交号。
+    async def check_resolved(self, defect_id: str) -> tuple[Path, str]:
+        """用户说冲突解决了:校验现场,返回(工作目录, 最新 main 的提交)。没通过就抛出带原因的 GitError。
 
-        审核目录的 origin 是专属仓库,不是公司的远端,用户没法自己推,所以由 FixMate 来推。校验:现场还是这个缺陷的、
-        工作区没有未提交的改动、提交建立在最新的 origin/main 之上(main 又前进了就要重新来)、提交信息带着缺陷编号。
-        只做快进推送,被拒绝就报错,不强推、也不替用户重放(重放会丢掉他解决冲突的结果)。
+        校验:现场还在、变基已经结束(没有进行中的 rebase,用户做完了 `--continue`)、工作区没有未提交的改动、
+        提交建立在最新的 origin/main 之上(用户中途 `--abort` 了,或者 main 又前进了,都不满足)。
+        之后由调用方跑语法检查,再 `finish` 压成一个提交。
         """
-        if self._review_dir is None:
-            raise GitError("没有配置审核目录。")
-        review = self._review_dir
-        branch, _ = self._names(defect_id)
+        _, path = self._names(defect_id)
         async with self._lock:
-            if self._conflict_site(defect_id) is None:
-                raise GitError("审核目录里没有这个缺陷的冲突现场了(可能被别的缺陷的审核覆盖)。请重新点「接受并发布」。")
-            if (await self._git("status", "--porcelain", cwd=review)).strip():
-                raise GitError("审核目录里还有没提交的改动。请先解决全部冲突并提交(git add、git commit)。")
-            head = await self._rev("HEAD", cwd=review)
+            if not path.exists():
+                raise GitError("冲突现场不见了(工作目录被删掉了)。请重新点「接受并发布」,会重新准备现场。")
+            if await self._rebase_in_progress(path):
+                raise GitError(
+                    "变基还没有结束:请先解决全部冲突、`git add`,再执行 `git rebase --continue`(Fork 里点「继续变基」)。"
+                )
+            if (await self._git("status", "--porcelain", cwd=path)).strip():
+                raise GitError("工作目录里还有没提交的改动。请先 `git add` 并提交(或 `git rebase --continue`)。")
             await self._fetch_main()
             tip = await self._rev(f"{self._remote}/{self._main}")
-            if head == tip:
-                raise GitError("审核目录里还没有新的提交。请解决冲突后提交,再点「我已解决并提交」。")
-            if not await self._succeeded_in(review, "merge-base", "--is-ancestor", tip, head):
-                raise GitError("main 在你解决冲突期间又有了新提交,你的提交不在最新 main 之上。请重新点「接受并发布」。")
-            subject = (await self._git("log", "-1", "--format=%s%n%b", head, cwd=review)).strip()
-            if f"[{defect_id}]" not in subject:
+            if not await self._succeeded_in(path, "merge-base", "--is-ancestor", tip, "HEAD"):
                 raise GitError(
-                    f"提交信息里需要带上缺陷编号 [{defect_id}](提交信息已按模板预填好),用 git commit --amend 改一下。"
+                    "修复还不在最新 main 之上:变基被中止了,或者 main 在你解决期间又有了新提交。请重新点「接受并发布」。"
                 )
-            await self._git("fetch", "--no-tags", str(review), head)
-            await self._git("checkout", self._main)
-            await self._git("merge", "--ff-only", head)
-            try:
-                await self._push()
-            except PushRejected as e:
-                await self._git("reset", "--hard", f"{self._remote}/{self._main}")
-                raise GitError(f"推送被拒绝:远端 main 又有了新提交。请重新点「接受并发布」。({e})") from e
-            if await self._branch_exists(branch):
-                await self._git("branch", "-D", branch)
-            self._clear_conflict_site()
-            return head
+            return path, tip
+
+    async def _rebase_in_progress(self, path: Path) -> bool:
+        """这个工作目录里是不是有一个停在冲突上的变基。"""
+        for name in ("rebase-merge", "rebase-apply"):
+            marker = (await self._git("rev-parse", "--git-path", name, cwd=path)).strip()
+            if (path / marker).exists():
+                return True
+        return False
 
     async def _succeeded_in(self, cwd: Path, *args: str) -> bool:
         proc = await asyncio.create_subprocess_exec(

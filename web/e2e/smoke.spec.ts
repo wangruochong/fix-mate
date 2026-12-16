@@ -482,14 +482,14 @@ async function devPost(page: Page, path: string, body: object = {}) {
   )
 }
 
-test('接受时和 main 冲突:什么都不推,冲突现场准备好,接受键不可点,没解决就点「我已解决」会说清原因', async ({ page }) => {
+test('接受时和 main 冲突:什么都不推,冲突现场准备好,接受键不可点,没解决就点「我已解决冲突」会说清原因', async ({ page }) => {
   await devPost(page, '/api/dev/main-moves', { id: 'BUG-2481', kind: 'conflict' }) // 同事往同一个文件推了不同的内容
   await row(page, '登录页点击「忘记密码」无响应').click()
   await page.getByRole('button', { name: '接受并发布' }).click()
   await page.getByRole('button', { name: '确认接受' }).click()
   await expect(page.getByText('BUG-2481 和 main 上的最新代码冲突')).toBeVisible({ timeout: 30_000 }) // 弹窗里说明
   await page.getByRole('button', { name: '知道了' }).click()
-  // 详情里的冲突卡片:列出冲突文件,有打开审核目录的按钮和「我已解决并提交」
+  // 详情里的冲突卡片:列出冲突文件,有打开冲突现场的按钮和「我已解决冲突」
   const card = page.locator('#conflict-card')
   await expect(card).toContainText('和 main 上的最新代码冲突,需要你解决')
   await expect(card).toContainText('fixmate-demo/BUG-2481.md')
@@ -497,9 +497,9 @@ test('接受时和 main 冲突:什么都不推,冲突现场准备好,接受键�
   await expect(card.getByRole('button', { name: '在编辑器中打开' })).toBeVisible()
   // 冲突没解决:不能再点接受(再点会覆盖用户解决到一半的现场)
   await expect(page.locator('.flex-none.border-t').getByRole('button', { name: '接受并发布' })).toBeDisabled()
-  // 什么都没解决就点「我已解决并提交」:原因说清楚,仍然是冲突状态
+  // 什么都没解决就点「我已解决冲突」:原因说清楚,仍然是冲突状态
   await card.getByTestId('conflict-resolved').click()
-  await expect(page.getByText(/还有没提交的改动|没提交/).first()).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByText(/变基还没有结束/).first()).toBeVisible({ timeout: 15_000 })
   await expect(card).toBeVisible()
   await page.keyboard.press('Escape') // 关掉详情,回到列表:行上有「有冲突」标签
   await expect(row(page, '登录页点击「忘记密码」无响应')).toContainText('有冲突')

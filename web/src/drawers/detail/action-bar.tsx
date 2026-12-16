@@ -70,9 +70,9 @@ function acceptTitle(defect: Defect) {
  * 两个都打开同一个审核目录(停在这个修复的提交上),只是用不同的应用:git 客户端看 diff,编辑器看整个项目。
  */
 export function ReviewLinks({ defectId, conflict = false, shortcuts = true }: { defectId: string; conflict?: boolean; shortcuts?: boolean }) {
-  // 冲突现场就放在审核目录里:这时要在里面解决冲突并提交,不能再说「不要修改」
+  // 有冲突现场时,这两个按钮打开的是缺陷自己的冲突现场目录:要在里面解决冲突,不能再说「不要修改」
   const note = conflict
-    ? '冲突现场就在这个审核目录里:请在这里解决冲突并提交(提交信息已预填好),然后回来点「我已解决并提交」。'
+    ? '打开的是这个缺陷自己的冲突现场(变基停在冲突上,不会被别的缺陷的审核覆盖):请在这里解决冲突,`git add` 后 `git rebase --continue`(Fork 里点「继续变基」),然后回来点「我已解决冲突」。'
     : '打开的是 FixMate 专门的审核目录,只用来查看,请不要在里面修改,下次打开时会被覆盖。'
   return (
     <>
@@ -158,7 +158,7 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
             size="lg"
             data-shortcut="accept"
             disabled={conflict}
-            title={accepting ? '接受正在后台进行,点开查看进度' : conflict ? '有没解决的冲突:请在审核目录解决并提交,再点「我已解决并提交」' : acceptTitle(defect)}
+            title={accepting ? '接受正在后台进行,点开查看进度' : conflict ? '有没解决的冲突:请先解决冲突并 git rebase --continue,再点「我已解决冲突」' : acceptTitle(defect)}
             onClick={() => openDialog({ kind: 'accept', defectId: id })}
           >
             {accepting ? <Spinner className="size-4" /> : <Check />}

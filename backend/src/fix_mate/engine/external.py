@@ -286,14 +286,14 @@ class Workspace(Protocol):
     async def patch_id(self, commit: str) -> str:
         """提交的改动指纹:只看增删的行。变基后提交号变了,但改动没变指纹就不变。"""
 
-    async def prepare_conflict_site(self, defect_id: str, message: str) -> list[str]:
-        """在审核目录里重现冲突现场(不提交,留着冲突标记),返回冲突的文件。"""
+    async def prepare_conflict(self, defect_id: str) -> list[str]:
+        """把冲突现场放在这个缺陷自己的工作目录里(变基停在冲突上,不撤销),返回冲突的文件。"""
 
     async def reset_main(self) -> None:
         """把本地 main 对齐到远端(丢掉没推送的提交)。"""
 
-    async def publish_resolved(self, defect_id: str) -> str:
-        """用户在审核目录解决冲突并提交之后,校验并推到远端 main,返回提交号。"""
+    async def check_resolved(self, defect_id: str) -> tuple[Path, str]:
+        """用户说冲突解决了:校验现场,返回(工作目录, 最新 main 的提交)。没通过抛出带原因的 GitError。"""
 
 
 class SessionStore(Protocol):

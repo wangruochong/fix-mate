@@ -112,7 +112,7 @@ function AcceptBody({ defect, onClose }: { defect: Defect; onClose: () => void }
       >
         <Note>
           {conflict
-            ? '什么都没有推送,也没有打包。冲突现场已经准备在审核目录里,详情页里有按钮可以直接打开;解决并提交后,点「我已解决并提交」。'
+            ? '什么都没有推送,也没有打包。冲突现场已经准备在这个缺陷自己的工作目录里,详情页里有按钮可以直接打开;解决冲突并 git rebase --continue 后,点「我已解决冲突」。'
             : '什么都没有推送,也没有打包。请在详情页重新看一下调整后的改动,没问题再点「接受并发布」。'}
         </Note>
       </DialogShell>
