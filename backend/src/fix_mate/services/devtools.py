@@ -4,6 +4,7 @@
 做法尽量走和真实情况同一条路(注入假飞书的回复、再让轮询检查去发现它),不绕过业务规则。
 """
 
+import uuid
 from datetime import timedelta
 
 from fix_mate.adapters.fakes import ENOUGH_REPLY, INSUFFICIENT_REPLY, FakeCodeFixer, FakeFeishu
@@ -62,7 +63,10 @@ class DevTools:
             prepared = await self._workspace.prepare(defect.id)
             folder = prepared.path / "fixmate-demo"
             folder.mkdir(exist_ok=True)
-            (folder / f"{defect.id}.md").write_text(f"# {defect.id} {defect.title}\n\n演示用的修复提交。\n")
+            # 带上随机串:这个演示文件之前接受过的话,main 上已经有同名同内容的文件,
+            # 写一样的就「没有任何修改」,引擎启动会失败
+            stamp = uuid.uuid4().hex[:8]
+            (folder / f"{defect.id}.md").write_text(f"# {defect.id} {defect.title}\n\n演示用的修复提交({stamp})。\n")
             finished = await self._workspace.finish(defect.id, f"fix: {defect.id} {defect.title}")
             self._repo.save_fix_base(defect.id, finished.base_commit)
             self._repo.save_defect(

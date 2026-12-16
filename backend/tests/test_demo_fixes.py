@@ -59,3 +59,20 @@ async def test_without_a_workspace_it_does_nothing(setup):
     _, repo, _ = setup
     dev = DevTools(repo, None, None, None, None)  # type: ignore[arg-type]
     assert await dev.materialize_demo_fixes() == 0
+
+
+async def test_a_demo_file_that_main_already_has_does_not_stop_the_startup(setup):
+    """真实故障:演示数据重新种下后,沙盒 main 上已经有上次接受时放进去的同名文件,
+    写一样的内容就「没有任何修改」(NothingChanged),整个引擎启动失败,页面一直加载不出来。"""
+    repos, repo, dev = setup
+    ids = seeded_review_ids(repo)
+    original = {i: repo.get_defect(i).fix.commit for i in ids}
+    await dev.materialize_demo_fixes()
+    for i in ids:  # 上一次:接受了,文件进了 main
+        commit = repo.get_defect(i).fix.commit
+        await repos.workspace.cherry_pick(commit)
+        await repos.workspace.push_main(commit)
+    for i, commit in original.items():  # 这一次:演示数据重置,提交号又是编造的
+        d = repo.get_defect(i)
+        repo.save_defect(d.model_copy(update={"fix": d.fix.model_copy(update={"commit": commit})}))
+    assert await dev.materialize_demo_fixes() == len(ids)  # 不抛出
