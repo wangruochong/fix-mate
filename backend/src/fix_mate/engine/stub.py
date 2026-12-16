@@ -135,7 +135,7 @@ class StubExecutor:
             if self._step_cost:
                 observer.cost_spent(run, self._step_cost)
             if defect.type == "建议":  # 建议类缺陷没有确定的代码修改目标
-                reason = "AI 判断:这是一条产品体验类建议,没有确定的代码修改目标,已自动跳过。如需处理请手动调整。"
+                reason = "AI 判断:这是一条产品体验类建议,没有确定的代码修改目标。"
                 observer.finished(run, Skipped(reason))
                 return
             if step >= _FINAL_STEP:

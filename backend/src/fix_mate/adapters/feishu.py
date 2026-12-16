@@ -1029,7 +1029,10 @@ def decide_project(
     if len(hits) == 1:
         return hits[0], None
     if len(hits) > 1:
-        return None, f"无法确定所属项目:需求名称里同时出现了多个项目名({'、'.join(hits)})。已自动跳过。"
+        return (
+            None,
+            f"无法确定所属项目:需求名称里同时出现了多个项目名({'、'.join(hits)})。请在飞书里补全后点「重新处理」。",
+        )
 
     if own_project:
         return own_project, None
@@ -1038,7 +1041,7 @@ def decide_project(
     configured = f"已配置的项目:{'、'.join(known)}" if known else "还没有配置任何项目"
     return None, (
         f"缺少所属项目信息:{why},需求名称里没有已配置的项目名({configured}),缺陷自己的「所属项目」也没有填。"
-        "无法确定用哪个 Jenkins job 打包,已自动跳过。"
+        "无法确定用哪个 Jenkins job 打包。请在飞书里补全后点「重新处理」,或者跳过。"
     )
 
 
