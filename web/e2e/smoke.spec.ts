@@ -539,32 +539,45 @@ test('main 上有无关的新提交:接受时什么都不会多做,直接接受'
   await expect(page.getByRole('heading', { name: '已接受并发布' })).toBeVisible({ timeout: 30_000 })
 })
 
-test('设置里的模型和强度从列表里选,判断和改代码分开;不允许的选项是灰的并写着原因;选了之后保存下来', async ({ page }) => {
+test('设置里的模型和强度从列表里选:默认是 Sonnet 5.5 和「高」,其它模型和更高的强度灰着显示并写着原因,选了之后保存下来', async ({ page }) => {
   const saved = async () => (await (await page.request.get('/api/setup')).json()).settings
   await nav(page, '设置').click()
-  const fixModel = page.getByLabel('改代码用的模型')
-  // 被禁用的选项灰着,文字里写明原因
-  const haiku = fixModel.locator('option', { hasText: 'Haiku 5.5' })
-  await expect(haiku).toBeDisabled()
-  await expect(haiku).toContainText('改代码不可选:能力不足以可靠地写代码')
-  // 同一个模型对「判断」是可以选的
-  await expect(page.getByLabel('判断用的模型').locator('option', { hasText: 'Haiku 5.5' })).toBeEnabled()
-  // 选模型和强度,立即保存。每次都等页面显示出保存后的值再选下一个:每次保存用的是页面当前的设置,没刷新完就选下一个会用旧值覆盖
+  // 默认值是明确的,没有「默认」这一项
+  for (const label of ['判断用的模型', '改代码用的模型']) await expect(page.getByLabel(label)).toHaveValue('claude-sonnet-5-5')
+  for (const label of ['判断的强度', '改代码的强度']) await expect(page.getByLabel(label)).toHaveValue('high')
+  await expect(page.getByLabel('改代码用的模型').locator('option', { hasText: '默认' })).toHaveCount(0)
+  // 只有 Sonnet 能选:别的模型列出来,但是灰的,文字里写着原因;判断和改代码一样
+  for (const label of ['判断用的模型', '改代码用的模型']) {
+    for (const name of ['Fable 5.1', 'Opus 5.5', 'Haiku 5.5']) {
+      const option = page.getByLabel(label).locator('option', { hasText: name })
+      await expect(option).toBeDisabled()
+      await expect(option).toContainText('不可选:暂不开放,目前只能用 Sonnet 5.5')
+    }
+    await expect(page.getByLabel(label).locator('option', { hasText: /^Sonnet 5.5$/ })).toBeEnabled()
+  }
+  // 强度不能超过「高」:很高、最高灰着
+  for (const label of ['判断的强度', '改代码的强度']) {
+    for (const name of ['很高', '最高']) {
+      const option = page.getByLabel(label).locator('option', { hasText: name })
+      await expect(option).toBeDisabled()
+      await expect(option).toContainText('强度不能超过「高」')
+    }
+    for (const name of ['低', '中', '高']) await expect(page.getByLabel(label).locator('option', { hasText: new RegExp(`^${name}$`) })).toBeEnabled()
+  }
+  // 选强度,立即保存。每次都等页面显示出保存后的值再选下一个:每次保存用的是页面当前的设置,没刷新完就选下一个会用旧值覆盖
   const pick = async (label: string, option: string, value: string) => {
     await page.getByLabel(label).selectOption({ label: option })
     await expect(page.getByLabel(label)).toHaveValue(value)
   }
-  await pick('改代码用的模型', 'Opus 5.5', 'claude-opus-5-5')
-  await pick('改代码的强度', '高', 'high')
-  await pick('判断用的模型', 'Haiku 5.5', 'claude-haiku-5-5')
-  await pick('判断的强度', '低', 'low')
+  await pick('判断的强度', '中', 'medium')
+  await pick('改代码的强度', '低', 'low')
   const s = await saved()
-  expect([s.claudeAssessModel, s.claudeAssessEffort, s.claudeFixModel, s.claudeFixEffort]).toEqual(['claude-haiku-5-5', 'low', 'claude-opus-5-5', 'high'])
-  // 换个页面再回来,显示的是已保存的值(已经保存在后端,上面轮询过了;整页刷新会被测试夹具重置数据,所以不刷新)
+  expect([s.claudeAssessModel, s.claudeAssessEffort, s.claudeFixModel, s.claudeFixEffort]).toEqual(['claude-sonnet-5-5', 'medium', 'claude-sonnet-5-5', 'low'])
+  // 换个页面再回来,显示的是已保存的值(整页刷新会被测试夹具重置数据,所以不刷新)
   await nav(page, '缺陷').click()
   await nav(page, '设置').click()
-  await expect(page.getByLabel('改代码用的模型')).toHaveValue('claude-opus-5-5')
-  await expect(page.getByLabel('判断用的模型')).toHaveValue('claude-haiku-5-5')
+  await expect(page.getByLabel('判断的强度')).toHaveValue('medium')
+  await expect(page.getByLabel('改代码的强度')).toHaveValue('low')
 })
 
 test('提示框:在左下角、有关闭按钮;点关闭只关闭,不会打开缺陷详情', async ({ page }) => {

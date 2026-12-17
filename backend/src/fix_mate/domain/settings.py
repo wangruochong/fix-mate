@@ -12,7 +12,7 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from fix_mate.domain.claude_catalog import ClaudeOptions, catalog
+from fix_mate.domain.claude_catalog import DEFAULT_EFFORT, DEFAULT_MODEL, ClaudeOptions, catalog
 from fix_mate.domain.models import ApiModel
 
 
@@ -36,11 +36,11 @@ class AppSettings(ApiModel):
 
     #: 改代码用谁:claude 是真正的 Claude Code(会花钱);fake 是假的,只用于开发
     fixer: Literal["claude", "fake"] = "claude"
-    #: 判断、改代码各自用的模型和强度(从 `domain/claude_catalog.py` 的列表里选;空表示用 Claude Code 的默认)
-    claude_assess_model: str = ""
-    claude_assess_effort: str = ""
-    claude_fix_model: str = ""
-    claude_fix_effort: str = ""
+    #: 判断、改代码各自用的模型和强度(从 `domain/claude_catalog.py` 的列表里选,没有「默认」这一项)
+    claude_assess_model: str = DEFAULT_MODEL
+    claude_assess_effort: str = DEFAULT_EFFORT
+    claude_fix_model: str = DEFAULT_MODEL
+    claude_fix_effort: str = DEFAULT_EFFORT
     #: 判断、改代码各自的费用上限(美元),以及整体超时(秒)
     claude_assess_budget: float = 0.5
     claude_fix_budget: float = 3.0
@@ -91,6 +91,17 @@ class AppSettings(ApiModel):
                 camel = "".join(w.capitalize() if i else w for i, w in enumerate(key.split("_")))
                 if not data.get(key) and not data.get(camel):
                     data[key] = legacy_model
+        # 以前「空 = 用 Claude Code 的默认」:现在没有「默认」这一项,空值读成明确的默认值(模型 Sonnet 5.5、强度高)
+        for key, default in (
+            ("claude_assess_model", DEFAULT_MODEL),
+            ("claude_fix_model", DEFAULT_MODEL),
+            ("claude_assess_effort", DEFAULT_EFFORT),
+            ("claude_fix_effort", DEFAULT_EFFORT),
+        ):
+            camel = "".join(w.capitalize() if i else w for i, w in enumerate(key.split("_")))
+            for name in (key, camel):
+                if name in data and not data[name]:
+                    data[name] = default
         legacy = data.pop("jenkins_job", None) or data.pop("jenkinsJob", None)
         if legacy and not (data.get("jenkins_projects") or data.get("jenkinsProjects")):
             data["jenkins_projects"] = [{"key": "default", "job": legacy}]

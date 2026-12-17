@@ -4,7 +4,8 @@
 都以它为准。Claude 没有「列出可用模型」的接口,所以列表只能自己维护:新模型出来要在这里加一行,并随版本发布。
 
 限制写在每一项的 `forbidden` 里:键是阶段(`assess` 判断、`fix` 改代码),值是不能选的原因(界面上灰着显示,写明为什么)。
-改限制只改这张表。模型用完整 ID(版本锁定、费用可预期);空字符串表示「用 Claude Code 的默认」。
+改限制只改这张表。模型用完整 ID(版本锁定、费用可预期)。
+没有「默认」这一项:用户不知道「默认」到底是什么,所以每个值都是明确的。
 """
 
 from typing import Literal
@@ -32,28 +33,27 @@ class ClaudeOptions(ApiModel):
     efforts: list[ClaudeChoice]
 
 
-_NOT_FOR_CODE = "能力不足以可靠地写代码,只用于判断"
+#: 目前只开放这一个模型;其它的在列表里照样显示,灰着不能选,用户看得见有哪些、为什么不能选
+DEFAULT_MODEL = "claude-sonnet-5-5"
+#: 默认强度。强度不能超过「高」
+DEFAULT_EFFORT = "high"
+
+_MODEL_CLOSED = {stage: "暂不开放,目前只能用 Sonnet 5.5" for stage in STAGE_NAME}
+_EFFORT_CLOSED = {stage: "暂不开放,强度不能超过「高」" for stage in STAGE_NAME}
 
 MODELS: list[ClaudeChoice] = [
-    ClaudeChoice(id="", label="Claude Code 的默认", description="不指定,用 Claude Code 自己的默认模型"),
-    ClaudeChoice(id="claude-fable-5-1", label="Fable 5.1", description="最强,也最贵"),
-    ClaudeChoice(id="claude-opus-5-5", label="Opus 5.5", description="很强,适合复杂的修复"),
+    ClaudeChoice(id="claude-fable-5-1", label="Fable 5.1", description="最强,也最贵", forbidden=_MODEL_CLOSED),
+    ClaudeChoice(id="claude-opus-5-5", label="Opus 5.5", description="很强,适合复杂的修复", forbidden=_MODEL_CLOSED),
     ClaudeChoice(id="claude-sonnet-5-5", label="Sonnet 5.5", description="速度和能力平衡"),
-    ClaudeChoice(
-        id="claude-haiku-5-5",
-        label="Haiku 5.5",
-        description="最快最便宜",
-        forbidden={"fix": _NOT_FOR_CODE},
-    ),
+    ClaudeChoice(id="claude-haiku-5-5", label="Haiku 5.5", description="最快最便宜", forbidden=_MODEL_CLOSED),
 ]
 
 EFFORTS: list[ClaudeChoice] = [
-    ClaudeChoice(id="", label="默认", description="不指定,用 Claude Code 自己的默认强度"),
-    ClaudeChoice(id="low", label="低", description="思考最少,最快最省", forbidden={"fix": "写代码不该用最低强度"}),
+    ClaudeChoice(id="low", label="低", description="思考最少,最快最省"),
     ClaudeChoice(id="medium", label="中", description="适度思考"),
     ClaudeChoice(id="high", label="高", description="较深的思考"),
-    ClaudeChoice(id="xhigh", label="很高", description="更深的思考,更慢更贵;不支持的模型会退回「高」"),
-    ClaudeChoice(id="max", label="最高", description="思考最深,最慢最贵"),
+    ClaudeChoice(id="xhigh", label="很高", description="更深的思考,更慢更贵", forbidden=_EFFORT_CLOSED),
+    ClaudeChoice(id="max", label="最高", description="思考最深,最慢最贵", forbidden=_EFFORT_CLOSED),
 ]
 
 

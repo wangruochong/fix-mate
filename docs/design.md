@@ -594,11 +594,11 @@ AI 在后台处理,价值要靠「方案就绪了」触达用户,所以**用户�
 
 **为什么**:原来的「模型」是自由文本框,填错了(拼错、已下线)要到真正调用时才报错,也没法限制用户用哪些模型;强度(effort)FixMate 完全没传,而 Agent SDK 的 `ClaudeAgentOptions.effort` 和命令行 `--effort` 都支持(`low/medium/high/xhigh/max`)。
 
-**已确认的决定**:判断和改代码**分开选**(各一个模型 + 一个强度);限制**写在代码里随版本发**(不做配置文件,用户绕不过);模型用**完整模型 ID**(版本锁定、费用可预期);默认都留空 = 沿用 Claude Code 的默认,升级后行为和以前一样。
+**已确认的决定**:判断和改代码**分开选**(各一个模型 + 一个强度);限制**写在代码里随版本发**(不做配置文件,用户绕不过);模型用**完整模型 ID**(版本锁定、费用可预期);
 
-**唯一的数据源**:`domain/claude_catalog.py` 里的 `MODELS`、`EFFORTS` 两张表。每一项有 `id`、显示名、说明和 `forbidden`(键是阶段 `assess`/`fix`,值是不能选的原因)。界面的下拉列表(`SetupState.claude_options` 带下去,前端不硬编码)、保存时的校验(`validate_settings`)、传给 Claude 的值都以它为准。**Claude 没有「列出可用模型」的接口**(SDK 里查过),所以新模型出来要在表里加一行并随版本发。当前列表:Claude Code 的默认、Fable 5.1(`claude-fable-5-1`)、Opus 5.5、Sonnet 5.5、Haiku 5.5;强度:默认、低、中、高、很高、最高。**初始限制(随时可改这张表)**:改代码不能用 Haiku(能力不足以可靠地写代码,只用于判断)、不能用「低」强度(写代码不该用最低强度)。
+**唯一的数据源**:`domain/claude_catalog.py` 里的 `MODELS`、`EFFORTS` 两张表。每一项有 `id`、显示名、说明和 `forbidden`(键是阶段 `assess`/`fix`,值是不能选的原因)。界面的下拉列表(`SetupState.claude_options` 带下去,前端不硬编码)、保存时的校验(`validate_settings`)、传给 Claude 的值都以它为准(模型和强度总是有明确的值,`ClaudeChoices` 里的 None 只在没有设置回调的旧调用方式下出现)。**Claude 没有「列出可用模型」的接口**(SDK 里查过),所以新模型出来要在表里加一行并随版本发。当前列表:Fable 5.1(`claude-fable-5-1`)、Opus 5.5、Sonnet 5.5、Haiku 5.5;强度:低、中、高、很高、最高。**当前限制(用户定的,改这张表即可)**:**模型只开放 Sonnet 5.5**,其它三个照样列出来、灰着不能选,原因写「暂不开放,目前只能用 Sonnet 5.5」;**强度不能超过「高」**,很高、最高灰着,原因写「暂不开放,强度不能超过「高」」;限制对判断和改代码一样。**没有「默认」这一项**(2026-12-17 用户决定:用户不知道「默认」究竟是什么),每个值都是明确的:**默认模型 Sonnet 5.5、默认强度「高」**(`DEFAULT_MODEL`、`DEFAULT_EFFORT`)。
 
-**设置字段**:`claude_model` 拆成 `claude_assess_model`、`claude_assess_effort`、`claude_fix_model`、`claude_fix_effort`。**旧数据兼容**:读旧设置时,`claude_model`/`claudeModel` 同时填给两个阶段的模型(已经分开设过的不覆盖),用户填过的值不会丢;环境变量 `FIXMATE_CLAUDE_MODEL` 仍然作为两个阶段模型的初始值。**校验**:值必须是列表里的、并且对这个阶段没被禁用,否则 `DomainError`,中文,带原因(「改代码不能用模型「Haiku 5.5」:能力不足以可靠地写代码,只用于判断」)。**祖父条款**:值和上一次保存的一样就放过——以前手填过的、现在不在列表里或被禁用的值,不能强行改掉,也不能让用户保存别的设置时跟着报错;换成别的之后就选不回去了。
+**设置字段**:`claude_model` 拆成 `claude_assess_model`、`claude_assess_effort`、`claude_fix_model`、`claude_fix_effort`。**旧数据兼容**:读旧设置时,`claude_model`/`claudeModel` 同时填给两个阶段的模型(已经分开设过的不覆盖),用户填过的值不会丢;旧设置里的空值(以前表示「用 Claude Code 的默认」)读成明确的默认值(Sonnet 5.5、高);环境变量 `FIXMATE_CLAUDE_MODEL` 仍然作为两个阶段模型的初始值。**校验**:值必须是列表里的、并且对这个阶段没被禁用,否则 `DomainError`,中文,带原因(「改代码不能用模型「Haiku 5.5」:能力不足以可靠地写代码,只用于判断」)。**祖父条款**:值和上一次保存的一样就放过——以前手填过的、现在不在列表里或被禁用的值,不能强行改掉,也不能让用户保存别的设置时跟着报错;换成别的之后就选不回去了。
 
 **怎么传给 Claude**:`ClaudeCodeFixer` 收一个 `choices` 回调(`ClaudeChoices`),**每次调用时现读**设置里选的值,判断和改代码各自把 `model`、`effort` 放进 `ClaudeAgentOptions`(空 = 不传)。所以这四个设置**保存后不重装引擎**(加进了 `_NO_RELOAD_FIELDS`):进行中的 AI 处理不会被打断,下一次调用就用新的;费用上限和超时仍是装配时定的,改了还会重装。
 

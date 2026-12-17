@@ -117,18 +117,35 @@ class TestValidation:
     @pytest.mark.parametrize(
         ("change", "reason"),
         [
-            ({"claude_fix_model": "claude-haiku-5-5"}, "改代码不能用模型「Haiku 5.5」:能力不足以可靠地写代码"),
-            ({"claude_fix_effort": "low"}, "改代码不能用强度「低」:写代码不该用最低强度"),
+            ({"claude_fix_model": "claude-haiku-5-5"}, "改代码不能用模型「Haiku 5.5」:暂不开放,目前只能用 Sonnet 5.5"),
+            ({"claude_assess_model": "claude-opus-5-5"}, "判断不能用模型「Opus 5.5」:暂不开放"),
+            ({"claude_assess_model": "claude-fable-5-1"}, "判断不能用模型「Fable 5.1」:暂不开放"),
+            ({"claude_fix_effort": "xhigh"}, "改代码不能用强度「很高」:暂不开放,强度不能超过「高」"),
+            ({"claude_assess_effort": "max"}, "判断不能用强度「最高」:暂不开放"),
             ({"claude_assess_model": "gpt-4"}, "判断的模型不在可选列表里:gpt-4"),
             ({"claude_assess_effort": "ultra"}, "判断的强度不在可选列表里:ultra"),
+            ({"claude_fix_effort": ""}, "改代码的强度不在可选列表里"),  # 没有「默认」这一项:空值不是合法的选择
         ],
     )
     def test_models_and_efforts_must_come_from_the_list_and_not_be_forbidden_with_the_reason(self, change, reason):
         with pytest.raises(DomainError, match=reason):
-            validate_settings(AppSettings(**change))
+            validate_settings(AppSettings.model_construct(**{**AppSettings().model_dump(), **change}))
 
-    def test_the_cheap_model_and_low_effort_are_fine_for_assessing(self):
-        validate_settings(AppSettings(claude_assess_model="claude-haiku-5-5", claude_assess_effort="low"))
+    @pytest.mark.parametrize("effort", ["low", "medium", "high"])
+    def test_sonnet_with_any_effort_up_to_high_is_fine_for_both_stages(self, effort):
+        validate_settings(
+            AppSettings(
+                claude_assess_model="claude-sonnet-5-5",
+                claude_fix_model="claude-sonnet-5-5",
+                claude_assess_effort=effort,
+                claude_fix_effort=effort,
+            )
+        )
+
+    def test_the_defaults_are_sonnet_and_high(self):
+        s = AppSettings()
+        assert (s.claude_assess_model, s.claude_fix_model) == ("claude-sonnet-5-5", "claude-sonnet-5-5")
+        assert (s.claude_assess_effort, s.claude_fix_effort) == ("high", "high")
 
     def test_an_old_value_that_is_no_longer_allowed_is_kept_but_cannot_be_chosen_again(self):
         """用户以前手填过的模型,后来被禁用或下线了:不能让他保存别的设置时跟着报错,但换成别的之后就选不回去了。"""
@@ -136,7 +153,7 @@ class TestValidation:
         validate_settings(AppSettings(claude_fix_model="my-private-model", poll_seconds=9), previous=old)  # 没改:放过
         with pytest.raises(DomainError, match="不在可选列表里"):
             validate_settings(AppSettings(claude_fix_model="another-private-model"), previous=old)  # 改成别的不合规值
-        validate_settings(AppSettings(claude_fix_model="claude-opus-5-5"), previous=old)  # 换成合规的
+        validate_settings(AppSettings(claude_fix_model="claude-sonnet-5-5"), previous=old)  # 换成合规的
         with pytest.raises(DomainError, match="不在可选列表里"):
             validate_settings(
                 AppSettings(claude_fix_model="my-private-model"), previous=AppSettings()
@@ -200,13 +217,20 @@ class TestSaving:
     async def test_the_choices_and_restrictions_are_shipped_to_the_ui_and_saving_is_checked(self, tmp_path):
         service, repo, _ = make_service(tmp_path)
         options = (await service.state()).claude_options
-        assert [m.id for m in options.models][:2] == ["", "claude-fable-5-1"]
-        assert next(m for m in options.models if m.id == "claude-haiku-5-5").forbidden["fix"]  # 禁用原因带给界面
+        assert [m.id for m in options.models] == [
+            "claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+        ]  # fmt: skip
+        assert [m.id for m in options.models if not m.forbidden] == [
+            "claude-sonnet-5-5"
+        ]  # 只有 Sonnet 能选,其它照样列出来
+        assert [e.id for e in options.efforts if not e.forbidden] == ["low", "medium", "high"]  # 强度不能超过高
+        assert next(m for m in options.models if m.id == "claude-haiku-5-5").forbidden["fix"]  # 原因带给界面
+        assert "" not in [m.id for m in options.models + options.efforts]  # 没有「默认」这一项
         with pytest.raises(DomainError, match="Haiku"):
             await service.save(AppSettings(claude_fix_model="claude-haiku-5-5"))
         assert repo.get_app_settings() is None
-        saved = await service.save(AppSettings(claude_assess_model="claude-haiku-5-5", claude_fix_effort="high"))
-        assert (saved.claude_assess_model, saved.claude_fix_effort) == ("claude-haiku-5-5", "high")
+        saved = await service.save(AppSettings(claude_assess_effort="medium", claude_fix_effort="low"))
+        assert (saved.claude_assess_effort, saved.claude_fix_effort) == ("medium", "low")
 
 
 class TestState:

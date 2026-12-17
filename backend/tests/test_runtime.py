@@ -200,8 +200,7 @@ class TestSettings:
             assert (await save(notifyNewDefect=False))["reloaded"] is False  # 通知偏好不需要重装
             assert (await save(jenkinsUrl="https://ci.example.com"))["reloaded"] is False  # Jenkins 每次打包时才读
             # Claude 的模型和强度每次调用时才读:改了不重装引擎,进行中的 AI 处理不被打断
-            assert (await save(claudeFixModel="claude-opus-5-5", claudeFixEffort="high"))["reloaded"] is False
-            assert (await save(claudeAssessModel="claude-haiku-5-5"))["reloaded"] is False
+            assert (await save(claudeFixEffort="medium", claudeAssessEffort="low"))["reloaded"] is False
             assert (await save(claudeFixBudget=4))["reloaded"] is True  # 费用上限还是装配时定的
 
     async def test_changing_the_editor_does_not_reload_the_engine(self, tmp_path):

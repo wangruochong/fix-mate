@@ -176,7 +176,10 @@ def test_old_settings_with_one_free_text_model_give_it_to_both_stages():
         assert "claude_model" not in s.model_dump()
     new = AppSettings.model_validate({"claude_model": "x", "claude_fix_model": "claude-sonnet-5-5"})
     assert (new.claude_assess_model, new.claude_fix_model) == ("x", "claude-sonnet-5-5")  # 已经分开设过的不覆盖
-    assert AppSettings.model_validate({}).claude_assess_effort == ""  # 没有强度的旧数据:默认
+    assert AppSettings.model_validate({}).claude_assess_effort == "high"  # 没有强度的旧数据:默认强度
+    assert (
+        AppSettings.model_validate({"claude_model": ""}).claude_fix_model == "claude-sonnet-5-5"
+    )  # 旧的「空=默认」读成明确的默认值
 
 
 def test_defect_json_omits_missing_fields_instead_of_null():
