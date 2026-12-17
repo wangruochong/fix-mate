@@ -19,6 +19,7 @@ import { AutoSaveInput, useSaveSetting } from './settings/auto-save'
 import { useAppSetting } from './settings/use-app-setting'
 import { ConfirmAppDialog } from './settings/confirm-app-dialog'
 import { CheckRow, fieldClass, LabeledField, Section, SectionTitle, SettingRow } from './settings/parts'
+import { ClaudeSelect } from './settings/claude-select'
 import { IntegrationRows } from './settings/integrations'
 import { ProjectSection } from './settings/project-section'
 
@@ -166,7 +167,7 @@ function SettingsForm({ setup }: { setup: SetupState }) {
         <SettingRow
           icon={Bot}
           title="Claude Code 参数"
-          desc="每个缺陷都有费用和时间上限,超过就停止。不填模型就用 Claude Code 的默认模型。"
+          desc="判断(只读代码)和改代码可以分别选模型和强度。选「默认」就用 Claude Code 自己的默认;强度越高通常越慢、越贵。灰色的选项是不允许选的,后面写着原因。每个缺陷都有费用和时间上限,超过就停止。"
           below={
             <div className="grid grid-cols-2 gap-3">
               {dev && (
@@ -177,8 +178,17 @@ function SettingsForm({ setup }: { setup: SetupState }) {
                   </select>
                 </LabeledField>
               )}
-              <LabeledField label="模型(可选)">
-                <AutoSaveInput className={fieldClass} value={saved.claudeModel} onSave={(v) => saveInline({ claudeModel: v }).then(() => {})} placeholder="默认" />
+              <LabeledField label="判断用的模型">
+                <ClaudeSelect label="判断用的模型" stage="assess" choices={setup.claudeOptions.models} value={saved.claudeAssessModel} onChange={(v) => toggle({ claudeAssessModel: v })} />
+              </LabeledField>
+              <LabeledField label="判断的强度">
+                <ClaudeSelect label="判断的强度" stage="assess" choices={setup.claudeOptions.efforts} value={saved.claudeAssessEffort} onChange={(v) => toggle({ claudeAssessEffort: v })} />
+              </LabeledField>
+              <LabeledField label="改代码用的模型">
+                <ClaudeSelect label="改代码用的模型" stage="fix" choices={setup.claudeOptions.models} value={saved.claudeFixModel} onChange={(v) => toggle({ claudeFixModel: v })} />
+              </LabeledField>
+              <LabeledField label="改代码的强度">
+                <ClaudeSelect label="改代码的强度" stage="fix" choices={setup.claudeOptions.efforts} value={saved.claudeFixEffort} onChange={(v) => toggle({ claudeFixEffort: v })} />
               </LabeledField>
               <LabeledField label="判断费用上限(美元)">
                 <AutoSaveInput className={fieldClass} type="number" min="0" step="0.1" value={String(saved.claudeAssessBudget)} onSave={(v) => saveInline({ claudeAssessBudget: num(v) }).then(() => {})} />

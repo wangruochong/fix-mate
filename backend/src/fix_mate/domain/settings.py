@@ -12,6 +12,7 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
+from fix_mate.domain.claude_catalog import ClaudeOptions, catalog
 from fix_mate.domain.models import ApiModel
 
 
@@ -35,8 +36,11 @@ class AppSettings(ApiModel):
 
     #: 改代码用谁:claude 是真正的 Claude Code(会花钱);fake 是假的,只用于开发
     fixer: Literal["claude", "fake"] = "claude"
-    #: 为空表示用 Claude Code 的默认模型
-    claude_model: str = ""
+    #: 判断、改代码各自用的模型和强度(从 `domain/claude_catalog.py` 的列表里选;空表示用 Claude Code 的默认)
+    claude_assess_model: str = ""
+    claude_assess_effort: str = ""
+    claude_fix_model: str = ""
+    claude_fix_effort: str = ""
     #: 判断、改代码各自的费用上限(美元),以及整体超时(秒)
     claude_assess_budget: float = 0.5
     claude_fix_budget: float = 3.0
@@ -79,6 +83,14 @@ class AppSettings(ApiModel):
         # 旧版本有「清单处理完成时通知」,清单已不再参与调度,这个开关随之取消:读旧设置时直接忽略
         data.pop("notify_list_done", None)
         data.pop("notifyListDone", None)
+        # 旧版本只有一个自由填写的「模型」,判断和改代码共用:读旧设置时同时填给两个阶段,别丢了用户填过的值
+        legacy_model = data.pop("claude_model", None) or data.pop("claudeModel", None)
+        data.pop("claudeModel", None)
+        if legacy_model:
+            for key in ("claude_assess_model", "claude_fix_model"):
+                camel = "".join(w.capitalize() if i else w for i, w in enumerate(key.split("_")))
+                if not data.get(key) and not data.get(camel):
+                    data[key] = legacy_model
         legacy = data.pop("jenkins_job", None) or data.pop("jenkinsJob", None)
         if legacy and not (data.get("jenkins_projects") or data.get("jenkinsProjects")):
             data["jenkins_projects"] = [{"key": "default", "job": legacy}]
@@ -166,6 +178,8 @@ class SetupState(ApiModel):
     auto_today: int = 0
     #: 今天花在 Claude 上的费用(美元),所有缺陷合计
     cost_today: float = 0
+    #: 设置里能选的 Claude 模型和强度,以及限制(见 domain/claude_catalog.py)。界面用它画下拉列表,不再硬编码
+    claude_options: ClaudeOptions = Field(default_factory=catalog)
     #: FixMate 的版本号和运行环境(如 `macOS 15.7.3 arm64`)。界面显示它们,用户反馈问题时能说清楚用的是哪一版
     version: str = ""
     system: str = ""

@@ -114,6 +114,34 @@ class TestValidation:
     def test_defaults_are_valid(self):
         validate_settings(AppSettings())
 
+    @pytest.mark.parametrize(
+        ("change", "reason"),
+        [
+            ({"claude_fix_model": "claude-haiku-5-5"}, "改代码不能用模型「Haiku 5.5」:能力不足以可靠地写代码"),
+            ({"claude_fix_effort": "low"}, "改代码不能用强度「低」:写代码不该用最低强度"),
+            ({"claude_assess_model": "gpt-4"}, "判断的模型不在可选列表里:gpt-4"),
+            ({"claude_assess_effort": "ultra"}, "判断的强度不在可选列表里:ultra"),
+        ],
+    )
+    def test_models_and_efforts_must_come_from_the_list_and_not_be_forbidden_with_the_reason(self, change, reason):
+        with pytest.raises(DomainError, match=reason):
+            validate_settings(AppSettings(**change))
+
+    def test_the_cheap_model_and_low_effort_are_fine_for_assessing(self):
+        validate_settings(AppSettings(claude_assess_model="claude-haiku-5-5", claude_assess_effort="low"))
+
+    def test_an_old_value_that_is_no_longer_allowed_is_kept_but_cannot_be_chosen_again(self):
+        """用户以前手填过的模型,后来被禁用或下线了:不能让他保存别的设置时跟着报错,但换成别的之后就选不回去了。"""
+        old = AppSettings(claude_fix_model="my-private-model")
+        validate_settings(AppSettings(claude_fix_model="my-private-model", poll_seconds=9), previous=old)  # 没改:放过
+        with pytest.raises(DomainError, match="不在可选列表里"):
+            validate_settings(AppSettings(claude_fix_model="another-private-model"), previous=old)  # 改成别的不合规值
+        validate_settings(AppSettings(claude_fix_model="claude-opus-5-5"), previous=old)  # 换成合规的
+        with pytest.raises(DomainError, match="不在可选列表里"):
+            validate_settings(
+                AppSettings(claude_fix_model="my-private-model"), previous=AppSettings()
+            )  # 换走之后选不回去
+
 
 class TestLegacySettings:
     def test_a_single_jenkins_job_from_an_older_version_becomes_a_project(self):
@@ -168,6 +196,17 @@ class TestSaving:
         with pytest.raises(DomainError):
             await service.save(AppSettings(poll_seconds=0))
         assert repo.get_app_settings() is None
+
+    async def test_the_choices_and_restrictions_are_shipped_to_the_ui_and_saving_is_checked(self, tmp_path):
+        service, repo, _ = make_service(tmp_path)
+        options = (await service.state()).claude_options
+        assert [m.id for m in options.models][:2] == ["", "claude-fable-5-1"]
+        assert next(m for m in options.models if m.id == "claude-haiku-5-5").forbidden["fix"]  # 禁用原因带给界面
+        with pytest.raises(DomainError, match="Haiku"):
+            await service.save(AppSettings(claude_fix_model="claude-haiku-5-5"))
+        assert repo.get_app_settings() is None
+        saved = await service.save(AppSettings(claude_assess_model="claude-haiku-5-5", claude_fix_effort="high"))
+        assert (saved.claude_assess_model, saved.claude_fix_effort) == ("claude-haiku-5-5", "high")
 
 
 class TestState:

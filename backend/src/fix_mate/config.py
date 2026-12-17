@@ -31,7 +31,8 @@ class Settings:
     sandbox: bool = True
     #: 从飞书拉取新缺陷的间隔(秒)。不设置时开发模式 3 秒,否则 60 秒
     poll_seconds: int | None = None
-    #: 真正的 Claude Code 的参数:模型(为空用默认)、判断和改代码各自的费用上限(美元)、整体超时(秒)
+    #: 真正的 Claude Code 的参数:模型(为空用默认;判断和改代码共用的初始值,界面里可以分开改)、
+    #: 判断和改代码各自的费用上限(美元)、整体超时(秒)
     claude_model: str | None = None
     claude_assess_budget: float = 0.5
     claude_fix_budget: float = 3.0
@@ -47,7 +48,8 @@ class Settings:
         return AppSettings(
             project_dir=str(self.project_dir) if self.project_dir else "",
             fixer=self.fixer if self.fixer in ("claude", "fake") else ("fake" if self.dev else "claude"),  # type: ignore[arg-type]
-            claude_model=self.claude_model or "",
+            claude_assess_model=self.claude_model or "",  # 环境变量里的模型是判断和改代码共用的初始值
+            claude_fix_model=self.claude_model or "",
             claude_assess_budget=self.claude_assess_budget,
             claude_fix_budget=self.claude_fix_budget,
             claude_timeout=int(self.claude_timeout),

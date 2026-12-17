@@ -15,8 +15,11 @@ export interface AppSettings {
   mainBranch: string
   /** 改代码用谁:claude 是真正的 Claude Code(会花钱);fake 是假的,只用于开发 */
   fixer: 'claude' | 'fake'
-  /** 为空表示用 Claude Code 的默认模型 */
-  claudeModel: string
+  /** 判断、改代码各自用的模型和强度。值取自 `SetupState.claudeOptions` 里的 id;空表示用 Claude Code 的默认 */
+  claudeAssessModel: string
+  claudeAssessEffort: string
+  claudeFixModel: string
+  claudeFixEffort: string
   /** 判断、改代码各自的费用上限(美元) */
   claudeAssessBudget: number
   claudeFixBudget: number
@@ -84,6 +87,20 @@ export interface SyncStatus {
 }
 
 /** 首次设置和设置页需要的全部状态 */
+/** 下拉列表里的一项。forbidden:哪些阶段不能选它(键 assess 判断、fix 改代码),值是原因 */
+export interface ClaudeChoice {
+  id: string
+  label: string
+  description: string
+  forbidden: Record<string, string>
+}
+
+/** 设置里能选的 Claude 模型和强度,以及限制。由后端给出,界面不硬编码 */
+export interface ClaudeOptions {
+  models: ClaudeChoice[]
+  efforts: ClaudeChoice[]
+}
+
 export interface SetupState {
   /** 必要的检查都通过了,可以开始使用 */
   ready: boolean
@@ -91,6 +108,7 @@ export interface SetupState {
   checks: Checks
   workspace: WorkspaceState
   settings: AppSettings
+  claudeOptions: ClaudeOptions
   /** Jenkins 的 Token 是否已保存到钥匙串。Token 本身永远不会返回 */
   hasJenkinsToken: boolean
   sync: SyncStatus

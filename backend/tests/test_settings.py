@@ -48,7 +48,13 @@ class TestInitialDefaultsFromTheEnvironment:
         s = Settings(
             dev=True, fixer="claude", project_dir=tmp_path, claude_model="haiku", poll_seconds=9
         ).initial_app_settings()
-        assert (s.fixer, s.project_dir, s.claude_model, s.poll_seconds) == ("claude", str(tmp_path), "haiku", 9)
+        assert (s.fixer, s.project_dir, s.claude_assess_model, s.claude_fix_model, s.poll_seconds) == (
+            "claude",
+            str(tmp_path),
+            "haiku",
+            "haiku",
+            9,
+        )
 
     def test_an_unknown_fixer_falls_back_to_the_default(self):
         assert Settings(fixer="nonsense").initial_app_settings().fixer == "claude"

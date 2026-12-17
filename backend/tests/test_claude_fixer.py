@@ -13,6 +13,7 @@ from fix_mate.adapters.claude import (
     ASSESS_SCHEMA,
     RESUME_PROMPT,
     SYSTEM_PROMPT,
+    ClaudeChoices,
     ClaudeCodeFixer,
     ClaudeError,
     assess_prompt,
@@ -59,7 +60,7 @@ class FakeClient:
         self.interrupted.set()
 
 
-def fixer_with(script):
+def fixer_with(script, **kw):
     clients: list[FakeClient] = []
     options_seen = []
 
@@ -70,7 +71,7 @@ def fixer_with(script):
         clients.append(client)
         yield client
 
-    return ClaudeCodeFixer(client_factory=factory, timeout_seconds=5), clients, options_seen
+    return ClaudeCodeFixer(client_factory=factory, timeout_seconds=5, **kw), clients, options_seen
 
 
 DEFECT = make_defect("BUG-1", title="登录页无响应", description="点击没反应")
@@ -110,6 +111,53 @@ class TestAssess:
         )
         await fixer.assess(DEFECT, tmp_path)
         assert options[0].max_buffer_size >= 16 * 1024 * 1024
+
+
+class TestModelAndEffort:
+    """判断和改代码各自用自己选的模型和强度;没选(空)就不传,用 Claude Code 的默认。"""
+
+    CHOICES: ClassVar[dict] = dict(
+        choices=lambda: ClaudeChoices(
+            assess_model="claude-sonnet-5-5", assess_effort="medium", fix_model="claude-opus-5-5", fix_effort="high"
+        )
+    )
+
+    async def test_assess_and_fix_use_their_own_model_and_effort(self, tmp_path):
+        fixer, _, options = fixer_with(
+            [result(structured={"verdict": "fixable", "confidence": 90, "reason": "x", **NO_EXTRAS})], **self.CHOICES
+        )
+        await fixer.assess(DEFECT, tmp_path)
+        assert (options[0].model, options[0].effort) == ("claude-sonnet-5-5", "medium")
+        fixer, _, options = fixer_with(
+            [result(structured={"summary": ["改了"], "conclusion": "好了"}, session="s-2")], **self.CHOICES
+        )
+        await fixer.fix(DEFECT, tmp_path, session_id=None, on_session=lambda _: None, interrupt=asyncio.Event())
+        assert (options[0].model, options[0].effort) == ("claude-opus-5-5", "high")
+
+    async def test_a_change_in_settings_applies_to_the_next_call_without_rebuilding_the_fixer(self, tmp_path):
+        current = {"value": ClaudeChoices(assess_model="claude-sonnet-5-5")}
+        fixer, _, options = fixer_with(
+            [result(structured={"verdict": "fixable", "confidence": 90, "reason": "x", **NO_EXTRAS})],
+            choices=lambda: current["value"],
+        )
+        await fixer.assess(DEFECT, tmp_path)
+        current["value"] = ClaudeChoices(assess_model="claude-haiku-5-5", assess_effort="low")  # 用户在设置里改了
+        await fixer.assess(DEFECT, tmp_path)
+        assert [(o.model, o.effort) for o in options] == [("claude-sonnet-5-5", None), ("claude-haiku-5-5", "low")]
+
+    async def test_nothing_chosen_passes_nothing(self, tmp_path):
+        fixer, _, options = fixer_with(
+            [result(structured={"verdict": "fixable", "confidence": 90, "reason": "x", **NO_EXTRAS})]
+        )
+        await fixer.assess(DEFECT, tmp_path)
+        assert options[0].model is None and options[0].effort is None
+
+    async def test_a_single_shared_model_is_still_accepted(self, tmp_path):
+        fixer, _, options = fixer_with(
+            [result(structured={"verdict": "fixable", "confidence": 90, "reason": "x", **NO_EXTRAS})], model="haiku"
+        )
+        await fixer.assess(DEFECT, tmp_path)
+        assert options[0].model == "haiku"
 
 
 class TestAssessVerdicts:

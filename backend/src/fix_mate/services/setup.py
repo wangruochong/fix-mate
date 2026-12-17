@@ -21,6 +21,7 @@ from fix_mate.adapters.sandbox import ensure_sandbox
 from fix_mate.adapters.secrets import JENKINS_TOKEN, SecretStore
 from fix_mate.adapters.shell import CommandNotFound, CommandTimeout, run
 from fix_mate.config import Settings
+from fix_mate.domain.claude_catalog import reject_reason
 from fix_mate.domain.settings import AppSettings, CheckResult, Checks, SetupState, SyncStatus, WorkspaceState
 from fix_mate.services.errors import DomainError
 from fix_mate.services.recorder import Recorder
@@ -108,14 +109,34 @@ def _validate_app_setting(value: str, label: str, *, check_exists: bool = True) 
         raise DomainError(f"找不到这个应用:{value}")
 
 
-def validate_settings(s: AppSettings, *, check_app_paths: bool = True) -> None:
-    """check_app_paths:开发(演示)模式的假选择器返回的应用不一定装在这台机器上,那时不检查路径是否存在。"""
+def _validate_claude_choices(s: AppSettings, previous: AppSettings | None) -> None:
+    """模型和强度必须是列表里的、并且对这个阶段没被禁用。
+
+    例外(祖父条款):值和上一次保存的一样就放过。用户以前手填过的模型、后来被禁用或下线的值,不能强行改掉,
+    也不能让他保存别的设置时跟着报错;他换掉它之后,就再也选不回去了。
+    """
+    for stage, model, effort in (
+        ("assess", s.claude_assess_model, s.claude_assess_effort),
+        ("fix", s.claude_fix_model, s.claude_fix_effort),
+    ):
+        for kind, value in (("model", model), ("effort", effort)):
+            before = getattr(previous, f"claude_{stage}_{kind}", None) if previous else None
+            if before is not None and value == before:
+                continue
+            if (why := reject_reason(kind, value, stage)) is not None:  # type: ignore[arg-type]
+                raise DomainError(why)
+
+
+def validate_settings(s: AppSettings, *, check_app_paths: bool = True, previous: AppSettings | None = None) -> None:
+    """check_app_paths:开发(演示)模式的假选择器返回的应用不一定装在这台机器上,那时不检查路径是否存在。
+    previous:上一次保存的设置,用来放过没改动的旧值(见 `_validate_claude_choices`)。"""
     if not _BRANCH.fullmatch(s.main_branch):
         raise DomainError("主分支名不合法")
     if s.claude_assess_budget <= 0 or s.claude_fix_budget <= 0:
         raise DomainError("费用上限必须大于 0")
     if s.claude_timeout < 60:
         raise DomainError("超时时间不能少于 60 秒")
+    _validate_claude_choices(s, previous)
     if s.poll_seconds < 1:
         raise DomainError("同步间隔不能少于 1 秒")
     if s.auto_daily_limit < 0:
@@ -268,7 +289,7 @@ class SetupService:
             )
             for p in new.jenkins_projects
         ]
-        validate_settings(new, check_app_paths=not self._startup.dev)
+        validate_settings(new, check_app_paths=not self._startup.dev, previous=self.settings())
         self._repo.save_app_settings(new)
         if clear_jenkins_token:
             self._secrets.delete(JENKINS_TOKEN)

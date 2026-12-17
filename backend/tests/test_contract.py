@@ -11,6 +11,7 @@ import pytest
 
 from fix_mate.domain import models as m
 from fix_mate.domain import stats as st
+from fix_mate.domain.claude_catalog import ClaudeChoice, ClaudeOptions
 from fix_mate.domain.settings import AppSettings, Checks, SetupState, WorkspaceState
 
 TYPES_DIR = Path(__file__).parents[2] / "web" / "src" / "types"
@@ -91,6 +92,8 @@ INTERFACES = [
     ("settings.ts", "AppSettings", AppSettings),
     ("settings.ts", "WorkspaceState", WorkspaceState),
     ("settings.ts", "Checks", Checks),
+    ("settings.ts", "ClaudeChoice", ClaudeChoice),
+    ("settings.ts", "ClaudeOptions", ClaudeOptions),
     ("settings.ts", "SetupState", SetupState),
     ("stats.ts", "StatRecord", st.StatRecord),
     ("stats.ts", "Stats", st.Stats),
@@ -163,6 +166,17 @@ def test_old_settings_with_the_removed_list_done_switch_still_load():
     old = {"notify_list_done": False, "notifyListDone": False, "notify_new_defect": False}
     settings = AppSettings.model_validate(old)
     assert settings.notify_new_defect is False and "notify_list_done" not in settings.model_dump()
+
+
+def test_old_settings_with_one_free_text_model_give_it_to_both_stages():
+    """旧版本只有一个自由填写的模型(判断和改代码共用):读旧设置时两个阶段都沿用它,用户填过的值不能丢。"""
+    for old in ({"claude_model": "claude-opus-5-5"}, {"claudeModel": "claude-opus-5-5"}):
+        s = AppSettings.model_validate(old)
+        assert (s.claude_assess_model, s.claude_fix_model) == ("claude-opus-5-5", "claude-opus-5-5")
+        assert "claude_model" not in s.model_dump()
+    new = AppSettings.model_validate({"claude_model": "x", "claude_fix_model": "claude-sonnet-5-5"})
+    assert (new.claude_assess_model, new.claude_fix_model) == ("x", "claude-sonnet-5-5")  # 已经分开设过的不覆盖
+    assert AppSettings.model_validate({}).claude_assess_effort == ""  # 没有强度的旧数据:默认
 
 
 def test_defect_json_omits_missing_fields_instead_of_null():

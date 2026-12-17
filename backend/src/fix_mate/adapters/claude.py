@@ -13,6 +13,7 @@ import logging
 import re
 from collections.abc import Callable, Sequence
 from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -100,17 +101,30 @@ class ClaudeError(CodeFixerError):
     """Claude Code 没有完成任务。消息会直接展示给用户。"""
 
 
+@dataclass(frozen=True)
+class ClaudeChoices:
+    """判断、改代码各自用的模型和强度。None 表示不指定,用 Claude Code 的默认。"""
+
+    assess_model: str | None = None
+    assess_effort: str | None = None
+    fix_model: str | None = None
+    fix_effort: str | None = None
+
+
 class ClaudeCodeFixer:
     def __init__(
         self,
         *,
         model: str | None = None,
+        choices: Callable[[], ClaudeChoices] | None = None,
         assess_budget_usd: float = 0.5,
         fix_budget_usd: float = 3.0,
         timeout_seconds: float = 1200,
         client_factory: Callable[[ClaudeAgentOptions], AbstractAsyncContextManager[Any]] | None = None,
     ):
-        self._model = model
+        #: 每次调用时现读:设置里改了模型和强度,不用重新装配引擎,进行中的处理不被打断,下一次调用就用新的。
+        #: 没有 choices 时用 model(判断和改代码共用的固定模型),强度不指定
+        self._choices = choices or (lambda: ClaudeChoices(assess_model=model, fix_model=model))
         self._assess_budget = assess_budget_usd
         self._fix_budget = fix_budget_usd
         self._timeout = timeout_seconds
@@ -139,6 +153,8 @@ class ClaudeCodeFixer:
             schema=ASSESS_SCHEMA,
             resume=session_id,
             read_roots=_read_roots(notes, media),
+            model=self._choices().assess_model,
+            effort=self._choices().assess_effort,
         )
         # 接着上次的会话判断:AI 记得读过的代码,只需要告诉它有什么新信息
         prompt = (
@@ -194,6 +210,8 @@ class ClaudeCodeFixer:
             project_settings=True,  # 读取仓库自己的 CLAUDE.md,遵循项目约定
             resume=session_id,
             read_roots=_read_roots(notes, media),
+            model=self._choices().fix_model,
+            effort=self._choices().fix_effort,
         )
         if recheck:
             prompt = recheck if session_id else f"{_defect_block(defect)}\n\n{recheck}"
@@ -230,11 +248,14 @@ class ClaudeCodeFixer:
         project_settings: bool = False,
         resume: str | None = None,
         read_roots: Sequence[Path] = (),
+        model: str | None = None,
+        effort: str | None = None,
     ) -> ClaudeAgentOptions:
         return ClaudeAgentOptions(
             cwd=str(cwd),
             cli_path=find_claude_cli(),  # 和设置页登录检查用同一个命令行;找不到时交给 SDK 报错
-            model=self._model,
+            model=model or None,
+            effort=effort or None,  # type: ignore[arg-type]
             system_prompt=SYSTEM_PROMPT,
             tools=list(tools),  # 只开放这些工具,其余(命令行、网络等)根本不存在
             allowed_tools=list(READ_TOOLS),

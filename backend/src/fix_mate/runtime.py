@@ -17,7 +17,7 @@ import logging
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 
-from fix_mate.adapters.claude import ClaudeCodeFixer
+from fix_mate.adapters.claude import ClaudeChoices, ClaudeCodeFixer
 from fix_mate.adapters.code_checks import CoffeeChecker
 from fix_mate.adapters.desktop_notify import DesktopNotifier
 from fix_mate.adapters.fakes import DevFakes, FakeCodeFixer, FakeFeishu, FakeJenkins
@@ -60,8 +60,13 @@ from fix_mate.store.repository import Repository, RepositoryAcceptProgress, Repo
 log = logging.getLogger(__name__)
 
 #: 这些设置保存后不需要重新装配引擎:通知偏好、自动处理和 @ 创建人的开关(调度和提问时现读),
-#: 以及每次打包时才读取的 Jenkins 设置(见 adapters/jenkins.py)
+#: 每次打包时才读取的 Jenkins 设置(见 adapters/jenkins.py),以及每次调用 Claude 时才读取的模型和强度
+#: (见 adapters/claude.py 的 `choices`:改了不用重新装配引擎,进行中的 AI 处理也不会被打断,下一次调用就用新的)
 _NO_RELOAD_FIELDS = {
+    "claude_assess_model",
+    "claude_assess_effort",
+    "claude_fix_model",
+    "claude_fix_effort",
     "notify_new_defect",
     "system_notify",
     "auto_process",
@@ -454,11 +459,21 @@ class Runtime:
         result = await run(["git", "config", "--get", "user.name"])
         return result.out.strip() if result.ok else ""
 
+    def _claude_choices(self) -> ClaudeChoices:
+        """每次调用 Claude 时现读设置里选的模型和强度。"""
+        s = self.setup.settings()
+        return ClaudeChoices(
+            assess_model=s.claude_assess_model or None,
+            assess_effort=s.claude_assess_effort or None,
+            fix_model=s.claude_fix_model or None,
+            fix_effort=s.claude_fix_effort or None,
+        )
+
     def _build_fixer(self, settings: AppSettings) -> CodeFixer:
         if settings.fixer == "fake":
             return FakeCodeFixer(speed=self._startup.stub_speed)
         return ClaudeCodeFixer(
-            model=settings.claude_model or None,
+            choices=self._claude_choices,
             assess_budget_usd=settings.claude_assess_budget,
             fix_budget_usd=settings.claude_fix_budget,
             timeout_seconds=settings.claude_timeout,
