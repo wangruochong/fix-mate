@@ -539,47 +539,37 @@ test('main 上有无关的新提交:接受时什么都不会多做,直接接受'
   await expect(page.getByRole('heading', { name: '已接受并发布' })).toBeVisible({ timeout: 30_000 })
 })
 
-test('设置里的模型和强度从列表里选:默认合在一起选(Sonnet 5.5、高),被限制的选项灰着写着原因,需要时可以判断和改代码分别设置', async ({ page }) => {
+test('设置里的模型和强度从列表里选:一个模型一个强度,默认 Sonnet 5.5 和「高」,不可选的直接灰着(不写原因)', async ({ page }) => {
   const saved = async () => (await (await page.request.get('/api/setup')).json()).settings
   await nav(page, '设置').click()
-  // 默认合在一起:只有一个「模型」和一个「强度」,值是明确的,没有「默认」这一项
-  await expect(page.getByLabel('模型', { exact: true })).toHaveValue('claude-sonnet-5-5')
-  await expect(page.getByLabel('强度', { exact: true })).toHaveValue('high')
+  const model = page.getByLabel('模型', { exact: true })
+  const effort = page.getByLabel('强度', { exact: true })
+  // 第一次打开:值是明确的(没有「默认」这一项),判断和改代码共用,没有分开的下拉
+  await expect(model).toHaveValue('claude-sonnet-5-5')
+  await expect(effort).toHaveValue('high')
   await expect(page.getByLabel('判断用的模型')).toHaveCount(0)
-  await expect(page.getByLabel('模型', { exact: true }).locator('option', { hasText: '默认' })).toHaveCount(0)
-  // 只有 Sonnet 能选:别的模型列出来,但是灰的,文字里写着原因
+  await expect(model.locator('option', { hasText: '默认' })).toHaveCount(0)
+  // 只有 Sonnet 能选:别的模型照样列出来,灰着,文字里不写原因
   for (const name of ['Fable 5.1', 'Opus 5.5', 'Haiku 5.5']) {
-    const option = page.getByLabel('模型', { exact: true }).locator('option', { hasText: name })
+    const option = model.locator('option', { hasText: name })
     await expect(option).toBeDisabled()
-    await expect(option).toContainText('不可选:暂不开放,目前只能用 Sonnet 5.5')
+    await expect(option).not.toContainText('不可选')
+    await expect(option).not.toContainText('暂不开放')
   }
-  await expect(page.getByLabel('模型', { exact: true }).locator('option', { hasText: /^Sonnet 5.5$/ })).toBeEnabled()
+  await expect(model.locator('option', { hasText: 'Sonnet 5.5' })).toBeEnabled()
   // 强度不能超过「高」:很高、最高灰着
-  for (const name of ['很高', '最高']) {
-    const option = page.getByLabel('强度', { exact: true }).locator('option', { hasText: name })
-    await expect(option).toBeDisabled()
-    await expect(option).toContainText('强度不能超过「高」')
-  }
-  for (const name of ['低', '中', '高']) await expect(page.getByLabel('强度', { exact: true }).locator('option', { hasText: new RegExp(`^${name}$`) })).toBeEnabled()
+  for (const name of ['很高', '最高']) await expect(effort.locator('option', { hasText: name })).toBeDisabled()
+  for (const name of ['低', '中', '高']) await expect(effort.locator('option', { hasText: new RegExp(`^${name}$`) })).toBeEnabled()
   // 选强度:判断和改代码一起改,立即保存
-  await page.getByLabel('强度', { exact: true }).selectOption({ label: '中' })
-  await expect(page.getByLabel('强度', { exact: true })).toHaveValue('medium')
-  let s = await saved()
+  await effort.selectOption({ label: '中' })
+  await expect(effort).toHaveValue('medium')
+  const s = await saved()
   expect([s.claudeAssessEffort, s.claudeFixEffort]).toEqual(['medium', 'medium'])
-  // 分别设置:展开后四个下拉;把改代码的强度改成「低」,两边不一样,就一直分开显示(不提供合并,免得覆盖掉一边)
-  await page.getByRole('button', { name: '判断和改代码分别设置' }).click()
-  await expect(page.getByLabel('判断的强度')).toHaveValue('medium')
-  await page.getByLabel('改代码的强度').selectOption({ label: '低' })
-  await expect(page.getByLabel('改代码的强度')).toHaveValue('low')
-  s = await saved()
-  expect([s.claudeAssessEffort, s.claudeFixEffort]).toEqual(['medium', 'low'])
-  await expect(page.getByText('判断和改代码现在的设置不一样,所以分开显示。')).toBeVisible()
-  await expect(page.getByRole('button', { name: '合并成一组' })).toHaveCount(0)
-  // 换个页面再回来:仍然分开显示(整页刷新会被测试夹具重置数据,所以不刷新)
+  expect([s.claudeAssessModel, s.claudeFixModel]).toEqual(['claude-sonnet-5-5', 'claude-sonnet-5-5'])
+  // 换个页面再回来,显示的是已保存的值(整页刷新会被测试夹具重置数据,所以不刷新)
   await nav(page, '缺陷').click()
   await nav(page, '设置').click()
-  await expect(page.getByLabel('改代码的强度')).toHaveValue('low')
-  await expect(page.getByLabel('判断的强度')).toHaveValue('medium')
+  await expect(page.getByLabel('强度', { exact: true })).toHaveValue('medium')
 })
 
 test('提示框:在左下角、有关闭按钮;点关闭只关闭,不会打开缺陷详情', async ({ page }) => {

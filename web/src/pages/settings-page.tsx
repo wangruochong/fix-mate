@@ -167,7 +167,7 @@ function SettingsForm({ setup }: { setup: SetupState }) {
         <SettingRow
           icon={Bot}
           title="Claude Code 参数"
-          desc="选模型和强度,判断(只读代码)和改代码默认共用;需要时可以分别设置。强度越高通常越慢、越贵。灰色的选项是不允许选的,后面写着原因。每个缺陷都有费用和时间上限,超过就停止。"
+          desc="选模型和强度,判断(只读代码)和改代码共用。强度越高通常越慢、越贵。灰色的选项目前不开放。每个缺陷都有费用和时间上限,超过就停止。"
           below={
             <div className="grid grid-cols-2 gap-3">
               {dev && (
