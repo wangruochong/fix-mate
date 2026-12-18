@@ -18,9 +18,15 @@ export function PassDialog() {
 function PassBody({ defectId, onClose }: { defectId: string; onClose: () => void }) {
   const [category, setCategory] = useState<PassCategory>()
   const [reason, setReason] = useState('')
+  const [attempts, setAttempts] = useState(0)
 
-  // 点了就立刻关掉、界面按「已跳过」显示(乐观更新);失败时 call 会弹出原因并把界面恢复
+  // 点了就立刻关掉、界面按「已跳过」显示(乐观更新);失败时 call 会弹出原因并把界面恢复。
+  // 没选原因时不关,告诉用户缺什么(按钮不做成灰的:灰的点不动,用户不知道为什么)
   const submit = () => {
+    if (!category) {
+      setAttempts((n) => n + 1)
+      return
+    }
     void actions.pass(defectId, { category: category!, reason: reason.trim() || undefined }).catch(() => {})
     onClose()
   }
@@ -34,11 +40,11 @@ function PassBody({ defectId, onClose }: { defectId: string; onClose: () => void
       footer={
         <>
           <Button variant="outline" onClick={onClose}>取消</Button>
-          <Button disabled={!category} onClick={submit}>确认跳过</Button>
+          <Button onClick={submit}>确认跳过</Button>
         </>
       }
     >
-      <CategoryChips label="跳过原因(必选)" options={PASS_CATEGORIES} value={category} onChange={setCategory} />
+      <CategoryChips label="跳过原因(必选)" required attempts={attempts} options={PASS_CATEGORIES} value={category} onChange={setCategory} />
       <Textarea
         value={reason}
         onChange={(e) => setReason(e.target.value)}

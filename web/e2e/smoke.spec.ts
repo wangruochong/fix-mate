@@ -304,11 +304,15 @@ test('拒绝必须选原因类别,补充说明可选;结果里显示类别和说
   await row(page, '登录页点击「忘记密码」无响应').click()
   await page.getByRole('button', { name: '拒绝', exact: true }).click()
   const confirm = page.getByRole('button', { name: '确认拒绝' })
-  await expect(confirm).toBeDisabled() // 没选类别不能确认
   const group = page.getByRole('radiogroup', { name: '拒绝原因(必选)' })
+  await expect(group).toContainText('*') // 必选:标题旁有红色星号
+  // 没选类别就点确认:不关闭,说清楚缺什么(按钮不是灰的,灰的点不动,用户不知道为什么)
+  await confirm.click()
+  await expect(group).toContainText('请先选择一个原因')
+  await expect(page.getByRole('heading', { name: /拒绝 .* 的修复方案/ })).toBeVisible()
   for (const name of ['没解决问题', '误解了缺陷描述', '改动范围偏大', '有副作用或引入新问题', '不符合项目规范', '其它']) await expect(group.getByRole('radio', { name })).toBeVisible()
   await group.getByRole('radio', { name: '改动范围偏大' }).click()
-  await expect(confirm).toBeEnabled()
+  await expect(group).not.toContainText('请先选择一个原因') // 选了就不再提示
   await page.getByPlaceholder('例如:思路对,但改动范围偏大').fill('改了三个无关文件')
   await confirm.click()
   await expect(page.getByText('已拒绝该方案')).toBeVisible()
@@ -320,8 +324,9 @@ test('跳过必须选原因类别,补充说明可选', async ({ page }) => {
   await row(page, '登录页点击「忘记密码」无响应').click()
   await page.getByRole('button', { name: '跳过', exact: true }).click()
   const confirm = page.getByRole('button', { name: '确认跳过' })
-  await expect(confirm).toBeDisabled()
   const group = page.getByRole('radiogroup', { name: '跳过原因(必选)' })
+  await confirm.click() // 没选类别:不关闭,提示缺什么
+  await expect(group).toContainText('请先选择一个原因')
   for (const name of ['需求不明确', '无法复现', '不是代码问题', '重复缺陷或已修复', '稍后处理', '其它']) await expect(group.getByRole('radio', { name })).toBeVisible()
   await group.getByRole('radio', { name: '无法复现' }).click()
   await confirm.click() // 不写补充说明也可以
