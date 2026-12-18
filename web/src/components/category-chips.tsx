@@ -28,7 +28,7 @@ export function CategoryChips<K extends string>({
   const shown = label.replace(/[((].*[))]$/, '')
   return (
     <div role="radiogroup" aria-label={label} aria-required={required || undefined} aria-invalid={missing || undefined} className="mb-3">
-      <div className="mb-1.5 text-[12.5px] text-muted-foreground">
+      <div className="mb-2 text-[14px] font-medium text-foreground">
         {shown}
         {required && (
           <span className="ml-0.5 text-danger" aria-hidden>

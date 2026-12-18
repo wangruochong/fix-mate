@@ -55,8 +55,8 @@ function RejectBody({ defectId, onClose }: { defectId: string; onClose: () => vo
       <RadioCard selected={!keep} onSelect={() => setKeep(false)} title="丢弃修改">
         仅删除临时分支,不改动 main
       </RadioCard>
-      <label className="mt-1.5 mb-1.5 block text-[12.5px] text-muted-foreground" htmlFor="reject-reason">
-        补充说明(可选)
+      <label className="mt-1.5 mb-2 block text-[14px] font-medium text-foreground" htmlFor="reject-reason">
+        补充说明<span className="ml-1 text-[12.5px] font-normal text-muted-foreground">(可选)</span>
       </label>
       <Textarea
         id="reject-reason"
