@@ -295,6 +295,22 @@ export function DefectsPage() {
       setActiveGroup(target.id)
     }
   }
+  // 点通知打开缺陷时(openAndLocate),在列表里定位到它:和搜索选中一样展开分组、滚过去、闪一下。
+  // 新缺陷的通知可能比列表数据先到:列表里还没有它时等数据刷新后再定位;它不在当前筛选的清单里,先切回全部缺陷
+  const locate = useUi((s) => s.locate)
+  const shownIds = shownDefects.map((d) => d.id).join(',')
+  useEffect(() => {
+    if (!locate) return
+    const id = locate.defectId
+    if (!shownDefects.some((d) => d.id === id)) {
+      if (viewListId && defects.some((d) => d.id === id)) useUi.getState().setViewListId(null)
+      return
+    }
+    useUi.getState().clearLocate()
+    requestAnimationFrame(() => scrollTo({ kind: 'row', id }))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [locate?.seq, shownIds])
+
   // 刚展开折叠的分组后(渲染完成再滚动),继续完成被打断的滚动
   useEffect(() => {
     const target = pending.current

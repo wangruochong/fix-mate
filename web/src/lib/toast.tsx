@@ -41,7 +41,7 @@ export function showToast({ title, body, kind, defectId, quiet }: ToastInput) {
         role="status"
         onClick={() => {
           toast.dismiss(id)
-          if (defectId) useUi.getState().openDetail(defectId)
+          if (defectId) useUi.getState().openAndLocate(defectId) // 打开详情,并在列表里定位到它
         }}
         className="relative flex w-[340px] cursor-pointer gap-[11px] rounded-lg border bg-popover p-3 pr-9 shadow-pop"
       >

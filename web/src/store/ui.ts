@@ -32,10 +32,15 @@ interface UiState {
   dialog: DialogState
   /** 接受流程的进度,由 SSE 事件更新 */
   acceptProgress: Record<string, AcceptProgress>
+  /** 要在缺陷列表里定位的缺陷(点通知打开时):缺陷页滚到那一行并闪一下,做完清掉。seq 让同一个缺陷能再定位一次 */
+  locate: { defectId: string; seq: number } | null
 
   go: (view: View) => void
   setViewListId: (listId: string | null) => void
   openDetail: (defectId: string) => void
+  /** 从通知打开缺陷:打开详情,并回到缺陷页、在列表里定位到它(展开它所在的分组、滚过去、闪一下) */
+  openAndLocate: (defectId: string) => void
+  clearLocate: () => void
   openEditor: (listId?: string) => void
   closeDrawer: () => void
   openDialog: (dialog: NonNullable<DialogState>) => void
@@ -50,11 +55,16 @@ export const useUi = create<UiState>((set) => ({
   drawer: null,
   dialog: null,
   acceptProgress: {},
+  locate: null,
 
   // 侧栏开着时不允许切换页面,与原型一致
   go: (view) => set((s) => (s.drawer ? s : { view })),
   setViewListId: (listId) => set({ viewListId: listId }),
   openDetail: (defectId) => set({ drawer: { kind: 'detail', defectId } }),
+  // 不走 go():侧栏开着时 go() 不切页面,而这里就是要回到缺陷页
+  openAndLocate: (defectId) =>
+    set((s) => ({ view: 'work', drawer: { kind: 'detail', defectId }, locate: { defectId, seq: (s.locate?.seq ?? 0) + 1 } })),
+  clearLocate: () => set({ locate: null }),
   openEditor: (listId) => set({ drawer: { kind: 'edit', listId } }),
   closeDrawer: () => set({ drawer: null }),
   openDialog: (dialog) => set({ dialog }),

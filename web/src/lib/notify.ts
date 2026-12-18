@@ -40,7 +40,7 @@ export function showSystemNotification(e: ToastEvent) {
   const n = new Notification(e.title, { body: e.body, tag: e.defectId ?? e.title, icon: '/icon-192.png' })
   n.onclick = () => {
     window.focus()
-    if (e.defectId) useUi.getState().openDetail(e.defectId)
+    if (e.defectId) useUi.getState().openAndLocate(e.defectId)
     n.close()
   }
 }

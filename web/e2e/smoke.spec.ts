@@ -589,6 +589,20 @@ test('详情里的飞书评论:默认收起,展开时实时从飞书读取,图�
   await expect(list).toContainText('李晓雯')
 })
 
+test('点新缺陷的通知:打开详情,并在列表里定位到它(展开分组、滚过去、闪一下),像搜索选中一样', async ({ page }) => {
+  // 「处理中」先折叠起来:定位时要自动展开它
+  await group(page, '处理中').getByRole('button', { name: /处理中/ }).first().click()
+  await page.getByRole('button', { name: '＋ 模拟新缺陷' }).click()
+  const toast = page.getByRole('status').filter({ hasText: '收到新缺陷' })
+  await expect(toast).toBeVisible()
+  const title = (await toast.innerText()).split('\n').pop()!.split(' · ').pop()!.trim()
+  await toast.click()
+  await expect(page.getByRole('heading', { name: title })).toBeVisible() // 详情打开了
+  const target = page.locator('[id^="row-"]').filter({ hasText: title }).first()
+  await expect(target).toBeInViewport() // 滚到了那一行(分组被展开)
+  await expect.poll(() => target.evaluate((el) => el.getAnimations().length)).toBeGreaterThan(0) // 闪一下
+})
+
 test('提示框:在左下角、有关闭按钮;点关闭只关闭,不会打开缺陷详情', async ({ page }) => {
   await row(page, '夜间模式下图表坐标轴标签看不清').getByRole('button', { name: '置顶', exact: true }).click()
   const toast = page.getByRole('status').filter({ hasText: '已置顶' })

@@ -31,7 +31,7 @@ function Workspace() {
   useEffect(() => {
     const id = defectFromUrl(window.location.search)
     if (!id) return
-    useUi.getState().openDetail(id)
+    useUi.getState().openAndLocate(id)
     window.history.replaceState(null, '', window.location.pathname)
   }, [])
 

@@ -32,7 +32,7 @@ function Tab({ label, icon: Icon, active, dot, count, ...props }: { label: strin
 function Notifications() {
   const { data: notifications = [] } = useNotifications()
   const unread = notifications.some((n) => n.unread)
-  const openDetail = useUi((s) => s.openDetail)
+  const openAndLocate = useUi((s) => s.openAndLocate) // 打开详情,并在缺陷列表里定位到它
   return (
     <Popover onOpenChange={(open) => open && unread && void actions.markNotificationsRead()}>
       <PopoverTrigger render={<Tab label="通知" icon={Bell} dot={unread} />} />
@@ -49,7 +49,7 @@ function Notifications() {
               <button
                 type="button"
                 key={n.id}
-                onClick={() => n.defectId && openDetail(n.defectId)}
+                onClick={() => n.defectId && openAndLocate(n.defectId)}
                 className="flex w-full gap-2.5 border-b px-4 py-[11px] text-left text-[13px] last:border-0 hover:bg-panel-2"
               >
                 <i className={cn('mt-[7px] size-[7px] shrink-0 rounded-full', n.unread ? 'bg-primary' : 'bg-transparent')} />
