@@ -208,6 +208,10 @@ class PreAccept:
             await self._ws.save_progress(defect.id)  # 留着分支,删掉临时目录;下次重试从分支重建
             raise
 
+    async def reset_main(self) -> None:
+        """把专属仓库的本地 main 对齐回远端(丢掉没推送的提交)。"""
+        await self._ws.reset_main()
+
     async def conflict_site(self, defect: Defect) -> list[str]:
         """准备冲突现场:变基停在冲突上,留在这个缺陷自己的工作目录里,返回冲突的文件。接受第 2 步偶发的冲突也走这里。"""
         files = await self._ws.prepare_conflict(defect.id)

@@ -135,11 +135,32 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
   switch (defect.state) {
     case 'review': {
       const conflict = defect.acceptError?.kind === 'conflict' && !accepting // 有没解决的冲突:接受按钮不可用,要先解决
+      // 接受失败(普通失败,不是冲突或方案被调整)时做到了哪一步:第 3 步(索引 2)删了临时分支,第 4 步(索引 3)推送到 main
+      const failedAt = defect.acceptError && !defect.acceptError.kind ? defect.acceptError.step : -1
+      const pushed = failedAt >= 4 // 推送已经完成:代码在 main 里了,只能重试接受完成剩下的步骤
+      const branchGone = failedAt >= 2 // 临时分支可能已删:去审核、在编辑器中打开会找不到分支
+      // 接受中、已推送的失败:只给「查看进度」或「重试接受」,跳过、拒绝、重新处理、去审核都没有意义(后端也会拒绝)
+      const locked = accepting || pushed
+      const lockedHint = accepting ? '正在接受并发布,完成前不能跳过、拒绝或重新处理' : '修复已经推送到 main,只能重试接受,完成剩下的打包和飞书回写'
+      const acceptButton = (
+        <Button
+          variant="good"
+          size="lg"
+          data-shortcut="accept"
+          disabled={conflict}
+          title={accepting ? '接受正在后台进行,点开查看进度' : conflict ? '有没解决的冲突:请先解决冲突并 git rebase --continue,再点「我已解决冲突」' : acceptTitle(defect)}
+          onClick={() => openDialog({ kind: 'accept', defectId: id })}
+        >
+          {accepting ? <Spinner className="size-4" /> : <Check />}
+          {accepting ? '查看接受进度' : defect.acceptError && !defect.acceptError.kind ? '重试接受' : '接受并发布'}
+        </Button>
+      )
+      if (locked) return <Bar hint={lockedHint}>{acceptButton}</Bar>
       return (
         <Bar
           left={
             <>
-              <ReviewLinks defectId={id} conflict={conflict} />
+              {!branchGone && <ReviewLinks defectId={id} conflict={conflict} />}
               {/* 待审核的底部栏已经很挤,只放图标 */}
               <ReprocessButton defect={defect} compact />
             </>
@@ -153,17 +174,7 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
             <X />
             拒绝
           </Button>
-          <Button
-            variant="good"
-            size="lg"
-            data-shortcut="accept"
-            disabled={conflict}
-            title={accepting ? '接受正在后台进行,点开查看进度' : conflict ? '有没解决的冲突:请先解决冲突并 git rebase --continue,再点「我已解决冲突」' : acceptTitle(defect)}
-            onClick={() => openDialog({ kind: 'accept', defectId: id })}
-          >
-            {accepting ? <Spinner className="size-4" /> : <Check />}
-            {accepting ? '查看接受进度' : defect.acceptError && !defect.acceptError.kind ? '重试接受' : '接受并发布'}
-          </Button>
+          {acceptButton}
         </Bar>
       )
     }

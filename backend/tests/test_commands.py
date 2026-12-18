@@ -903,7 +903,7 @@ class TestReprocess:
 
     async def test_a_defect_being_accepted_cannot_be_reevaluated(self, world):
         world.commands._accepting.add("BUG-2481")
-        with pytest.raises(DomainError, match="正在接受中"):
+        with pytest.raises(DomainError, match="正在接受并发布"):
             await world.commands.reprocess("BUG-2481")
         assert world.defect("BUG-2481").state == "review"
 

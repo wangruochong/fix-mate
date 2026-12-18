@@ -1054,8 +1054,12 @@ test('接受中的缺陷:转到后台后列表和详情都有「接受中」标�
   await page.getByRole('button', { name: '转到后台' }).click()
 
   // 详情里:接受中的卡片,底部按钮变成「查看接受进度」
-  await expect(page.getByText('正在接受并发布')).toBeVisible()
+  await expect(page.getByText(/过程在后台进行/)).toBeVisible() // 「正在接受并发布」卡片
   await expect(page.getByRole('button', { name: '查看接受进度' })).toBeVisible()
+  // 接受中只能看进度:跳过、拒绝、重新处理、去审核都没有(临时分支第 3 步就删了)
+  const bar = page.locator('.flex-none.border-t')
+  await expect(bar).toContainText('正在接受并发布,完成前不能跳过、拒绝或重新处理')
+  for (const name of ['跳过', '拒绝', '去审核', '在编辑器中打开', '重新处理']) await expect(bar.getByRole('button', { name, exact: true })).toHaveCount(0)
   // 列表里:状态标签是「接受中」
   await page.keyboard.press('Escape')
   await expect(row(page, defect.title)).toContainText('接受中')

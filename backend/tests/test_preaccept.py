@@ -419,3 +419,71 @@ class TestThroughCommands:
         await w.commands.accept(DEFECT_ID)
         await w.wait_until(lambda: w.defect(DEFECT_ID).state == "accepted" or w.defect(DEFECT_ID).accept_error)
         assert calls == []
+
+
+class TestWhatTheUserCanDoAroundAccepting:
+    """接受中、接受失败后,只能做当时真正能做的事(用户反馈:接受中的缺陷还能点拒绝、跳过、去审核)。"""
+
+    world = TestThroughCommands.world
+
+    async def review_defect(self, w):
+        return await TestThroughCommands.review_defect(self, w)
+
+    async def test_nothing_but_watching_while_it_is_being_accepted(self, world):
+        from fix_mate.services.errors import DomainError
+
+        w = world
+        await self.review_defect(w)
+        w.jenkins._delay = 0.5  # 打包慢一点:接受停在第 5 步
+        await w.commands.accept(DEFECT_ID)
+        for action in (
+            lambda: w.commands.reject(DEFECT_ID, False, "other"),
+            lambda: w.commands.pass_(DEFECT_ID, "later"),
+            lambda: w.commands.reprocess(DEFECT_ID),
+        ):
+            with pytest.raises(DomainError, match="正在接受并发布"):
+                await action()
+        await w.wait_until(lambda: w.defect(DEFECT_ID).state == "accepted", timeout=10)  # 接受照常完成
+
+    async def test_once_pushed_a_failed_accept_can_only_be_retried(self, world):
+        from fix_mate.services.errors import DomainError
+
+        w = world
+        await self.review_defect(w)
+        w.jenkins.failures["build_ota"] = RuntimeError("Jenkins 挂了")
+        await w.commands.accept(DEFECT_ID)
+        await w.wait_until(lambda: w.defect(DEFECT_ID).accept_error is not None)
+        assert w.defect(DEFECT_ID).accept_error.step == 4  # 推送之后的打包失败
+        for action in (
+            lambda: w.commands.reject(DEFECT_ID, False, "other"),
+            lambda: w.commands.pass_(DEFECT_ID, "later"),
+            lambda: w.commands.reprocess(DEFECT_ID),
+        ):
+            with pytest.raises(DomainError, match="已经推送到 main"):
+                await action()
+        assert w.defect(DEFECT_ID).state == "review"
+        del w.jenkins.failures["build_ota"]
+        # 只能重试接受,完成剩下的步骤。打包不能安全重做:第一次重试会被拦下请用户确认,再点一次才继续(已有的规则)
+        await w.commands.accept(DEFECT_ID)
+        await w.wait_until(lambda: DEFECT_ID not in w.commands._accepting)
+        if w.defect(DEFECT_ID).state != "accepted":
+            await w.commands.accept(DEFECT_ID)
+        await w.wait_until(lambda: w.defect(DEFECT_ID).state == "accepted")
+
+    async def test_rejecting_after_a_failure_before_the_push_cleans_the_local_main(self, world):
+        """失败在「放进 main」之后、推送之前:本地 main 上留着这个修复,拒绝后要清掉,不然下一个接受会把它推出去。"""
+        from fix_mate.domain.models import AcceptError, AcceptRecord
+
+        w = world
+        fix = await self.review_defect(w)
+        await w.env.workspace.sync_main()
+        picked = await w.env.workspace.cherry_pick(fix.commit)  # 第 2 步做完了
+        w.repo.save_accept_record(DEFECT_ID, AcceptRecord(done=2, picked_commit=picked))
+        d = w.defect(DEFECT_ID)
+        d.accept_error = AcceptError(step=3, message="推送失败")
+        w.repo.save_defect(d)
+        assert run(w.env.repos.clone, "rev-parse", "main") == picked
+        await w.commands.reject(DEFECT_ID, False, "other")
+        assert w.defect(DEFECT_ID).state == "rejected"
+        assert run(w.env.repos.clone, "rev-parse", "main") == w.env.repos.origin_main()  # 本地 main 对齐回远端了
+        assert w.repo.get_accept_record(DEFECT_ID).done == 0  # 接受进度清掉了

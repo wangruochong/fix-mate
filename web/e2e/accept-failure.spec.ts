@@ -39,6 +39,10 @@ test('打 OTA 包失败后说明卡在第 5 步,重试被拦下一次,确认后�
 
   // 缺陷仍是待审核,详情里有失败卡片,按钮变成「重试接受」
   await expect(page.getByText('接受卡在了第 5 步「打 OTA 包」')).toBeVisible()
+  // 已经推送到 main 了:只能重试接受,跳过、拒绝、重新处理、去审核都不给(临时分支也已经删了)
+  const bar = page.locator('.flex-none.border-t')
+  await expect(bar).toContainText('修复已经推送到 main,只能重试接受')
+  for (const name of ['跳过', '拒绝', '去审核', '在编辑器中打开']) await expect(bar.getByRole('button', { name, exact: true })).toHaveCount(0)
   await fail(page, null) // 故障排除
   await page.getByRole('button', { name: '重试接受' }).click()
   await page.getByRole('button', { name: '确认接受' }).click()

@@ -57,6 +57,9 @@ from fix_mate.services.staleness import Staleness
 from fix_mate.services.stats import RANGE_DAYS, compute_stats, fold_events
 from fix_mate.store.repository import Repository
 
+#: 接受七步里,完成这么多步就已经推送到 main 了(0 同步、1 放进 main、2 删临时分支、3 推送)
+PUSHED_STEPS = 4
+
 log = logging.getLogger(__name__)
 
 #: 开发调试用:模拟从飞书收到的新缺陷
@@ -416,6 +419,8 @@ class Commands:
         log.info("用户拒绝 %s(类别 %s,保留修改:%s)", defect_id, category, keep_changes)
         async with self._scheduler.lock:
             defect = self._get_review_defect(defect_id)
+            self._check_not_accepting(defect_id)
+            await self._undo_unpushed_accept(defect_id)
             defect.state = "rejected"
             defect.outcome = Rejected(
                 category=category, keep_changes=keep_changes, reason=(reason or "").strip() or None
@@ -440,6 +445,8 @@ class Commands:
             handed_to_user = defect.state == "paused" and defect.pause is not None and defect.pause.cause == "user"
             if not handed_to_user:  # 转给用户的缺陷(出错、信息不足)也可以直接跳过,不用等到待审核
                 defect = self._get_review_defect(defect_id)
+                self._check_not_accepting(defect_id)
+                await self._undo_unpushed_accept(defect_id)
             defect.pause = None
             defect.state = "passed"
             defect.outcome = Passed(auto=False, category=category, reason=reason)
@@ -465,12 +472,12 @@ class Commands:
             defect = self._get_defect(defect_id)
             if defect.state == "accepted":
                 raise DomainError("已接受的缺陷不能重新处理")
-            if defect_id in self._accepting:
-                raise DomainError("这个缺陷正在接受中,不能重新处理")
+            self._check_not_accepting(defect_id)
             latest = await self._latest_from_feishu(defect_id)  # 先读飞书:读不到就拒绝,此时还什么都没动
             if defect.state == "analyzing":
                 await self._scheduler.pause_now(defect, "preempted")  # 进度保存好(改了一半的修改存成临时提交)
             defect = self._get_defect(defect_id)  # 暂停期间它可能恰好处理完了,以最新的为准
+            await self._undo_unpushed_accept(defect_id)
             branch_kept = await self._scheduler.reset_progress(defect_id)
             update: dict = {
                 "state": "queued",
@@ -520,6 +527,8 @@ class Commands:
             raise DomainError("当前模式不支持跳转到外部工具")
         async with self._scheduler.lock:
             self._get_review_defect(defect_id)
+            if defect_id in self._accepting:  # 接受第 3 步就删了临时分支,这时打开只会报「分支不存在」
+                raise DomainError("这个缺陷正在接受并发布,临时分支可能已经删除,不能再打开审核")
             # 用专门的审核目录,和接受流程、处理中的缺陷互不干扰
             if kind == "editor":
                 await self._reviewer.open_in_editor(defect_id)
@@ -845,6 +854,28 @@ class Commands:
         """清单里没处理完、能置顶的缺陷(排队中、处理中、等待补充、已暂停),按清单里的顺序。"""
         by_id = {d.id: d for d in self._repo.all_defects()}
         return [by_id[i] for i in record.defect_ids if i in by_id and by_id[i].is_undone]
+
+    def _check_not_accepting(self, defect_id: str) -> None:
+        """拒绝、跳过、重新处理之前:正在接受的不行;接受失败但已经推送到 main 的也不行(代码已经在 main 里了,
+        只能重试接受完成剩下的打包和回写)。"""
+        if defect_id in self._accepting:
+            raise DomainError("这个缺陷正在接受并发布,完成前不能跳过、拒绝或重新处理")
+        record = self._repo.get_accept_record(defect_id)
+        if record.done >= PUSHED_STEPS or record.pushed_commit:
+            raise DomainError("修复已经推送到 main,不能再拒绝、跳过或重新处理;请重试接受,完成剩下的步骤")
+
+    async def _undo_unpushed_accept(self, defect_id: str) -> None:
+        """接受失败在推送之前(修复可能已经放进专属仓库的本地 main、还没推送):把本地 main 对齐回远端、清掉接受进度。
+        不清的话,本地 main 上留着这个修复,下一个缺陷接受时会被一起推出去。"""
+        record = self._repo.get_accept_record(defect_id)
+        if record.done == 0 and record.running is None:
+            return
+        if record.done >= 1 and self._preaccept is not None:  # 第 1 步(放进 main)完成过:本地 main 上可能有它
+            try:
+                await self._preaccept.reset_main()
+            except Exception:  # 清不掉也不能挡住用户的操作:记日志,下一次接受前阶段的同步会再对齐
+                log.exception("把本地 main 对齐回远端失败(%s)", defect_id)
+        self._repo.delete_accept_record(defect_id)
 
     def _get_defect(self, defect_id: str) -> Defect:
         defect = self._repo.get_defect(defect_id)
