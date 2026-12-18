@@ -577,6 +577,18 @@ test('设置里的模型和强度从列表里选:一个模型一个强度,默认
   await expect(page.getByLabel('强度', { exact: true })).toHaveValue('medium')
 })
 
+test('详情里的飞书评论:默认收起,展开时实时从飞书读取,图片显示为「[图片]」', async ({ page }) => {
+  await devPost(page, '/api/dev/feishu-comment', { id: 'BUG-2481', author: '李晓雯', text: '补充:安卓 12 必现 ![](https://project.feishu.cn/x.png)' })
+  await row(page, '登录页点击「忘记密码」无响应').click()
+  const toggle = page.getByRole('button', { name: /飞书评论/ })
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false') // 待审核时默认收起,用到才去飞书读
+  await expect(page.getByTestId('feishu-comments')).toHaveCount(0)
+  await toggle.click()
+  const list = page.getByTestId('feishu-comments')
+  await expect(list).toContainText('补充:安卓 12 必现 [图片]')
+  await expect(list).toContainText('李晓雯')
+})
+
 test('提示框:在左下角、有关闭按钮;点关闭只关闭,不会打开缺陷详情', async ({ page }) => {
   await row(page, '夜间模式下图表坐标轴标签看不清').getByRole('button', { name: '置顶', exact: true }).click()
   const toast = page.getByRole('status').filter({ hasText: '已置顶' })

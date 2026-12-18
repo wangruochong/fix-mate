@@ -84,6 +84,7 @@ INTERFACES = [
     ("defect.ts", "WaitMessage", m.WaitMessage),
     ("defect.ts", "AcceptError", m.AcceptError),
     ("defect.ts", "AcceptingInfo", m.AcceptingInfo),
+    ("defect.ts", "FeishuComment", m.FeishuComment),
     ("defect.ts", "DefectNote", m.DefectNote),
     ("defect.ts", "NoteImage", m.NoteImage),
     ("defect.ts", "SourceMediaInfo", m.SourceMediaInfo),

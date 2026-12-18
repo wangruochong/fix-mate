@@ -127,6 +127,12 @@ class DevFeishuEditInput(BaseModel):
     priority: Priority | None = None
 
 
+class DevFeishuCommentInput(BaseModel):
+    id: str
+    author: str = "李晓雯"
+    text: str
+
+
 class DevFeishuMediaInput(BaseModel):
     id: str
     #: 飞书里这条缺陷有几张图片、几个视频(AI 下次处理它时读到);都是 0 就是没有
@@ -150,6 +156,12 @@ async def list_defects(commands: CommandsDep):
 @router.get("/defects/{defect_id}")
 async def get_defect(defect_id: str, commands: CommandsDep):
     return commands.defect(defect_id).to_json()
+
+
+@router.get("/defects/{defect_id}/comments")
+async def defect_comments(defect_id: str, commands: CommandsDep):
+    """缺陷在飞书评论区里的评论,实时读取。"""
+    return [c.to_json() for c in await commands.comments(defect_id)]
 
 
 @router.get("/lists")
@@ -505,6 +517,13 @@ async def dev_feishu_gone(body: DevFeishuGoneInput, runtime: RuntimeDep):
 async def dev_feishu_edit(body: DevFeishuEditInput, runtime: RuntimeDep):
     """假装有人在飞书上改了这条缺陷的标题、描述或优先级,等轮询器同步。"""
     runtime.dev_fakes.feishu_edit(body.id, title=body.title, description=body.description, priority=body.priority)
+    return OK
+
+
+@dev_router.post("/feishu-comment")
+async def dev_feishu_comment(body: DevFeishuCommentInput, runtime: RuntimeDep):
+    """假装有人在飞书这条缺陷下评论了。"""
+    runtime.dev_fakes.feishu_comment(body.id, body.author, body.text)
     return OK
 
 

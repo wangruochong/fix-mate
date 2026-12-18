@@ -465,6 +465,11 @@ class DevFakes:
         self._feishu.list_defect(stored)
         self._feishu.edits.setdefault(defect_id, {}).update(changes)
 
+    def feishu_comment(self, defect_id: str, author: str, text: str) -> None:
+        """假装有人在飞书这条缺陷下评论了。"""
+        self._stored(defect_id)
+        self._feishu.add_reply(defect_id, f"u-{author}", author, text)
+
     def feishu_media(self, defect_id: str, images: int, videos: int) -> None:
         """假装这条缺陷在飞书里有这么多图片和视频(AI 下次处理它时读到)。都是 0 就是没有。"""
         self._feishu.media_on[defect_id] = (images, videos)

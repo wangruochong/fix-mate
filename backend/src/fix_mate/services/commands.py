@@ -33,6 +33,7 @@ from fix_mate.domain.models import (
     Defect,
     DefectList,
     DefectNote,
+    FeishuComment,
     ListRecord,
     NoteImage,
     PassCategory,
@@ -56,6 +57,15 @@ from fix_mate.services.scheduler import Scheduler
 from fix_mate.services.staleness import Staleness
 from fix_mate.services.stats import RANGE_DAYS, compute_stats, fold_events
 from fix_mate.store.repository import Repository
+
+_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+
+
+def comment_text(content: str) -> str:
+    """评论给人看的样子:去掉 @ 的元数据(HTML 注释);图片换成「[图片]」:飞书的图片地址要登录态,浏览器里直接打不开。"""
+    return _IMAGE.sub("[图片]", _HTML_COMMENT.sub("", content)).strip()
+
 
 #: 接受七步里,完成这么多步就已经推送到 main 了(0 同步、1 放进 main、2 删临时分支、3 推送)
 PUSHED_STEPS = 4
@@ -854,6 +864,21 @@ class Commands:
         """清单里没处理完、能置顶的缺陷(排队中、处理中、等待补充、已暂停),按清单里的顺序。"""
         by_id = {d.id: d for d in self._repo.all_defects()}
         return [by_id[i] for i in record.defect_ids if i in by_id and by_id[i].is_undone]
+
+    async def comments(self, defect_id: str) -> list[FeishuComment]:
+        """缺陷在飞书评论区里的全部评论,实时读取(不存库,始终是最新的)。读不到就说明原因。"""
+        self._get_defect(defect_id)
+        if self._feishu is None:
+            raise DomainError("还没有接入飞书,看不到评论")
+        try:
+            thread = await self._feishu.fetch_thread(defect_id)
+        except Exception as e:
+            raise DomainError(f"读取飞书评论失败:{e}") from e
+        return [
+            FeishuComment(author=c.author_name, at=c.created_at, text=comment_text(c.content), own=c.is_own)
+            for c in thread
+            if comment_text(c.content)
+        ]
 
     def _check_not_accepting(self, defect_id: str) -> None:
         """拒绝、跳过、重新处理之前:正在接受的不行;接受失败但已经推送到 main 的也不行(代码已经在 main 里了,

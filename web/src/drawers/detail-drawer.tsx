@@ -14,6 +14,7 @@ import { ActionBar } from './detail/action-bar'
 import { ReviewNav } from './detail/review-nav'
 import { useReviewShortcuts } from './detail/use-review-shortcuts'
 import { ListBox } from './detail/list-box'
+import { CommentsCard } from './detail/comments-card'
 import { NotesSection } from './detail/notes-section'
 import { StateBody } from './detail/state-body'
 
@@ -103,6 +104,14 @@ export function DetailDrawer() {
               </Card>
 
               <NotesSection defect={defect} />
+
+              {/* 等对方回复时默认展开:就是在等这里的回复;其它时候收起,用到才去飞书读 */}
+              <CommentsCard
+                key={defect.id}
+                defectId={defect.id}
+                defaultOpen={defect.state === 'waiting_reply'}
+                fallback={defect.state === 'waiting_reply' ? defect.wait?.thread : undefined}
+              />
 
               <StateBody defect={defect} defects={defects} />
 

@@ -288,6 +288,17 @@ class SourceMediaInfo(ApiModel):
     skipped: int = 0
 
 
+class FeishuComment(ApiModel):
+    """缺陷在飞书评论区里的一条评论,给详情页看(审核时参考,不用再打开飞书)。每次打开时实时读取,不存库。"""
+
+    author: str
+    at: datetime | None = None
+    #: 评论文字:去掉了 @ 的元数据,图片换成「[图片]」(飞书的图片地址浏览器打不开)
+    text: str
+    #: 是 FixMate 自己发的(AI 的提问、催一下、版本号评论)
+    own: bool = False
+
+
 class AcceptingInfo(ApiModel):
     """这个缺陷正在接受中(后台在做七步流程)。读取时按内存里的接受状态算出来,不存;页面刷新后靠它还原「接受中」的标识。"""
 

@@ -96,6 +96,16 @@ export interface PauseInfo {
   yielded?: boolean
 }
 
+/** 飞书评论区里的一条评论。详情页展开时实时读取,不存库 */
+export interface FeishuComment {
+  author: string
+  at?: string
+  /** 去掉了 @ 的元数据;图片换成「[图片]」 */
+  text: string
+  /** FixMate 自己发的(AI 的提问、催一下、版本号评论) */
+  own: boolean
+}
+
 /** 等待补充时的一条对话:AI 的提问,或对方的回复。多轮对话按时间排列。 */
 export interface WaitMessage {
   who: 'ai' | 'human'

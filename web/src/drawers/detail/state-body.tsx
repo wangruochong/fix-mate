@@ -11,7 +11,6 @@ import { handOffAdvice, handOffNote, handOffTitle, needsReprocess, PASS_CATEGORY
 import { partialResult } from '@/lib/detail'
 import { MAX_QUESTIONS, queuePosition, questionCount } from '@/lib/work'
 import { clock, timeAgo } from '@/lib/format'
-import { cn } from 'cn'
 import { useAccepting } from '@/lib/use-accepting'
 import { useUi } from '@/store/ui'
 import type { Defect, WaitInfo } from '@/types/defect'
@@ -269,19 +268,6 @@ function WaitingCard({ wait: w }: { wait: WaitInfo }) {
         <Note>
           已等 {timeAgo(w.askedAt)} · 已提问 {questionCount(w)}/{MAX_QUESTIONS} 次(催一下不占次数,问满后仍不足会转给你处理) · 上次检查评论 {timeAgo(w.lastCheckedAt)} · {deadline.getMonth() + 1} 月 {deadline.getDate()} 日前一直没有回复,将自动跳过
         </Note>
-      </Card>
-      <Card>
-        <CardTitle>对话记录</CardTitle>
-        <ul className="space-y-2.5">
-          {w.thread.map((m) => (
-            <li key={`${m.at}-${m.who}`} className={cn('flex flex-col gap-0.5', m.who === 'human' && 'items-end')}>
-              <span className="text-xs text-faint">
-                {m.name} · {timeAgo(m.at)}
-              </span>
-              <p className={cn('max-w-[88%] rounded-lg px-3 py-2 text-[13px]', m.who === 'ai' ? 'bg-subtle' : 'bg-primary-soft text-primary-text')}>{m.text}</p>
-            </li>
-          ))}
-        </ul>
       </Card>
     </>
   )

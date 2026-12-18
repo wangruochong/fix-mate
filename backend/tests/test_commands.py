@@ -1372,3 +1372,36 @@ class TestNotes:
         from fix_mate.domain.models import Defect
 
         assert Defect.model_validate(json.loads(json.dumps(data))).notes == []
+
+
+class TestFeishuComments:
+    """详情页的飞书评论:实时读取,审核时不用再打开飞书。"""
+
+    async def test_comments_are_read_live_and_cleaned_for_display(self, world):
+        from datetime import timedelta
+
+        from fix_mate.adapters.fakes import FakeFeishu
+
+        feishu = FakeFeishu(me="u-me")
+        world.commands._feishu = feishu
+        feishu.add_reply(
+            "BUG-2481", "u-li", "李晓雯", "补充:安卓 12 必现 ![](https://project.feishu.cn/goapi/x.png)", at=NOW
+        )
+        feishu.clock = lambda: NOW + timedelta(minutes=1)
+        feishu._post("BUG-2481", "【FixMate】@张三<!-- mention:{} --> 请补充版本")  # FixMate 自己发的
+        comments = await world.commands.comments("BUG-2481")
+        assert [(c.author, c.text, c.own) for c in comments] == [
+            ("李晓雯", "补充:安卓 12 必现 [图片]", False),  # 图片地址浏览器打不开,换成说明
+            (feishu.users["u-me"], "【FixMate】@张三 请补充版本", True),  # @ 的元数据去掉
+        ]
+
+    async def test_without_feishu_or_when_it_fails_the_reason_is_explained(self, world):
+        with pytest.raises(DomainError, match="还没有接入飞书"):
+            await world.commands.comments("BUG-2481")
+        from fix_mate.adapters.fakes import FakeFeishu
+
+        feishu = FakeFeishu()
+        feishu.failures["fetch_thread"] = RuntimeError("网络断了")
+        world.commands._feishu = feishu
+        with pytest.raises(DomainError, match="读取飞书评论失败:网络断了"):
+            await world.commands.comments("BUG-2481")
