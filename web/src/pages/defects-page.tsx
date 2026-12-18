@@ -259,7 +259,8 @@ export function DefectsPage() {
   // 点导航、搜索选中、点通知定位后,高亮固定为目标所在的分组,直到用户自己滚动(滚轮、触摸、翻页键):
   // 滚动途中不跟着闪过别的分组;目标分组滚不到顶部(下面内容不够)时,也不会因为按位置算而高亮成前一个分组。
   // 不能用定时器解锁:关掉详情侧栏时页面变宽会触发一次滚动事件,那时按位置一算又回到前一个分组了(用户遇到过)
-  const navLock = useRef<string | null>(null)
+  // 锁定的是缺陷(搜索、通知定位)时记下它:它换了分组(处理完转到「需要你处理」),锁就失效,回到按位置高亮
+  const navLock = useRef<{ group: string; defectId?: string } | null>(null)
 
   const filter = lists.find((l) => l.id === viewListId)
   const g = groupDefects(defects, lists, viewListId)
@@ -294,7 +295,7 @@ export function DefectsPage() {
     // 按滚动位置算出来的还是前一个分组(用户反馈:点通知定位到了新缺陷,左边导航却没切过去)
     const activeId = target.kind === 'row' ? groupId : target.id
     if (activeId) {
-      navLock.current = activeId
+      navLock.current = { group: activeId, defectId: target.kind === 'row' ? target.id : undefined }
       setActiveGroup(activeId)
     }
   }
@@ -326,12 +327,19 @@ export function DefectsPage() {
   }, [open])
 
   // 导航高亮跟着滚动:最后一个标题已经滚到工具条下面的分组
-  const countsKey = counts.join(',')
+  // 锁定的缺陷现在在哪个分组:它变了(比如处理完转到「需要你处理」)也要重新算一次
+  const lockedDefectGroup = navLock.current?.defectId ? groupOf(navLock.current.defectId) : ''
+  const countsKey = `${counts.join(',')}|${lockedDefectGroup}`
   useEffect(() => {
     const scroller = document.getElementById('page-scroll')
     if (!scroller) return
     const update = () => {
-      if (navLock.current) return setActiveGroup(navLock.current)
+      const lock = navLock.current
+      // 锁定的缺陷已经换了分组,或锁定的分组已经空了:锁失效
+      if (lock && ((lock.defectId && groupOf(lock.defectId) !== lock.group) || !counts[GROUPS.findIndex((x) => x.id === lock.group)])) {
+        navLock.current = null
+      }
+      if (navLock.current) return setActiveGroup(navLock.current.group)
       const line = scroller.getBoundingClientRect().top + 90
       let current: string | undefined
       for (const x of GROUPS) {
