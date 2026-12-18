@@ -590,8 +590,11 @@ test('详情里的飞书评论:默认收起,展开时实时从飞书读取,图�
 })
 
 test('点新缺陷的通知:打开详情,并在列表里定位到它(展开分组、滚过去、闪一下),像搜索选中一样', async ({ page }) => {
-  // 「处理中」先折叠起来:定位时要自动展开它
+  // 「处理中」先折叠起来:定位时要自动展开它。「等对方回复」也折叠:让「处理中」下面的内容很短,
+  // 它的标题滚不到顶部(用户遇到的情况),导航不能只靠滚动位置来切
+  await page.setViewportSize({ width: 1512, height: 1100 }) // 屏幕够高、列表不够长:「处理中」的标题滚不到顶部
   await group(page, '处理中').getByRole('button', { name: /处理中/ }).first().click()
+  await group(page, '等对方回复').getByRole('button', { name: /等对方回复/ }).first().click()
   await page.getByRole('button', { name: '＋ 模拟新缺陷' }).click()
   const toast = page.getByRole('status').filter({ hasText: '收到新缺陷' })
   await expect(toast).toBeVisible()
@@ -601,6 +604,9 @@ test('点新缺陷的通知:打开详情,并在列表里定位到它(展开分�
   const target = page.locator('[id^="row-"]').filter({ hasText: title }).first()
   await expect(target).toBeInViewport() // 滚到了那一行(分组被展开)
   await expect.poll(() => target.evaluate((el) => el.getAnimations().length)).toBeGreaterThan(0) // 闪一下
+  // 关掉详情后,分组导航(详情打开时让出位置)切在它所在的分组上:列表不够长、标题滚不到顶部时,也不能还停在前一个分组
+  await page.keyboard.press('Escape')
+  await expect(page.locator('nav [aria-current="true"]:visible')).toContainText('处理中')
 })
 
 test('提示框:在左下角、有关闭按钮;点关闭只关闭,不会打开缺陷详情', async ({ page }) => {

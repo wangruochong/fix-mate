@@ -256,9 +256,10 @@ export function DefectsPage() {
   const isOpen = (id: string) => open[id] ?? true
   const [activeGroup, setActiveGroup] = useState<string>()
   const pending = useRef<{ kind: 'row' | 'group'; id: string } | null>(null)
-  // 点导航后的一小段时间里,高亮固定为点的那个分组:滚动途中不跟着闪过别的分组;
-  // 目标分组滚不到顶部(下面内容不够)时,也不会因为滚到底了就高亮成前一个分组
-  const navLock = useRef<{ id: string; timer: ReturnType<typeof setTimeout> } | null>(null)
+  // 点导航、搜索选中、点通知定位后,高亮固定为目标所在的分组,直到用户自己滚动(滚轮、触摸、翻页键):
+  // 滚动途中不跟着闪过别的分组;目标分组滚不到顶部(下面内容不够)时,也不会因为按位置算而高亮成前一个分组。
+  // 不能用定时器解锁:关掉详情侧栏时页面变宽会触发一次滚动事件,那时按位置一算又回到前一个分组了(用户遇到过)
+  const navLock = useRef<string | null>(null)
 
   const filter = lists.find((l) => l.id === viewListId)
   const g = groupDefects(defects, lists, viewListId)
@@ -289,10 +290,12 @@ export function DefectsPage() {
     if (!el) return
     el.scrollIntoView({ behavior: 'smooth', block: 'start' })
     if (target.kind === 'row') highlightRow(el)
-    else {
-      if (navLock.current) clearTimeout(navLock.current.timer)
-      navLock.current = { id: target.id, timer: setTimeout(() => (navLock.current = null), 1000) }
-      setActiveGroup(target.id)
+    // 导航高亮切到目标所在的分组。不能只靠滚动去带:列表不够长时,目标分组的标题滚不到顶部,
+    // 按滚动位置算出来的还是前一个分组(用户反馈:点通知定位到了新缺陷,左边导航却没切过去)
+    const activeId = target.kind === 'row' ? groupId : target.id
+    if (activeId) {
+      navLock.current = activeId
+      setActiveGroup(activeId)
     }
   }
   // 点通知打开缺陷时(openAndLocate),在列表里定位到它:和搜索选中一样展开分组、滚过去、闪一下。
@@ -328,7 +331,7 @@ export function DefectsPage() {
     const scroller = document.getElementById('page-scroll')
     if (!scroller) return
     const update = () => {
-      if (navLock.current) return setActiveGroup(navLock.current.id)
+      if (navLock.current) return setActiveGroup(navLock.current)
       const line = scroller.getBoundingClientRect().top + 90
       let current: string | undefined
       for (const x of GROUPS) {
@@ -337,9 +340,22 @@ export function DefectsPage() {
       }
       setActiveGroup(current ?? GROUPS.find((_, i) => counts[i] > 0)?.id)
     }
+    // 用户自己动手滚动了:解除锁定,恢复按位置高亮
+    const release = (e: Event) => {
+      if (e instanceof KeyboardEvent && !['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(e.key)) return
+      navLock.current = null
+    }
     update()
     scroller.addEventListener('scroll', update, { passive: true })
-    return () => scroller.removeEventListener('scroll', update)
+    scroller.addEventListener('wheel', release, { passive: true })
+    scroller.addEventListener('touchmove', release, { passive: true })
+    window.addEventListener('keydown', release)
+    return () => {
+      scroller.removeEventListener('scroll', update)
+      scroller.removeEventListener('wheel', release)
+      scroller.removeEventListener('touchmove', release)
+      window.removeEventListener('keydown', release)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [countsKey, open])
 
