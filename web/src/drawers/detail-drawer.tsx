@@ -18,6 +18,7 @@ import { ReviewNav } from './detail/review-nav'
 import { useReviewShortcuts } from './detail/use-review-shortcuts'
 import { ListBox } from './detail/list-box'
 import { CommentsCard } from './detail/comments-card'
+import { DefectDescription } from './detail/defect-description'
 import { NotesSection } from './detail/notes-section'
 import { StateBody } from './detail/state-body'
 
@@ -110,7 +111,7 @@ export function DetailDrawer() {
                 <CardTitle icon={MessageSquare} sub="来自飞书">
                   缺陷描述
                 </CardTitle>
-                <p className="opacity-90">{defect.description}</p>
+                <DefectDescription description={defect.description} />
                 {sourceMediaText(defect.sourceMedia) && (
                   <p className="mt-2 text-xs text-faint" data-testid="source-media">
                     {sourceMediaText(defect.sourceMedia)}
