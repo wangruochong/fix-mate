@@ -24,7 +24,7 @@ from fix_mate.seed import apply_seed
 from fix_mate.services.attachments import MAX_REQUEST_BYTES
 from fix_mate.services.errors import DomainError
 from fix_mate.services.events import EventBus
-from fix_mate.store.db import open_database
+from fix_mate.store.db import open_database, reject_old_database
 from fix_mate.store.repository import Repository
 
 log = logging.getLogger(__name__)
@@ -47,7 +47,10 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        conn = open_database(settings.data_dir / "fixmate.db")
+        db_path = settings.data_dir / "fixmate.db"
+        if settings.multi_project_only:
+            reject_old_database(db_path)
+        conn = open_database(db_path)
         repo = Repository(conn)
         if settings.seed and repo.is_empty():
             with repo.transaction():

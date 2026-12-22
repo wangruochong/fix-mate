@@ -7,11 +7,16 @@ from pathlib import Path
 
 from fix_mate.domain.settings import AppSettings
 
+PRODUCTION_DATA_DIR = Path.home() / ".fixmate-projects"
+DEMO_DATA_DIR = Path.home() / ".fixmate-demo"
+
 
 @dataclass(frozen=True)
 class Settings:
     #: 数据目录:业务数据库、检查点库、工作目录都放在这里
-    data_dir: Path = Path.home() / ".fixmate"
+    data_dir: Path = PRODUCTION_DATA_DIR
+    #: 正式 CLI 不自动接管旧单仓库数据;旧入口只保留给演示和测试夹具
+    multi_project_only: bool = False
     #: dev 模式下提供 /api/dev/* 调试接口,并使用假的飞书、Jenkins 和改代码
     dev: bool = False
     #: 启动时数据库为空是否灌入演示数据
@@ -47,6 +52,7 @@ class Settings:
         """界面里还没保存过设置时的默认值:来自环境变量,没有就用内置的默认。"""
         return AppSettings(
             project_dir=str(self.project_dir) if self.project_dir else "",
+            auto_process=not self.multi_project_only,  # 正式版首次配置完先核对导入结果,不立刻跑 AI
             fixer=self.fixer if self.fixer in ("claude", "fake") else ("fake" if self.dev else "claude"),  # type: ignore[arg-type]
             claude_assess_model=self.claude_model or "",  # 环境变量里的模型是判断和改代码共用的初始值
             claude_fix_model=self.claude_model or "",
@@ -71,9 +77,11 @@ class Settings:
     def from_env(cls) -> "Settings":
         env = os.environ
         dev = env.get("FIXMATE_ENV", "prod") == "dev"
+        default_dir = DEMO_DATA_DIR if dev else cls.data_dir
         return cls(
-            data_dir=Path(env.get("FIXMATE_DATA_DIR", str(cls.data_dir))),
+            data_dir=Path(env.get("FIXMATE_DATA_DIR", str(default_dir))).expanduser(),
             dev=dev,
+            multi_project_only=not dev,
             seed=env.get("FIXMATE_SEED", "1" if dev else "0") == "1",
             host=env.get("FIXMATE_HOST", cls.host),
             port=int(env.get("FIXMATE_PORT", cls.port)),

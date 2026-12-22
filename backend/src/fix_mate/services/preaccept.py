@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from fix_mate.adapters.git import ConflictError, GitError
+from fix_mate.adapters.git import ConflictError, GitError, GitWorkspace
 from fix_mate.domain.models import CheckResult, CodeSegment, Defect, Fix, RichText
 from fix_mate.engine.external import CodeChecker, CodeFixer, SessionStore, Workspace
 from fix_mate.engine.fix_graph import Biller
@@ -164,6 +164,7 @@ class PreAccept:
         sessions: SessionStore,
         on_cost: Callable[[str, float], None],
         checker: CodeChecker | None = None,
+        keep_main: bool = False,
     ):
         self._repo = repo
         self._ws = workspace
@@ -171,6 +172,7 @@ class PreAccept:
         self._sessions = sessions
         self._on_cost = on_cost
         self._checker = checker
+        self._keep_main = keep_main
 
     # ------------------------------------------------------------ 入口
 
@@ -189,11 +191,11 @@ class PreAccept:
                 log.warning("%s 的方案基线和提交都找不到,跳过接受前的核对", defect.id)
                 return PreAcceptResult("proceed")
         if base == tip:
-            return PreAcceptResult("proceed")  # main 没动
+            return PreAcceptResult("proceed", base=tip)  # main 没动
 
         hits = await self._related(defect, base, fix)
         if not hits:
-            return PreAcceptResult("proceed")  # main 动了,但和这个方案没有关系
+            return PreAcceptResult("proceed", base=tip)  # main 动了,但和这个方案没有关系
 
         old_patch = await self._ws.patch_id(fix.commit)  # 变基会换提交,先记下原来的指纹
         note("main 上有相关改动,正在把方案变基到最新代码…")
@@ -208,6 +210,32 @@ class PreAccept:
             await self._ws.save_progress(defect.id)  # 留着分支,删掉临时目录;下次重试从分支重建
             raise
 
+    async def replay_for_push(
+        self, defect: Defect, git: GitWorkspace, *, picked: str, tip: str, checked_base: str,
+        previous: str | None, message: str, note: Callable[[str], None],
+    ) -> PreAcceptResult:  # fmt: skip
+        """只重放已合入的一个提交,在固定远端 tip 上复用原来按文件和符号的检查。"""
+        fix = defect.fix
+        assert fix is not None
+        note("远端分支已更新,正在重新合入这次修复…")
+        hits = await self._related(defect, checked_base, fix, tip=tip) if checked_base != tip else []
+        checked_patch = await git.reviewed_patch(fix.commit)
+        prepared, conflicts = await git.prepare_push_replay(defect.id, picked, tip, previous=previous)
+        if conflicts:
+            return PreAcceptResult("conflict", files=conflicts, message=conflict_message(conflicts))
+        if hits:
+            return await self._verify(defect, fix, prepared.path, tip, hits, checked_patch, note, replay=(git, message))
+        finished = await git.finish_push_replay(defect.id, tip, message)
+        changed = await git.reviewed_patch(finished.commit) != checked_patch
+        updated = _updated(fix, {
+            "commit": finished.commit, "files": await git.diff(tip, finished.commit), "conflicts": [],
+            "adjusted": "同步远端之后,这次修复的改动发生了变化。" if changed else None,
+        })  # fmt: skip
+        return PreAcceptResult(
+            "adjusted" if changed else "proceed", fix=updated, base=tip,
+            message="修复合入到新版本后有变化,请重新看一下改动并确认。" if changed else "",
+        )  # fmt: skip
+
     async def reset_main(self) -> None:
         """把专属仓库的本地 main 对齐回远端(丢掉没推送的提交)。"""
         await self._ws.reset_main()
@@ -215,7 +243,9 @@ class PreAccept:
     async def conflict_site(self, defect: Defect) -> list[str]:
         """准备冲突现场:变基停在冲突上,留在这个缺陷自己的工作目录里,返回冲突的文件。接受第 2 步偶发的冲突也走这里。"""
         files = await self._ws.prepare_conflict(defect.id)
-        await self._ws.reset_main()  # 接受第 2 步可能已经在本地 main 上放了提交:对齐回远端,不留半成品
+        if not self._keep_main:
+            await self._ws.reset_main()  # 单仓库演示沿用原清理逻辑
+        # 多项目在推送前冲突时不动专属主分支;Git 已撤销这一次 cherry-pick。
         return files
 
     async def conflict_resolved(self, defect: Defect, note: Callable[[str], None]) -> PreAcceptResult:
@@ -248,13 +278,15 @@ class PreAccept:
 
     # ------------------------------------------------------------ 有没有相关改动
 
-    async def _related(self, defect: Defect, base: str, fix: Fix) -> list[tuple[str, str]]:
+    async def _related(self, defect: Defect, base: str, fix: Fix, *, tip: str | None = None) -> list[tuple[str, str]]:
         """基线之后 main 上和这个方案相关的提交:(短提交号, 标题)。缺陷自己的提交不算。"""
         found: dict[str, str] = {}
-        for short, subject, _file in await self._ws.commits_touching(base, [f.name for f in fix.files]):
+        files = [f.name for f in fix.files]
+        args = {} if tip is None else {"tip": tip}
+        for short, subject, _file in await self._ws.commits_touching(base, files, **args):
             if defect_of_subject(subject) != defect.id:
                 found.setdefault(short, subject)
-        for short, subject in await self._ws.symbol_overlap(base, identifiers(fix)):
+        for short, subject in await self._ws.symbol_overlap(base, identifiers(fix), **args):
             if defect_of_subject(subject) != defect.id:
                 found.setdefault(short, subject)
         return list(found.items())
@@ -270,6 +302,8 @@ class PreAccept:
         hits: list[tuple[str, str]],
         old_patch: str,
         note: Callable[[str], None],
+        *,
+        replay: tuple[GitWorkspace, str] | None = None,
     ) -> PreAcceptResult:
         biller = Biller(self._sessions, lambda usd: self._on_cost(defect.id, usd))
         key = defect.id
@@ -302,8 +336,13 @@ class PreAccept:
                 report = await ask(problems=problems)
                 checks = await self._checker.check(workdir, tip)
 
-        finished = await self._ws.finish(defect.id, f"fix: {defect.id} {defect.title}")
-        new_patch = await self._ws.patch_id(finished.commit)
+        if replay:
+            git, message = replay
+            finished = await git.finish_push_replay(defect.id, tip, message)
+            new_patch = await git.reviewed_patch(finished.commit)
+        else:
+            finished = await self._ws.finish(defect.id, f"fix: {defect.id} {defect.title}")
+            new_patch = await self._ws.patch_id(finished.commit)
         files = await self._ws.diff(finished.base_commit, finished.commit)
         update: dict = {
             "commit": finished.commit,
@@ -313,7 +352,7 @@ class PreAccept:
         }
         if checks:
             update["checks"] = [CheckResult(name=i.name, status=i.status, detail=i.detail) for i in checks]  # type: ignore[arg-type]
-        if new_patch == old_patch:
+        if new_patch == old_patch and not (replay and any(i.status == "fail" for i in checks)):
             return PreAcceptResult("proceed", fix=_updated(fix, update), base=finished.base_commit)
 
         update["adjusted"] = _plain(report.conclusion).strip() or "AI 根据最新代码调整了这个方案。"

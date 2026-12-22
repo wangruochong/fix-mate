@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, Clock, Flame, GitMerge, MessageCircleQuestion, Pause, RefreshCw, SkipForward, Sparkles, X } from 'lucide-react'
+import { Check, Clock, Flame, GitMerge, MessageCircleQuestion, Pause, RefreshCw, SkipForward, Sparkles, X } from 'lucide-react'
 import { actions } from '@/api/actions'
 import { useSetup } from '@/api/queries'
 import { Card, CardTitle, Mono, Note, Spinner } from '@/components/common/feedback'
@@ -7,9 +7,10 @@ import { Stepper } from '@/components/common/stepper'
 import { Tag } from '@/components/common/tag'
 import { Button } from '@/components/ui/button'
 import { ACCEPT_STEP_NAMES } from '@/lib/accept'
-import { handOffAdvice, handOffNote, handOffTitle, needsReprocess, PASS_CATEGORY_LABEL, REJECT_CATEGORY_LABEL, STEPS } from '@/lib/defect'
+import { fixSteps, handOffAdvice, handOffNote, handOffTitle, needsReprocess, PASS_CATEGORY_LABEL, REJECT_CATEGORY_LABEL } from '@/lib/defect'
 import { partialResult } from '@/lib/detail'
 import { MAX_QUESTIONS, queuePosition, questionCount } from '@/lib/work'
+import { workspaceBranch } from '@/lib/settings'
 import { clock, timeAgo } from '@/lib/format'
 import { useAccepting } from '@/lib/use-accepting'
 import { useUi } from '@/store/ui'
@@ -25,7 +26,9 @@ const trimEnd = (text: string) => text.replace(/[\s。.!?;,，;]+$/u, '')
 
 export function StateBody({ defect, defects }: { defect: Defect; defects: Defect[] }) {
   const step = defect.step ?? 0
-  const autoOn = useSetup().data?.settings.autoProcess ?? true
+  const setup = useSetup().data
+  const mainBranch = defect.targetBranch || workspaceBranch(setup) || '主分支'
+  const autoOn = setup?.settings.autoProcess ?? true
   const accepting = useAccepting(defect)
   const openDialog = useUi((s) => s.openDialog)
   switch (defect.state) {
@@ -34,7 +37,7 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
         <>
           {accepting && (
             <Card tone="good">
-              <CardTitle icon={Spinner} sub={accepting.note ? '接受前' : `第 ${Math.min(accepting.step + 1, 7)} / 7 步`}>
+              <CardTitle icon={Spinner} sub={accepting.note && accepting.step === 0 ? '接受前' : `第 ${Math.min(accepting.step + 1, 7)} / 7 步`}>
                 正在接受并发布
               </CardTitle>
               <p className="opacity-90">
@@ -47,7 +50,7 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
               </div>
             </Card>
           )}
-          {defect.acceptError?.kind === 'conflict' && !accepting && <ConflictCard defect={defect} />}
+          {defect.acceptError?.kind === 'conflict' && !accepting && <ConflictCard defect={defect} mainBranch={mainBranch} />}
           {defect.acceptError?.kind === 'adjusted' && (
             <Card tone="info">
               <CardTitle icon={Sparkles}>方案已根据最新代码调整</CardTitle>
@@ -55,40 +58,25 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
               {defect.fix?.adjusted && <Note>AI 的说明:{defect.fix.adjusted}</Note>}
             </Card>
           )}
-          {defect.acceptError && !defect.acceptError.kind && (
-            <Card tone="warn">
-              <CardTitle icon={AlertTriangle}>
-                {defect.acceptError.step < 0
-                  ? '接受前的检查没通过'
-                  : `接受卡在了第 ${defect.acceptError.step + 1} 步「${ACCEPT_STEP_NAMES[defect.acceptError.step]}」`}
-              </CardTitle>
-              <p className="opacity-90">{defect.acceptError.message}</p>
-              <Note>
-                {defect.acceptError.step < 0
-                  ? '还没有做任何改动(没有 push、没有打包)。按上面的提示处理好后,点「重试接受」。'
-                  : '前面已完成的步骤不会重做。点「重试接受」会从这一步继续。'}
-              </Note>
-            </Card>
-          )}
-          {defect.needsRecheck && <StaleHintCard />}
-          {defect.fix && <FixCards fix={defect.fix} />}
+          {defect.needsRecheck && <StaleHintCard mainBranch={mainBranch} />}
+          {defect.fix && <FixCards fix={defect.fix} mainBranch={mainBranch} />}
         </>
       )
 
     case 'analyzing':
       return (
         <>
-          <Stepper cur={Math.min(step, 2)} />
+          <Stepper cur={Math.min(step, 2)} mainBranch={mainBranch} />
           {defect.rebased && (
             <Card tone="info">
               <CardTitle icon={RefreshCw}>已同步最新代码</CardTitle>
               <p className="opacity-90">
-                最新代码已合入 main。AI 已把这个缺陷的临时分支变基到最新 main,并结合之前保存的中间结果快速复核,然后从暂停处继续。
+                最新代码已合入 {mainBranch}。AI 已把这个缺陷的临时分支变基到最新 {mainBranch},并结合之前保存的中间结果快速复核,然后从暂停处继续。
               </p>
             </Card>
           )}
           <Card>
-            <CardTitle icon={Spinner} sub={`${STEPS[Math.min(step, 2)]}…`}>
+            <CardTitle icon={Spinner} sub={`${fixSteps(mainBranch)[Math.min(step, 2)]}…`}>
               AI 正在处理
             </CardTitle>
             <div className={SKELETON} style={{ width: '90%' }} />
@@ -101,13 +89,13 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
     case 'paused':
       return (
         <>
-          <Stepper cur={step} paused />
+          <Stepper cur={step} mainBranch={mainBranch} paused />
           {defect.pause?.cause === 'preempted' && (
             <Card tone="info">
-              <CardTitle icon={Flame}>给更紧急的缺陷让位</CardTitle>
+              <CardTitle icon={Flame}>给排在前面的缺陷让位</CardTitle>
               <p className="opacity-90">
-                AI 去处理你置顶的缺陷(或新来的 Blocker 级缺陷)了,已保存这个缺陷的进度。
-                {defect.pause.yielded && !autoOn ? '自动处理已关闭,它不会自动恢复:点「继续处理」让它接着做。' : '它处理完后会自动恢复,不需要手动操作。'}
+                AI 先去处理排在前面的缺陷了,已保存这个缺陷的进度。
+                {defect.pause.yielded && !autoOn ? '自动处理已关闭,它不会自动恢复:点「继续处理」让它接着做。' : '按处理顺序轮到它时会自动恢复,不需要手动操作。'}
               </p>
             </Card>
           )}
@@ -126,7 +114,7 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
               已保存的中间结果
             </CardTitle>
             <ul className="flex list-disc flex-col gap-1 pl-[18px]">
-              {partialResult(defect).map((line, i) => (
+              {partialResult(defect, mainBranch).map((line, i) => (
                 <li key={i}>
                   <Rich text={line} />
                 </li>
@@ -169,7 +157,7 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
           </div>
           {o?.keepChanges && (
             <Note>
-              修改已通过 <Mono>git cherry-pick -n</Mono> 放入 main 的工作区(未提交),临时分支已删除。
+              修改已通过 <Mono>git cherry-pick -n</Mono> 放入 {mainBranch} 的工作区(未提交),临时分支已删除。
             </Note>
           )}
         </Card>
@@ -184,7 +172,7 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
             已接受并发布
           </CardTitle>
           <ul className="flex flex-col gap-2">
-            {['已 cherry-pick 到 main 并 push', '已删除本地临时分支', 'Jenkins 已打包 OTA', '飞书缺陷已标记为已解决'].map((t) => (
+            {[`已 cherry-pick 到 ${mainBranch} 并 push`, '已删除本地临时分支', 'Jenkins 已打包 OTA', '飞书缺陷已标记为已解决'].map((t) => (
               <li key={t} className="flex items-center gap-2 text-[13px] text-muted-foreground">
                 <Check className="size-3.5 text-success" />
                 {t}
@@ -211,11 +199,11 @@ export function StateBody({ defect, defects }: { defect: Defect; defects: Defect
  * 接受时和 main 上的最新代码冲突:冲突现场放在这个缺陷自己的工作目录里(变基停在冲突上,冲突标记留在文件中)。
  * 用户在里面解决、git add、git rebase --continue,点「我已解决冲突」,FixMate 校验后更新方案并回到待审核,请他重新看一眼再接受。
  */
-function ConflictCard({ defect }: { defect: Defect }) {
+function ConflictCard({ defect, mainBranch }: { defect: Defect; mainBranch: string }) {
   const error = defect.acceptError!
   return (
     <Card tone="warn" id="conflict-card">
-      <CardTitle icon={GitMerge}>和 main 上的最新代码冲突,需要你解决</CardTitle>
+      <CardTitle icon={GitMerge}>和 {mainBranch} 上的最新代码冲突,需要你解决</CardTitle>
       <p className="opacity-90">{error.message}</p>
       {error.files.length > 0 && (
         <ul className="mt-2 flex flex-wrap gap-1.5">
@@ -239,12 +227,12 @@ function ConflictCard({ defect }: { defect: Defect }) {
 }
 
 /** main 上有相关改动:只是提示,不用用户做任何事。接受时会先拉最新 main,冲突转给用户,有相关改动时让 AI 在最新代码上核对。 */
-function StaleHintCard() {
+function StaleHintCard({ mainBranch }: { mainBranch: string }) {
   return (
     <Card tone="info">
-      <CardTitle icon={RefreshCw}>main 上有和这个方案相关的新改动</CardTitle>
+      <CardTitle icon={RefreshCw}>{mainBranch} 上有和这个方案相关的新改动</CardTitle>
       <p className="opacity-90">
-        这个方案基于较早的代码。你不用先做什么:点「接受并发布」时,FixMate 会先拉取最新 main,有冲突会告诉你并准备好冲突现场,没有冲突就让 AI 在最新代码上核对一遍,方案有调整会请你再确认。
+        这个方案基于较早的代码。你不用先做什么:点「接受并发布」时,FixMate 会先拉取最新 {mainBranch},有冲突会告诉你并准备好冲突现场,没有冲突就让 AI 在最新代码上核对一遍,方案有调整会请你再确认。
       </p>
     </Card>
   )

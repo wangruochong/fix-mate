@@ -125,6 +125,10 @@ class Runner(Protocol):
 PRECHECK_STEP = -1
 
 
+class AcceptReviewRequired(Exception):
+    """推送前回到待审核或人工冲突处理,不再执行发布图。调用方已经保存新状态。"""
+
+
 class AcceptFailed(Exception):
     """接受流程在某一步失败了。缺陷保持待审核,用户再点接受会从这一步继续。"""
 

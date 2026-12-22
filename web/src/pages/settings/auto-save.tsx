@@ -5,15 +5,15 @@ import { cn } from 'cn'
 import { actions } from '@/api/actions'
 import { Spinner } from '@/components/common/feedback'
 import { Input } from '@/components/ui/input'
-import type { AppSettings, SetupState } from '@/types/settings'
+import type { AppSettings } from '@/types/settings'
 
 /**
  * 保存一项或几项设置,保存后如果这次改动让 AI 引擎重新装配了,提示一句。
  * 返回保存后的状态;失败时抛出。quiet 时失败不弹提示(输入框自己就地显示原因,不重复)。
  */
-export function useSaveSetting(setup: SetupState, defaults: { quiet?: boolean } = {}) {
+export function useSaveSetting(defaults: { quiet?: boolean } = {}) {
   return async (patch: Partial<AppSettings>, opts: { jenkinsToken?: string; clearJenkinsToken?: boolean } = {}) => {
-    const state = await actions.saveSettings({ ...setup.settings, ...patch }, { ...defaults, ...opts })
+    const state = await actions.saveSettings(patch, { ...defaults, ...opts })
     if (state.reloaded) notify.success('已保存', 'AI 已用新设置重新准备,进行中的缺陷已安全暂停并恢复')
     return state
   }

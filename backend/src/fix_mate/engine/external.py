@@ -277,10 +277,14 @@ class Workspace(Protocol):
     async def parent(self, commit: str) -> str:
         """一个提交的父提交(修复是压成一个提交的,父提交就是基线)。"""
 
-    async def commits_touching(self, base: str, files: list[str]) -> list[tuple[str, str, str]]:
+    async def commits_touching(
+        self, base: str, files: list[str], *, tip: str | None = None
+    ) -> list[tuple[str, str, str]]:
         """基线之后 origin/main 上改过这些文件的提交:(短提交号, 标题, 文件名)。"""
 
-    async def symbol_overlap(self, base: str, identifiers: list[str]) -> list[tuple[str, str]]:
+    async def symbol_overlap(
+        self, base: str, identifiers: list[str], *, tip: str | None = None
+    ) -> list[tuple[str, str]]:
         """基线之后 origin/main 上,改动里出现了这些标识符的提交:(短提交号, 标题)。"""
 
     async def patch_id(self, commit: str) -> str:

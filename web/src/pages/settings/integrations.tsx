@@ -1,10 +1,10 @@
 import { MessageSquare, Plus, RefreshCw, Rocket, Trash2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { actions } from '@/api/actions'
 import { Spinner } from '@/components/common/feedback'
 import { Button } from '@/components/ui/button'
 import { timeAgo } from '@/lib/format'
-import { projectsChanged, savableProjects } from '@/lib/settings'
+import { projectsChanged, sameJenkinsProjects, savableProjects, usesLegacyWorkspace } from '@/lib/settings'
 import { notify } from '@/lib/toast'
 import type { JenkinsProject, SetupState } from '@/types/settings'
 import { AutoSaveInput, useSaveSetting } from './auto-save'
@@ -18,14 +18,18 @@ const num = (value: string) => (value === '' || Number.isNaN(Number(value)) ? 0 
  */
 export function IntegrationRows({ setup, onboarding = false }: { setup: SetupState; onboarding?: boolean }) {
   const [syncing, setSyncing] = useState(false)
-  const save = useSaveSetting(setup) // 弹窗式提示失败原因
-  const saveInline = useSaveSetting(setup, { quiet: true }) // 输入框自己就地显示原因,不再弹一遍
+  const save = useSaveSetting() // 弹窗式提示失败原因
+  const saveInline = useSaveSetting({ quiet: true }) // 输入框自己就地显示原因,不再弹一遍
   const saved = setup.settings
   const { checks, sync: syncStatus } = setup
 
   // Jenkins 项目:新增的空行只留在页面上,标识和 job 都填了才一起保存(后端要求每个项目都有这两项)
   const [projectRows, setProjectRows] = useState<JenkinsProject[]>(saved.jenkinsProjects)
-  useEffect(() => setProjectRows(saved.jenkinsProjects), [saved.jenkinsProjects])
+  const [lastSavedProjects, setLastSavedProjects] = useState(saved.jenkinsProjects)
+  if (!sameJenkinsProjects(lastSavedProjects, saved.jenkinsProjects)) {
+    setLastSavedProjects(saved.jenkinsProjects)
+    setProjectRows(saved.jenkinsProjects)
+  }
   const saveProjects = async (rows: JenkinsProject[]) => {
     setProjectRows(rows)
     if (!projectsChanged(rows, saved.jenkinsProjects)) return
@@ -109,7 +113,7 @@ export function IntegrationRows({ setup, onboarding = false }: { setup: SetupSta
                 </div>
               )}
               <div className="col-span-2 flex flex-col gap-2">
-                <span className="text-xs text-muted-foreground">项目与 job(项目标识要和飞书里的项目名一致,可以和 job 名不同;提交号参数留空表示不传,由 job 自己拉最新代码;只配置一个项目时,没有标明项目的缺陷用它)</span>
+                <span className="text-xs text-muted-foreground">项目与 job(项目标识{usesLegacyWorkspace(setup) ? '要和飞书里的项目名一致' : '要和 Git 项目名称一致'},可以和 job 名不同;提交号参数留空表示不传,由 job 自己拉最新代码{usesLegacyWorkspace(setup) && ';只配置一个项目时,没有标明项目的缺陷用它'})</span>
                 {projectRows.map((p, i) => (
                   <div key={i} className="grid grid-cols-[1fr_1.4fr_1fr_auto] items-center gap-2">
                     <AutoSaveInput className={fieldClass} value={p.key} onSave={(v) => saveProjects(projectRows.map((r, j) => (j === i ? { ...r, key: v } : r)))} placeholder="项目标识" aria-label="项目标识" />

@@ -3,8 +3,10 @@ import { actions } from '@/api/actions'
 import { useSetup } from '@/api/queries'
 import { Spinner } from '@/components/common/feedback'
 import { Button } from '@/components/ui/button'
-import { continueLabel, isFinal, needsReprocess, STEPS } from '@/lib/defect'
+import { isReleaseLocked } from '@/lib/accept'
+import { continueLabel, fixSteps, isFinal, needsReprocess } from '@/lib/defect'
 import { nextReviewFor } from '@/lib/detail'
+import { workspaceBranch } from '@/lib/settings'
 import { notify } from '@/lib/toast'
 import { useAccepting } from '@/lib/use-accepting'
 import { useUi } from '@/store/ui'
@@ -35,33 +37,34 @@ function Bar({ hint, left, children }: { hint?: React.ReactNode; left?: React.Re
 function ReprocessButton({ defect, compact = false }: { defect: Defect; compact?: boolean }) {
   const openDialog = useUi((s) => s.openDialog)
   // 点了界面立刻按「回到队列」显示(乐观更新);后端读完飞书最新内容后才算成功,失败时由 call 弹出原因并恢复
-  // 排队中的缺陷还没处理过,谈不上「重新」:这个按钮是「现在就开始」(不受自动处理开关和额度限制,排进处理顺序,不打断正在处理的)
-  const queued = defect.state === 'queued'
-  const label = queued ? '开始处理' : '重新处理'
   const run = () =>
     actions.reprocess(defect.id).then(
-      () => notify.success('已加入待处理队列', queued ? '轮到它时开始处理' : '将结合补充信息重新处理'),
+      () => notify.success('已加入待处理队列', '将结合补充信息重新处理'),
       () => {},
     )
   return (
     <Button
       variant="outline"
       size={compact ? 'icon' : 'default'}
-      aria-label={label}
-      title={queued ? '不等自动处理:排进处理顺序,轮到它就开始(不受自动处理开关和每日额度限制,不打断正在处理的)' : '结合新的补充信息,保留已有的探索,重新判断并处理'}
+      aria-label="重新处理"
+      title="结合新的补充信息,保留已有的探索,重新判断并处理"
       onClick={() => (defect.state === 'review' ? openDialog({ kind: 'reprocess', defectId: defect.id }) : void run())}
     >
-      {queued ? <Play /> : <RotateCcw />}
-      {!compact && label}
+      <RotateCcw />
+      {!compact && '重新处理'}
     </Button>
   )
 }
 
 /** 「接受并发布」的悬停说明:接受前要知道会发生什么,以及为什么现在点不了、或者要重试。 */
-function acceptTitle(defect: Defect) {
-  if (defect.needsRecheck) return '接受时会先拉取最新 main,并在最新代码上核对这个方案'
-  if (defect.acceptError && !defect.acceptError.kind) return '上次接受没有完成,重试会从失败的那一步继续,已完成的步骤不会重做'
-  return '接受后将 cherry-pick 到 main、push 并通过 Jenkins 打 OTA'
+function acceptTitle(defect: Defect, branch: string) {
+  if (defect.acceptError && !defect.acceptError.kind) {
+    if (defect.acceptError.step === 4) return '请先在 Jenkins 核对 OTA 是否已发布，重试可能触发新构建'
+    return '上次接受没有完成,重试会从失败的那一步继续,已完成的步骤不会重做'
+  }
+  if (defect.needsRecheck) return `接受时会先拉取最新 ${branch},并在最新代码上核对这个方案`
+  if (defect.projectIssue) return defect.projectIssue
+  return `接受后将 cherry-pick 到 ${branch}、push 并通过 Jenkins 打 OTA`
 }
 
 /**
@@ -104,7 +107,9 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
   const openDetail = useUi((s) => s.openDetail)
   const viewListId = useUi((s) => s.viewListId)
   const accepting = !!useAccepting(defect)
-  const autoOn = useSetup().data?.settings.autoProcess ?? true
+  const setup = useSetup().data
+  const autoOn = setup?.settings.autoProcess ?? true
+  const branch = defect.targetBranch || workspaceBranch(setup) || '主分支'
   const id = defect.id
 
   // 已跳过、已拒绝:补充信息后(或 AI 判断错了)可以重新处理。已接受的已经 push 并打了包,不能重来
@@ -137,22 +142,25 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
       const conflict = defect.acceptError?.kind === 'conflict' && !accepting // 有没解决的冲突:接受按钮不可用,要先解决
       // 接受失败(普通失败,不是冲突或方案被调整)时做到了哪一步:第 3 步(索引 2)删了临时分支,第 4 步(索引 3)推送到 main
       const failedAt = defect.acceptError && !defect.acceptError.kind ? defect.acceptError.step : -1
-      const pushed = failedAt >= 4 // 推送已经完成:代码在 main 里了,只能重试接受完成剩下的步骤
+      const releaseLocked = isReleaseLocked(defect) // 已开始合入或推送,只能重试接受
       const branchGone = failedAt >= 2 // 临时分支可能已删:去审核、在编辑器中打开会找不到分支
       // 接受中、已推送的失败:只给「查看进度」或「重试接受」,跳过、拒绝、重新处理、去审核都没有意义(后端也会拒绝)
-      const locked = accepting || pushed
-      const lockedHint = accepting ? '正在接受并发布,完成前不能跳过、拒绝或重新处理' : '修复已经推送到 main,只能重试接受,完成剩下的打包和飞书回写'
+      const locked = accepting || releaseLocked
+      const lockedHint = accepting ? '正在接受并发布,完成前不能跳过、拒绝或重新处理'
+        : failedAt === 4 ? `修复已经推送到 ${branch}，请先核对 Jenkins 构建是否已发布。`
+          : defect.releaseLocked ? '这次接受已有进度，请重试接受以完成剩下的发布步骤。'
+            : `修复已经推送到 ${branch},只能重试接受,完成剩下的发布步骤`
       const acceptButton = (
         <Button
           variant="good"
           size="lg"
           data-shortcut="accept"
           disabled={conflict}
-          title={accepting ? '接受正在后台进行,点开查看进度' : conflict ? '有没解决的冲突:请先解决冲突并 git rebase --continue,再点「我已解决冲突」' : acceptTitle(defect)}
+          title={accepting ? '接受正在后台进行,点开查看进度' : conflict ? '有没解决的冲突:请先解决冲突并 git rebase --continue,再点「我已解决冲突」' : acceptTitle(defect, branch)}
           onClick={() => openDialog({ kind: 'accept', defectId: id })}
         >
           {accepting ? <Spinner className="size-4" /> : <Check />}
-          {accepting ? '查看接受进度' : defect.acceptError && !defect.acceptError.kind ? '重试接受' : '接受并发布'}
+          {accepting ? '查看接受进度' : releaseLocked || (defect.acceptError && !defect.acceptError.kind) ? '重试接受' : '接受并发布'}
         </Button>
       )
       if (locked) return <Bar hint={lockedHint}>{acceptButton}</Bar>
@@ -182,7 +190,7 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
     case 'paused':
       if (defect.pause?.cause === 'preempted') {
         return autoOn || !defect.pause.yielded ? (
-          <Bar hint="更紧急的缺陷处理完后会自动恢复,无需手动操作" />
+          <Bar hint="按处理顺序轮到它时会自动恢复,无需手动操作" />
         ) : (
           <Bar hint="自动处理已关闭,它不会自动恢复。点「继续处理」让它排进处理顺序接着做;想马上做,点右上角的「立即处理」">
             <Button onClick={() => void actions.resumeDefect(id)}>
@@ -201,7 +209,7 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
                 ? '在飞书里补全后点「重新处理」(会重新读取飞书上的最新内容)。不需要处理就点「跳过」'
                 : defect.pause?.reason === 'needs_info'
                   ? `补充好之后点「${continueLabel(defect)}」,它会带着你的补充重新判断。不想做了可以跳过`
-                  : `点「${continueLabel(defect)}」,它会重新排队,从「${STEPS[defect.step ?? 0]}」接着处理,不会重复已完成的步骤。需要你先处理的问题,详情里有说明。不想做了可以跳过`
+                  : `点「${continueLabel(defect)}」,它会重新排队,从「${fixSteps(branch)[defect.step ?? 0]}」接着处理,不会重复已完成的步骤。需要你先处理的问题,详情里有说明。不想做了可以跳过`
           }
         >
           <Button variant="outline" onClick={() => openDialog({ kind: 'pass', defectId: id })}>
@@ -250,7 +258,18 @@ export function ActionBar({ defect, lists, defects }: { defect: Defect; lists: D
               : '自动处理已关闭,不会自动开始。点「开始处理」让它排进处理顺序,或置顶它、点右上角的「立即处理」'
           }
         >
-          <ReprocessButton defect={defect} />
+          {!autoOn && (
+            <Button
+              variant="outline"
+              onClick={() => void actions.startManually(id).then(
+                () => notify.success('已安排手动处理', '轮到它时开始处理'),
+                () => {},
+              )}
+            >
+              <Play />
+              开始处理
+            </Button>
+          )}
         </Bar>
       )
 

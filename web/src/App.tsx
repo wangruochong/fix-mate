@@ -18,14 +18,14 @@ import { OnboardPage, SettingsPage } from '@/pages/settings-page'
 import { defectFromUrl } from '@/lib/notify'
 import { useUi } from '@/store/ui'
 
-const PAGES = { work: DefectsPage, stats: StatsPage, settings: SettingsPage, onboard: OnboardPage }
+const PAGES = { work: DefectsPage, stats: StatsPage, settings: SettingsPage }
 
 /** 引擎在运行之后才能用的主界面。 */
 function Workspace() {
   const view = useUi((s) => s.view)
   const { isPending, isError, error } = useAppData()
   const demo = useSetup().data?.mode === 'dev'
-  const Page = PAGES[view]
+  const Page = PAGES[view === 'onboard' ? 'work' : view]
 
   // 地址里带 ?defect=BUG-xxxx 时(外部链接、通知)直接打开那个缺陷的详情,然后把参数去掉,刷新不会反复弹出
   useEffect(() => {
@@ -60,7 +60,7 @@ function Workspace() {
 
   return (
     <div className="flex h-screen">
-      {view !== 'onboard' && <Rail />}
+      <Rail />
       <div className="flex min-w-0 flex-1 flex-col">
         <main id="page-scroll" className="flex-1 overflow-auto">
           <Page />
@@ -88,6 +88,7 @@ export default function App() {
   const setup = useSetup()
   const go = useUi((s) => s.go)
   const ready = setup.data?.ready
+  const onboarding = useUi((s) => s.view === 'onboard')
 
   // 没就绪时记下「当前在首次启动页」:就绪之后留在这一页,让用户自己点「开始使用」
   useEffect(() => {
@@ -111,7 +112,8 @@ export default function App() {
       </div>
     )
   }
-  if (!setup.data.ready) {
+  // 准备过程中已有项目就绪时仍保留此表单,不清掉正在填写的其它项目草稿。
+  if (!setup.data.ready || onboarding) {
     return (
       <main className="h-screen overflow-auto">
         <OnboardPage />

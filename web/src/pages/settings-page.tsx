@@ -9,6 +9,7 @@ import { Spinner } from '@/components/common/feedback'
 import { formatCost } from '@/lib/format'
 import { notificationPermission, requestNotificationPermission } from '@/lib/notify'
 import { reportPresence } from '@/lib/presence'
+import { usesLegacyWorkspace } from '@/lib/settings'
 import { Switch } from '@/components/common/switch'
 import { PageContainer, PageHeader } from '@/components/page'
 import { Button } from '@/components/ui/button'
@@ -96,10 +97,10 @@ export function SettingsPage() {
 }
 
 function SettingsForm({ setup }: { setup: SetupState }) {
-  const save = useSaveSetting(setup) // 弹窗式提示失败原因(下拉、按钮、开关没有地方就地显示)
-  const saveInline = useSaveSetting(setup, { quiet: true }) // 输入框自己就地显示原因,不再弹一遍
+  const save = useSaveSetting() // 弹窗式提示失败原因(下拉、按钮、开关没有地方就地显示)
+  const saveInline = useSaveSetting({ quiet: true }) // 输入框自己就地显示原因,不再弹一遍
   const saved = setup.settings
-  // 每个设置项改完就保存(输入框是失焦或回车时),所以没有「草稿」和底部的保存栏。
+  // 普通设置项改完就保存(输入框是失焦或回车时);Git 项目则在所属行显式保存。
   // 保存失败时原因已经由 actions 弹出提示,输入框自己也会标红并保留用户输入的值
   const num = (value: string) => (value === '' || Number.isNaN(Number(value)) ? 0 : Number(value))
 
@@ -300,7 +301,11 @@ function missingText(setup: SetupState) {
   const missing: string[] = []
   if (setup.checks.git.status !== 'ok') missing.push('Git 身份')
   if (setup.settings.fixer === 'claude' && setup.checks.claude.status !== 'ok') missing.push('Claude Code 登录')
-  if (setup.workspace.status !== 'ready') missing.push('项目(填写项目根目录并点「保存并准备」)')
+  if (usesLegacyWorkspace(setup)) {
+    if (setup.workspace.status !== 'ready') missing.push('项目(填写项目根目录并点「保存并准备」)')
+  } else if (!setup.workspaces?.some(({ workspace }) => workspace.status === 'ready')) {
+    missing.push('至少准备好一个 Git 项目(填写项目名称、根目录和主分支,点「保存并准备」)')
+  }
   return missing.length ? `还需要:${missing.join('、')}` : '正在检查,请稍候'
 }
 

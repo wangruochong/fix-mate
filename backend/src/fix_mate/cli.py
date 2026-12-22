@@ -14,10 +14,10 @@ from collections.abc import MutableMapping, Sequence
 from pathlib import Path
 
 from fix_mate import __version__, local_server
-from fix_mate.config import Settings
+from fix_mate.config import DEMO_DATA_DIR, Settings
 from fix_mate.logging_setup import LOG_NAME, log_dir, setup_logging
+from fix_mate.store.db import OldDatabase, reject_old_database
 
-DEMO_DATA_DIR = Path.home() / ".fixmate-demo"
 #: 演示模式的假 AI 放慢 10 倍(每个缺陷约十几秒,假 Jenkins 约 10 秒),看起来更像真实处理
 DEMO_STUB_SPEED = "0.1"
 
@@ -121,6 +121,12 @@ def cmd_run(
     if port:
         environ["FIXMATE_PORT"] = str(port)
     settings = Settings.from_env()
+    if settings.multi_project_only:
+        try:
+            reject_old_database(settings.data_dir / "fixmate.db")
+        except OldDatabase as e:
+            print(e, file=sys.stderr)
+            return 1
     try:
         lock = local_server.acquire_instance_lock(settings.data_dir, settings.port)  # 拿着直到进程退出
     except local_server.InstanceRunning as e:

@@ -1,7 +1,7 @@
 import { Check, Clock, MessageCircleQuestion, Pause, SkipForward, X } from 'lucide-react'
 import { cn } from 'cn'
 import { acceptBadgeText } from '@/lib/accept'
-import { PRIORITY_COLOR, stateLabel } from '@/lib/defect'
+import { defectProject, PRIORITY_COLOR, stateLabel } from '@/lib/defect'
 import { useAccepting } from '@/lib/use-accepting'
 import type { Defect, DefectState, Priority } from '@/types/defect'
 import type { DefectList } from '@/types/list'
@@ -91,7 +91,7 @@ const STATE_TONE = {
 } as const
 
 /** 缺陷状态标签。已暂停按原因拆开:让位中(灰,自动恢复)、信息不足(琥珀)、处理出错(红),后两种要你处理。 */
-export function StateBadge({ defect }: { defect: Pick<Defect, 'id' | 'state' | 'pause' | 'accepting' | 'acceptError'> }) {
+export function StateBadge({ defect }: { defect: Pick<Defect, 'id' | 'state' | 'pause' | 'accepting' | 'acceptError' | 'targetBranch'> }) {
   const accepting = useAccepting(defect)
   if (accepting) {
     return (
@@ -107,7 +107,7 @@ export function StateBadge({ defect }: { defect: Pick<Defect, 'id' | 'state' | '
   }
   if (defect.state === 'review' && defect.acceptError?.kind === 'conflict') {
     return (
-      <Tag tone="bad" title="接受时和 main 上的最新代码冲突,冲突现场在这个缺陷自己的工作目录里,要你解决">
+      <Tag tone="bad" title={`接受时和 ${defect.targetBranch || '主分支'} 上的最新代码冲突,冲突现场在这个缺陷自己的工作目录里,要你解决`}>
         有冲突
       </Tag>
     )
@@ -151,4 +151,10 @@ export function ListChips({ lists, defectId, max = 2 }: { lists: DefectList[]; d
 export function PinTag({ defect }: { defect: Pick<Defect, 'pinned'> }) {
   if (!defect.pinned) return null
   return <Tag tone="urgent">置顶</Tag>
+}
+
+/** 无项目的旧数据不显示标签;未配置的项目仍显示飞书上的项目名。 */
+export function ProjectTag({ defect }: { defect: Pick<Defect, 'targetProject' | 'project'> }) {
+  const project = defectProject(defect)
+  return project ? <Tag className="block max-w-[140px] truncate leading-5" title={`项目：${project}`}>{project}</Tag> : null
 }

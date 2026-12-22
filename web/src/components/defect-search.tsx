@@ -1,14 +1,14 @@
 import { Search } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { cn } from 'cn'
-import { PriorityDot, StateBadge } from '@/components/common/defect-bits'
+import { PriorityDot, ProjectTag, StateBadge } from '@/components/common/defect-bits'
 import { searchDefects } from '@/lib/defect'
 import type { Defect } from '@/types/defect'
 
 const MAX_RESULTS = 8
 
 /**
- * 缺陷页的搜索框:在传入的缺陷(当前列表,已按清单筛选)里按编号或标题模糊匹配,
+ * 缺陷页的搜索框:在传入的缺陷(当前列表,已按清单和项目筛选)里按编号或标题模糊匹配,
  * 弹出匹配的缺陷;选中一个后交给 onPick(缺陷页负责滚动并高亮)。
  * 键盘:「/」或 ⌘K 聚焦,↑↓ 选择,回车确认,Esc 关闭。
  */
@@ -105,6 +105,7 @@ export function DefectSearch({ defects, onPick, className }: { defects: Defect[]
                     <div className="flex items-center gap-2 text-xs">
                       <span className="font-mono text-muted-foreground">{d.id}</span>
                       <PriorityDot priority={d.priority} />
+                      <ProjectTag defect={d} />
                     </div>
                     <div className="truncate text-[13.5px] font-medium">{d.title}</div>
                   </div>

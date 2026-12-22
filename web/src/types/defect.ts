@@ -220,8 +220,16 @@ export interface Defect {
   createdAt: string
   description: string
   state: DefectState
-  /** 缺陷属于哪个项目,决定接受后用 Jenkins 的哪个 job 打包;没有时只配置了一个项目就用那一个 */
+  /** 飞书缺陷上的项目名称。 */
   project?: string
+  /** 后端为这个缺陷绑定的 Git 项目名称、主分支和 Jenkins job。 */
+  targetProject?: string
+  targetBranch?: string
+  targetJob?: string
+  /** 后端提供的项目配置或路由问题,可直接展示。 */
+  projectIssue?: string
+  /** 发布已开始合入或推送,只能继续接受,不能跳过、拒绝或重新处理。 */
+  releaseLocked?: boolean
   /** 导入时就发现无法处理的原因(如缺少所属项目)。有值时轮到它会直接跳过并写明原因 */
   skipReason?: string
   /** analyzing / paused 时所处的步骤,从 0 开始 */

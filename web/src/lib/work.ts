@@ -1,4 +1,4 @@
-import { STEPS } from '@/lib/defect'
+import { fixSteps } from '@/lib/defect'
 import type { Defect, WaitInfo } from '@/types/defect'
 import type { DefectList } from '@/types/list'
 
@@ -76,14 +76,14 @@ export function waitSummary(d: Pick<Defect, 'state' | 'wait'>, now = Date.now())
 }
 
 /** 缺陷行第二行末尾的进度说明。 */
-export function rowExtra(d: Defect, autoOn = true) {
+export function rowExtra(d: Defect, autoOn = true, mainBranch = d.targetBranch) {
   if (d.state === 'waiting_reply') return ` · ${waitSummary(d)}`
-  if (d.state === 'analyzing') return ` · ${STEPS[Math.min(d.step ?? 0, 2)]}…`
+  if (d.state === 'analyzing') return ` · ${fixSteps(mainBranch)[Math.min(d.step ?? 0, 2)]}…`
   if (d.state === 'paused') {
     if (d.pause?.cause === 'preempted') {
-      return d.pause.yielded && !autoOn ? ' · 让位给更紧急的缺陷,自动处理已关闭,需要你点「继续处理」' : ' · 让位给更紧急的缺陷,稍后自动恢复'
+      return d.pause.yielded && !autoOn ? ' · 让位给排在前面的缺陷,自动处理已关闭,需要你点「继续处理」' : ' · 让位给排在前面的缺陷,稍后自动恢复'
     }
-    const step = STEPS[d.step ?? 0]
+    const step = fixSteps(mainBranch)[d.step ?? 0]
     switch (d.pause?.reason) {
       case 'needs_info':
         return ` · 停在「${step}」,信息不足,需要你补充`

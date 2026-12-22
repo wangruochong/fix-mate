@@ -20,7 +20,7 @@ export function connectEvents() {
         maybeSystemNotify(e) // 窗口不在前台时,再发一条系统通知
         break
       case 'accept-progress':
-        useUi.getState().setAcceptProgress(e.defectId, { step: e.step, ota: e.ota, error: e.error, note: e.note })
+        useUi.getState().setAcceptProgress(e.defectId, { step: e.step, ota: e.ota, error: e.error, kind: e.kind, note: e.note })
         break
     }
   }
