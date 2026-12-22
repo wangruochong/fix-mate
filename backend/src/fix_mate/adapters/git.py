@@ -16,12 +16,14 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 from contextlib import suppress
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from fix_mate.adapters.git_locks import clear_stale_lock
 from fix_mate.domain.models import FixFile
+from fix_mate.domain.scratch import EXCLUDE_SCRATCH_PATHSPEC, SCRATCH_DIR, SCRATCH_PATHSPEC, is_scratch_path
 from fix_mate.engine.diffs import parse_diff
 from fix_mate.engine.external import FinishedBranch, PreparedBranch
 
@@ -32,6 +34,9 @@ MAX_SYMBOL_FILES = 15
 _DEFECT_ID = re.compile(r"[A-Za-z]+-\d+")
 _OID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 _PUBLISH_QUERY_TIMEOUT = 60.0
+_TEST_DIRS = {"test", "tests", "__tests__"}
+_TEST_SCRIPT_SUFFIXES = {".coffee", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".py"}
+_TEST_MARKERS = {"__init__.py", "__main__.py", "conftest.py"}
 
 
 def commit_message(defect_id: str, title: str, prefix: str = "") -> str:
@@ -226,22 +231,27 @@ class GitWorkspace:
                 return
             if await self._rebase_in_progress(path):  # 冲突现场(变基停在冲突上):撤销它,否则会把冲突标记提交成临时提交
                 await self._git("rebase", "--abort", cwd=path, check=False)
-            await self._commit_everything(path, f"wip: {defect_id}")
+            await self._commit_everything(defect_id, path)
             await self._git("worktree", "remove", str(path))
 
-    async def finish(self, defect_id: str, message: str) -> FinishedBranch:
+    async def finish(self, defect_id: str, message: str, *, drop_empty_tests: bool = False) -> FinishedBranch:
         _, path = self._names(defect_id)
         async with self._lock:
-            finished = await self._finish(defect_id, path, message)
+            finished = await self._finish(defect_id, path, message, drop_empty_tests=drop_empty_tests)
             await self._git("worktree", "remove", str(path))
             return finished
 
-    async def _finish(self, defect_id: str, path: Path, message: str, *, base: str | None = None) -> FinishedBranch:
+    async def _finish(
+        self, defect_id: str, path: Path, message: str, *, base: str | None = None, drop_empty_tests: bool = False
+    ) -> FinishedBranch:
         if base is not None and not await self._is_ancestor(base, "HEAD", cwd=path):
             raise GitError("修复工作目录没有建立在本次核对的基线上,不会整理提交。")
-        await self._commit_everything(path, f"wip: {defect_id}")
         if base is None:
             base = (await self._git("merge-base", "HEAD", self._tracking_ref, cwd=path)).strip()
+        await self._stage_fix(defect_id, path)
+        if drop_empty_tests:
+            await self._drop_empty_test_additions(defect_id, path, base)
+        await self._commit_staged(path, f"wip: {defect_id}")
         if await self._rev(f"{base}^{{tree}}", cwd=path) == await self._rev("HEAD^{tree}", cwd=path):
             raise NothingChanged("没有产生任何代码修改,没有可审核的内容。")
         # 把期间所有的临时提交压成一个:软重置回基线,再整体提交一次
@@ -704,6 +714,7 @@ class GitWorkspace:
             await self._require_idle(path, clean=False)
             if await self._head_ref(path) != ref:
                 raise GitError("缺陷工作目录没有检出本缺陷分支,不会整理提交。")
+            await self._clear_scratch(defect_id, path)
             head = await self._rev("HEAD", cwd=path)
             if (
                 head != tip
@@ -1070,10 +1081,84 @@ class GitWorkspace:
             raise ConflictError(f"同步最新 {self._main} 时冲突:{e}") from e
         return True
 
-    async def _commit_everything(self, path: Path, message: str) -> None:
-        """把工作目录里所有修改(包括新文件)提交;没有修改就什么都不做。"""
-        await self._git("add", "-A", cwd=path)
-        if (await self._git("status", "--porcelain", cwd=path)).strip():
+    async def _clear_scratch(self, defect_id: str, path: Path) -> None:
+        """只清理本缺陷工作树里没有被 Git 跟踪的保留目录。"""
+        entries = [entry for entry in path.iterdir() if is_scratch_path(entry.name)]
+        # HEAD 和 index 分别查,防止漏掉已经暂存的新增或删除。整棵树由 Git 列出,避免跟随工作区链接。
+        tracked = await self._git("ls-tree", "-z", "--name-only", "HEAD", cwd=path)
+        staged = await self._git("ls-files", "-z", "--cached", "--", SCRATCH_PATHSPEC, cwd=path)
+        if staged or any(is_scratch_path(name) for name in tracked.split("\0")):
+            raise GitError(f"保留路径 {SCRATCH_DIR}/ 已被 Git 跟踪或暂存,已保留现场,不会整理提交。")
+        if not entries:
+            return
+        self._check_replay_path(path)
+        branch, _ = self._names(defect_id)
+        ref = f"refs/heads/{branch}"
+        await self._replay_marker(path, ref)  # 同一套链接工作树身份校验,不创建恢复标记
+        if await self._head_ref(path) != ref or any(entry.is_symlink() or not entry.is_dir() for entry in entries):
+            raise GitError(f"无法确认 {SCRATCH_DIR}/ 是本缺陷的临时目录,已保留现场。")
+        for entry in entries:
+            # 一个 -f 不会删除嵌套 Git 仓库;路径以顶层字面量传入,不会匹配其它目录。
+            await self._git("clean", "-fdx", "--", f":(top,literal){entry.name}", cwd=path)
+            if entry.exists() or entry.is_symlink():
+                raise GitError(f"临时目录 {SCRATCH_DIR}/ 有不能自动清理的内容,已保留现场。")
+
+    async def _drop_empty_test_additions(self, defect_id: str, path: Path, base: str) -> None:
+        """对比基线而非 HEAD:旧方案里已提交的空脚本仍可能是本次新增。"""
+        code, raw, _ = await self._git_result(
+            "--no-replace-objects", "diff", "--cached", "--raw", "-z", "--no-abbrev", "--find-renames",
+            "--rename-empty", "--diff-filter=A", base, "--", cwd=path,
+        )  # fmt: skip
+        if code:
+            raise GitError("无法核对新增测试文件,不会整理提交。")
+        if not raw:
+            return
+        changes = raw.removesuffix(b"\0").split(b"\0")
+        drops = []
+        for header, name in zip(changes[::2], changes[1::2], strict=True):
+            _, mode, _, oid, action = header.split()
+            file = PurePosixPath(os.fsdecode(name))
+            if (
+                action == b"A"
+                and mode == b"100644"
+                and file.suffix in _TEST_SCRIPT_SUFFIXES
+                and file.name not in _TEST_MARKERS
+                and not file.name.startswith(".")
+                and _TEST_DIRS.intersection(file.parts[:-1])
+                and await self._git("--no-replace-objects", "cat-file", "-s", oid.decode("ascii"), cwd=path) == "0\n"
+            ):
+                drops.append(file)
+        if not drops:
+            return
+        self._check_replay_path(path)
+        branch, _ = self._names(defect_id)
+        ref = f"refs/heads/{branch}"
+        await self._replay_marker(path, ref)
+        if await self._head_ref(path) != ref:
+            raise GitError("缺陷工作目录没有检出本缺陷分支,不会清理空测试文件。")
+        root = path.resolve()
+        for file in drops:
+            target = root / file
+            info = target.lstat()
+            if target.resolve() != target or not stat.S_ISREG(info.st_mode) or info.st_size or info.st_mode & 0o111:
+                raise GitError("新增空测试文件在整理期间发生变化,已保留现场。")
+        # 这些路径在基线中不存在,从基线恢复会同时撤回暂存和工作目录里的新增。
+        await self._git(
+            "--literal-pathspecs", "restore", f"--source={base}", "--staged", "--worktree", "--",
+            *(str(file) for file in drops), cwd=path,
+        )  # fmt: skip
+
+    async def _commit_everything(self, defect_id: str, path: Path) -> None:
+        """暂停时保存未完成的交付改动,不带临时验证文件。"""
+        await self._stage_fix(defect_id, path)
+        await self._commit_staged(path, f"wip: {defect_id}")
+
+    async def _stage_fix(self, defect_id: str, path: Path) -> None:
+        await self._clear_scratch(defect_id, path)
+        await self._git("add", "-A", "--", EXCLUDE_SCRATCH_PATHSPEC, cwd=path)
+
+    async def _commit_staged(self, path: Path, message: str) -> None:
+        if await self._git("diff", "--cached", "--name-only", "-z", cwd=path):
             await self._git(*self._commit_args(message), cwd=path, env=self._author_env())
 
     def _author_env(self) -> dict[str, str]:

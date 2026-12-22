@@ -396,7 +396,7 @@ class FixNodes:
         压缩是「软重置到基线再整体提交」,重复做得到同样的结果。
         """
         defect = self._load_defect(state["defect_id"])
-        finished = await self._workspace.finish(defect.id, f"fix: {defect.id} {defect.title}")
+        finished = await self._workspace.finish(defect.id, f"fix: {defect.id} {defect.title}", drop_empty_tests=True)
         return {"commit": finished.commit, "base_commit": finished.base_commit}
 
 

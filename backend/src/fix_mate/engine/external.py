@@ -231,8 +231,8 @@ class Workspace(Protocol):
     async def save_progress(self, defect_id: str) -> None:
         """暂停前调用:把未提交的修改存成临时提交,删除工作目录,分支保留。"""
 
-    async def finish(self, defect_id: str, message: str) -> FinishedBranch:
-        """AI 改完后调用:压成单个提交,删除工作目录,分支保留。"""
+    async def finish(self, defect_id: str, message: str, *, drop_empty_tests: bool = False) -> FinishedBranch:
+        """压成单个提交,删除工作目录。生成新方案时可排除新增的空测试脚本。"""
 
     async def diff(self, base_commit: str, commit: str) -> list[FixFile]:
         """两个提交之间的改动内容。只读,不需要工作目录。"""

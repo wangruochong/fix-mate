@@ -23,6 +23,7 @@ from fix_mate.adapters.claude_cli import find_claude_cli
 from fix_mate.adapters.claude_guard import EDIT_TOOLS, READ_TOOLS, make_guard_hook
 from fix_mate.domain.models import BoldSegment, CodeSegment, Defect, DefectComment, Repro, RichText
 from fix_mate.domain.questions import GENERIC_QUESTION, sanitize_questions
+from fix_mate.domain.scratch import SCRATCH_DIR
 from fix_mate.engine.external import Assessment, CodeFixerError, FixReport, NoteView, SourceMedia
 
 log = logging.getLogger(__name__)
@@ -221,7 +222,9 @@ class ClaudeCodeFixer:
             prompt = resume_prompt(comments, notes, media, assessment)
         else:
             prompt = fix_prompt(defect, comments, notes, media, assessment)
-        result, interrupted = await self._converse(options, prompt, interrupt=interrupt, on_session=on_session)
+        result, interrupted = await self._converse(
+            options, prompt + _TEMPORARY_TEST_RULES, interrupt=interrupt, on_session=on_session
+        )
         if interrupted:  # 是我们自己要求停下的,不是失败;已经做的修改在目录里,会话号已保存
             return FixReport(
                 summary=[], conclusion=[], session_id=result.session_id, interrupted=True, cost=_cost(result)
@@ -631,6 +634,16 @@ _NO_INVENTED_NUMBERS = (
 )
 
 
+_TEMPORARY_TEST_RULES = (
+    "\n\n交付范围:不默认新增测试文件,优先复用项目已有的检查。"
+    "如果缺陷本身需要修改项目的正式测试,才把测试改动作为交付的一部分。"
+    f"仅用于本次验证的脚本、夹具和产物只放在工作目录根的 `{SCRATCH_DIR}/`,不要放到正式目录。"
+    "暂停或整理方案时临时文件会被丢弃,正式代码不能依赖它们,也不要把它们写进交付摘要。"
+    "重新处理可能沿用旧分支。生成新方案时,如果确认测试目录里的某个脚本是旧方案误留的临时新增文件,"
+    "可将内容完全清空(不留换行),FixMate 整理新方案时会撤回这类空脚本。不要清空项目原有或仍需交付的测试。"
+)
+
+
 def fix_prompt(
     defect: Defect,
     comments: Sequence[DefectComment] = (),
@@ -647,8 +660,7 @@ def fix_prompt(
         + (_COMMENT_RULES if comments else "")
         + (_NOTE_RULES if notes else "")
         + (_MEDIA_RULES if _media_block(media) else "")
-        + "- 如果项目里已有测试目录,为这次修复补充对应的测试。\n"
-        "- 不要改动与这个缺陷无关的文件。\n"
+        + "- 不要改动与这个缺陷无关的文件。\n"
         "改完后给出:summary 是几条改动要点(每条一句话,代码名用反引号包起来),"
         "conclusion 是根因和修复思路的简短结论(一两句话)。"
     )
