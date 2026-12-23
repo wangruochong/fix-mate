@@ -457,6 +457,38 @@ async def wait_state(client, defect_id, wanted, timeout=10.0):
         await asyncio.sleep(0.02)
 
 
+@pytest.mark.parametrize("multi_project", [False, True])
+async def test_opening_auto_process_transfers_a_manual_run_to_the_head(tmp_path, repos, multi_project):
+    """通过真实设置接口触发,避免测试只覆盖了直接调用 Scheduler 的情况。"""
+    from tests.conftest import make_defect
+
+    async with running(tmp_path, stub_speed=0.02, poll_seconds=1000) as client:
+        config = (
+            {"projects": [{"name": "TP1", "projectDir": str(repos.clone), "mainBranch": "main"}]}
+            if multi_project
+            else {"projectDir": str(repos.clone)}
+        )
+        prepared = await put(client, **config, autoProcess=False)
+        assert prepared.status_code == 200
+        settings = prepared.json()["settings"]
+        rt = client.runtime
+        rt._dev_feishu.inbox.extend(
+            [
+                make_defect("BUG-9001", project="TP1", priority="Critical"),
+                make_defect("BUG-9002", project="TP1", priority="Major"),
+            ]
+        )
+        assert (await client.post("/api/sync")).status_code == 200
+        assert (await client.post("/api/defects/BUG-9002/start")).status_code == 200
+        assert await state_of(client, "BUG-9002") == "analyzing"
+        response = await client.put("/api/settings", json={"settings": {**settings, "autoProcess": True}})
+        assert response.status_code == 200, response.text
+        assert response.json()["reloaded"] is False
+        assert await state_of(client, "BUG-9001") == "analyzing"
+        assert await state_of(client, "BUG-9002") == "paused"
+        assert (await client.post("/api/defects/BUG-9002/start")).status_code == 400
+
+
 class TestQuotaWithTheRealEngine:
     """真实装配的引擎 + 假的 AI(每次调用 0.125 美元):费用从 AI 一路记到今天的额度,换天后继续。"""
 

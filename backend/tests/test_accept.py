@@ -1,12 +1,16 @@
 """接受流程的测试:真实的 git + 假的 Jenkins 和飞书。重点是失败、重试和「不能做两次」的步骤。"""
 
 import asyncio
+import base64
 from itertools import pairwise
 
+import httpx
 import pytest
 
 from fix_mate.adapters.fakes import FakeFeishu, FakeJenkins
+from fix_mate.adapters.jenkins import JenkinsClient
 from fix_mate.domain.models import AcceptRecord
+from fix_mate.domain.settings import AppSettings, JenkinsProject
 from fix_mate.engine.accept_graph import ACCEPT_STEPS
 from fix_mate.engine.accepter import GraphAccepter
 from fix_mate.engine.ports import AcceptFailed
@@ -103,6 +107,190 @@ async def test_an_unknown_project_fails_before_anything_is_pushed(acc):
     with pytest.raises(AcceptFailed, match="项目「web」还没有配置") as failed:
         await acc.accept()
     assert failed.value.step == -1 and acc.repos.origin_main() == origin_before
+
+
+def target_accepter(acc, jenkins, *, strict=True):
+    return GraphAccepter(
+        workspace=acc.repos.workspace,
+        jenkins=jenkins,
+        feishu=acc.feishu,
+        progress=acc.progress,
+        strict_target=strict,
+    )
+
+
+@pytest.mark.parametrize("status", [200, 302, 401, 404])  # 登录页可能返回 200,但没有 job JSON
+async def test_named_project_checks_jenkins_job_before_any_accept_step(acc, status):
+    requests = []
+
+    def respond(request):
+        requests.append((request.method, request.url.path))
+        assert acc.repos.origin_main() == origin_before
+        return httpx.Response(status)
+
+    settings = AppSettings(
+        jenkins_url="https://ci.example.com", jenkins_projects=[JenkinsProject(key="android", job="folder/ota")]
+    )
+    acc.defect.project = "android"
+    origin_before = acc.repos.origin_main()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        jenkins = JenkinsClient(settings=lambda: settings, token=lambda: None, client=client)
+        acc.accepter = target_accepter(acc, jenkins)
+        with pytest.raises(AcceptFailed) as failed:
+            await acc.accept()
+
+    assert failed.value.step == -1
+    assert requests == [("GET", "/job/folder/job/ota/api/json")]
+    assert acc.progress.get("BUG-1") == AcceptRecord()
+    assert acc.repos.origin_main() == origin_before
+    assert run(acc.repos.clone, "branch", "--list", "fixmate/BUG-1") == "fixmate/BUG-1"
+
+
+@pytest.mark.parametrize("project,expected_job", [(None, None), ("ios", None), ("android", "old-job")])
+async def test_strict_accept_requires_the_confirmed_named_job_and_never_falls_back(acc, project, expected_job):
+    def refuse_network(request):
+        pytest.fail(f"不应请求 Jenkins:{request.url}")
+
+    settings = AppSettings(
+        jenkins_url="https://ci.example.com", jenkins_projects=[JenkinsProject(key="android", job="ota")]
+    )
+    acc.defect.project = project
+    async with httpx.AsyncClient(transport=httpx.MockTransport(refuse_network)) as client:
+        jenkins = JenkinsClient(settings=lambda: settings, token=lambda: None, client=client)
+        accepter = target_accepter(acc, jenkins)
+        with pytest.raises(AcceptFailed, match=r"项目|job 已变更") as failed:
+            await accepter.accept(acc.defect, acc._on_progress, expected_job=expected_job)
+    assert failed.value.step == -1
+    assert acc.progress.get("BUG-1") == AcceptRecord()
+
+
+@pytest.mark.parametrize(
+    "record", [AcceptRecord(running=0), AcceptRecord(done=3), AcceptRecord(done=4, running=4, pushed_commit="abc")]
+)
+async def test_strict_accept_refuses_started_legacy_record_without_target(acc, record):
+    acc.defect.project = "android"
+    acc.progress.save("BUG-1", record)
+    acc.accepter = target_accepter(acc, acc.jenkins)
+    with pytest.raises(AcceptFailed, match="旧的接受进度没有记录 Jenkins 打包目标") as failed:
+        await acc.accept()
+    assert failed.value.step == record.done
+    assert acc.progress.get("BUG-1") == record
+    assert acc.jenkins.builds == []
+
+
+@pytest.mark.parametrize("strict", [False, True])
+async def test_restart_uses_the_frozen_jenkins_target_with_current_auth(acc, strict):
+    settings = AppSettings(
+        jenkins_url="https://old.example.com/ci/",
+        jenkins_user="old-bot",
+        jenkins_projects=[JenkinsProject(key="android", job="folder/ota", commit_param="OLD_COMMIT")],
+    )
+    token = "first-secret"
+    requests = []
+    origin_before = acc.repos.origin_main()
+    acc.defect.project = "android"
+
+    def respond(request):
+        requests.append(request)
+        path = request.url.path
+        if request.method == "POST":
+            return httpx.Response(201, headers={"Location": "https://internal/queue/item/7/"})
+        if path.endswith("/queue/item/7/api/json"):
+            return httpx.Response(200, json={"executable": {"number": 12}})
+        if path.endswith("/12/api/json"):
+            return httpx.Response(200, json={"building": False, "result": "SUCCESS", "displayName": "#42"})
+        return httpx.Response(200, json={"name": "ota"})
+
+    async def fail_sync():
+        assert acc.progress.get("BUG-1").model_dump()["jenkins_target"] == {
+            "base_url": "https://old.example.com/ci",
+            "job": "folder/ota",
+            "commit_param": "OLD_COMMIT",
+        }
+        raise RuntimeError("停止在第一个 Git 操作")
+
+    original_sync = acc.repos.workspace.sync_main
+    acc.repos.workspace.sync_main = fail_sync
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        jenkins = JenkinsClient(settings=lambda: settings, token=lambda: token, client=client, poll_interval=0)
+        acc.accepter = target_accepter(acc, jenkins, strict=strict)
+        with pytest.raises(AcceptFailed, match="停止在第一个 Git 操作"):
+            await acc.accept("第一次")
+        assert acc.repos.origin_main() == origin_before
+        assert [r.method for r in requests] == (["GET"] if strict else [])
+        requests.clear()
+        assert "first-secret" not in acc.progress.get("BUG-1").model_dump_json()
+        assert "old-bot" not in acc.progress.get("BUG-1").model_dump_json()
+
+        settings = AppSettings(
+            jenkins_url="https://new.example.com",
+            jenkins_user="new-bot",
+            jenkins_projects=[JenkinsProject(key="other", job="different", commit_param="NEW_COMMIT")],
+        )
+        token = "new-secret"
+        acc.defect.project = "other"
+        acc.repos.workspace.sync_main = original_sync
+        acc.accepter = target_accepter(acc, jenkins, strict=strict)  # 新引擎,通过进度存储读回快照
+        with pytest.raises(AcceptFailed, match="恢复原 Jenkins 地址"):
+            await acc.accept("第二次")
+        assert requests == [] and acc.repos.origin_main() == origin_before
+
+        settings.jenkins_url = "https://OLD.example.com:443/ci/"
+        result = await acc.accepter.accept(acc.defect, acc._on_progress, "第二次", expected_job="different")
+
+    assert result.ota == "42" and result.commit == acc.repos.origin_main()
+    precheck = [("GET", "/ci/job/folder/job/ota/api/json")] if strict else []
+    assert [(r.method, r.url.path) for r in requests] == [
+        *precheck,
+        ("POST", "/ci/job/folder/job/ota/buildWithParameters"),
+        ("GET", "/ci/queue/item/7/api/json"),
+        ("GET", "/ci/job/folder/job/ota/12/api/json"),
+    ]
+    assert all(r.url.host == "old.example.com" for r in requests)
+    trigger = next(r for r in requests if r.method == "POST")
+    assert trigger.content == f"OLD_COMMIT={result.commit}".encode()
+    assert all(
+        r.headers["Authorization"] == "Basic " + base64.b64encode(b"new-bot:new-secret").decode() for r in requests
+    )
+    assert run(acc.repos.clone, "log", "origin/main", "-1", "--format=%s") == "[第一次][BUG-1]BUG-1"
+
+
+async def test_push_guard_runs_before_marking_push_as_started_and_not_after_success(acc):
+    attempts = []
+    origin_before = acc.repos.origin_main()
+
+    async def guard(defect_id):
+        attempts.append(defect_id)
+        assert acc.progress.get(defect_id).done == 3
+        assert acc.progress.get(defect_id).running is None
+        if len(attempts) == 1:
+            raise RuntimeError("当前发布目标不一致")
+
+    acc.accepter = GraphAccepter(
+        workspace=acc.repos.workspace, jenkins=acc.jenkins, feishu=acc.feishu, progress=acc.progress, before_push=guard
+    )
+    with pytest.raises(AcceptFailed, match="当前发布目标不一致") as failed:
+        await acc.accept()
+    assert failed.value.step == 3 and acc.repos.origin_main() == origin_before
+    assert acc.progress.get("BUG-1").running is None
+    await acc.accept()
+    await acc.accept()  # 进度尚未清除,所有步骤都已完成
+    assert attempts == ["BUG-1", "BUG-1"]
+
+
+async def test_restart_after_build_skips_jenkins_even_without_a_frozen_target(acc):
+    def refuse(project):
+        pytest.fail("OTA 打包已经完成,不应预检 Jenkins")
+
+    acc.jenkins.check_project = refuse
+    acc.accepter = target_accepter(acc, acc.jenkins)
+    acc.progress.save("BUG-1", AcceptRecord(done=5, pushed_commit="abc", ota="42"))
+    result = await acc.accept()
+
+    assert (result.commit, result.ota) == ("abc", "42")
+    assert acc.jenkins.builds == []
+    assert acc.feishu.resolved == ["BUG-1"] and acc.feishu.comments == [("BUG-1", "#42")]
 
 
 @pytest.mark.parametrize("failing", ["fetch", "push", "build_ota", "mark_resolved", "comment"])

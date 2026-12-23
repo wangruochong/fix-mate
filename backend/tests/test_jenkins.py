@@ -174,6 +174,38 @@ class TestProjectResolution:
             await client.build_ota("android", "abc")
         assert server.requests == []
 
+    @pytest.mark.parametrize(
+        "url",
+        ["https://bot:secret@ci.example.com", "https://ci.example.com?token=secret", "https://ci.example.com/#secret"],
+    )
+    def test_resolving_a_target_rejects_addresses_that_may_contain_credentials(self, url):
+        client = JenkinsClient(
+            settings=lambda: settings(ANDROID).model_copy(update={"jenkins_url": url}),
+            token=lambda: pytest.fail("解析目标时不应读取认证"),
+        )
+        with pytest.raises(JenkinsError, match="地址不能包含") as failed:
+            client.resolve_target("android")
+        assert "secret" not in str(failed.value)
+
+    @pytest.mark.parametrize("current_url", ["https://new.example.com", f"{BASE}/other", ""])
+    async def test_snapshots_with_a_different_current_address_never_read_auth_or_send_requests(self, current_url):
+        server = FakeJenkinsServer({})
+        current = settings(ANDROID)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(server)) as http:
+            client = JenkinsClient(
+                settings=lambda: current, token=lambda: pytest.fail("地址不一致时不能读取认证"), client=http
+            )
+            target = client.resolve_target("android")
+            current = current.model_copy(update={"jenkins_url": current_url})
+
+            with pytest.raises(JenkinsError, match="恢复原 Jenkins 地址"):
+                await client.check_target(target, verify_job=True)
+            with pytest.raises(JenkinsError, match="恢复原 Jenkins 地址"):
+                await client.check_target(target, verify_job=False)
+            with pytest.raises(JenkinsError, match="恢复原 Jenkins 地址"):
+                await client.build_target(target, "abc1234")
+        assert server.requests == []
+
     @pytest.mark.parametrize("user,token", [("bot", None), ("", "t")])
     async def test_only_one_of_user_and_token_is_reported_before_anything_is_sent(self, user, token):
         server = FakeJenkinsServer({})
@@ -215,6 +247,36 @@ class TestFailures:
         routes["GET /job/android-ota/12/api/json"] = httpx.Response(200, json={"building": False, "result": "FAILURE"})
         with pytest.raises(JenkinsError, match=r"结果:FAILURE.*/job/android-ota/12"):
             await make(FakeJenkinsServer(routes)).build_ota("android", "abc")
+
+    @pytest.mark.parametrize("mode", ["ota-push", "unrelated", "redirect", "too-large"])
+    async def test_only_a_recognized_failure_in_this_build_is_exposed(self, mode):
+        routes = success_routes()
+        routes["GET /job/android-ota/12/api/json"] = httpx.Response(
+            200, json={"building": False, "result": "FAILURE", "url": "https://other.example/log"}
+        )
+        push_log = (
+            b"+ rake 'ota:enable[game,beta,12]'\n"
+            b"+ rake ota:git_push\n"
+            b"To https://bot:private@example.com/repo\n"
+            b" ! [rejected] beta -> beta (fetch first)\n"
+            b"Tasks: TOP => ota:git_push\nFinished: FAILURE\n"
+        )
+        routes["GET /job/android-ota/12/consoleText"] = {
+            "ota-push": httpx.Response(200, content=b"file\n" * 20000 + push_log),
+            "unrelated": httpx.Response(200, content=push_log.replace(b"+ rake ota:git_push", b"+ rake other")),
+            "redirect": httpx.Response(302, headers={"Location": "https://other.example/log"}),
+            "too-large": httpx.Response(200, content=b"file\n" * 500000 + push_log),
+        }[mode]
+        server = FakeJenkinsServer(routes)
+        with pytest.raises(JenkinsError) as error:
+            await make(server).build_ota("android", "abc")
+        message = str(error.value)
+        assert "OTA 可能已启用" in message and f"{BASE}/job/android-ota/12/console" in message
+        assert ("回推 OTA 版本提交时被拒绝" in message) is (mode == "ota-push")
+        assert ("fetch first" in message) is (mode == "ota-push")
+        assert "private" not in message and "other.example" not in message
+        assert all(r.url.host == "ci.example.com" for r in server.requests)
+        assert server.paths().count("POST /job/android-ota/buildWithParameters") == 1
 
     async def test_a_successful_build_without_a_display_name_has_no_version(self):
         routes = success_routes()

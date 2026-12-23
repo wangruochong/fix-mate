@@ -270,6 +270,25 @@ async def test_pick_app_returns_the_chosen_path_or_null_when_cancelled(real_clie
     assert (await client.post("/api/setup/pick-app")).json()["path"] is None
 
 
+async def test_pick_project_directory_does_not_save_settings(real_client, monkeypatch, tmp_path):
+    chosen = tmp_path / "项目 目录"
+    chosen.mkdir()
+    before = (await real_client.get("/api/setup")).json()["settings"]
+
+    async def fake_pick():
+        return str(chosen)
+
+    monkeypatch.setattr(routes, "pick_project_dir", fake_pick)
+    assert (await real_client.post("/api/setup/pick-project-dir")).json() == {"path": str(chosen)}
+    assert (await real_client.get("/api/setup")).json()["settings"] == before
+
+    async def cancelled():
+        return None
+
+    monkeypatch.setattr(routes, "pick_project_dir", cancelled)
+    assert (await real_client.post("/api/setup/pick-project-dir")).json() == {"path": None}
+
+
 async def test_app_icon_is_404_when_nothing_usable_is_set(client):
     assert (await client.get("/api/setup/app-icon", params={"which": "diff"})).status_code == 404  # 还没有设置
     assert (await client.get("/api/setup/app-icon", params={"which": "editor"})).status_code == 404

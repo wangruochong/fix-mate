@@ -114,6 +114,24 @@ async def test_a_missing_open_command_is_reported():
         await o.open("BUG-1")
 
 
+class TestPickProjectDirectory:
+    @pytest.mark.parametrize(("output", "path"), [("/tmp/项目 目录/\n", "/tmp/项目 目录"), ("/\n", "/")])
+    async def test_uses_the_fixed_system_folder_picker(self, output, path):
+        from fix_mate.adapters.desktop_picker import pick_project_dir
+
+        runner = FakeRun(CommandResult(0, output, ""))
+        assert await pick_project_dir(runner=runner, platform="darwin") == path
+        assert runner.calls == [[
+            "osascript", "-e", 'POSIX path of (choose folder with prompt "请选择你日常开发用的 Git 项目根目录")',
+        ]]  # fmt: skip
+
+    async def test_cancelling_the_picker_is_not_an_error(self):
+        from fix_mate.adapters.desktop_picker import pick_project_dir
+
+        runner = FakeRun(CommandResult(1, "", "execution error: User canceled. (-128)"))
+        assert await pick_project_dir(runner=runner, platform="darwin") is None
+
+
 class TestPickApp:
     """让用户在 macOS 的选择窗口里选应用。测试里用假的运行器,不会真的弹出窗口。"""
 

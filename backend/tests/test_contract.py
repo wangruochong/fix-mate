@@ -12,7 +12,7 @@ import pytest
 from fix_mate.domain import models as m
 from fix_mate.domain import stats as st
 from fix_mate.domain.claude_catalog import ClaudeChoice, ClaudeOptions
-from fix_mate.domain.settings import AppSettings, Checks, SetupState, WorkspaceState
+from fix_mate.domain.settings import AppSettings, Checks, GitProject, ProjectWorkspaceState, SetupState, WorkspaceState
 
 TYPES_DIR = Path(__file__).parents[2] / "web" / "src" / "types"
 
@@ -91,6 +91,8 @@ INTERFACES = [
     ("list.ts", "DefectList", m.DefectList),
     ("events.ts", "AppNotification", m.AppNotification),
     ("settings.ts", "AppSettings", AppSettings),
+    ("settings.ts", "GitProject", GitProject),
+    ("settings.ts", "ProjectWorkspaceState", ProjectWorkspaceState),
     ("settings.ts", "WorkspaceState", WorkspaceState),
     ("settings.ts", "Checks", Checks),
     ("settings.ts", "ClaudeChoice", ClaudeChoice),
