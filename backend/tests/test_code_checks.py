@@ -94,6 +94,17 @@ async def test_changed_coffee_files_are_syntax_checked_including_new_untracked_o
     assert compiled == ["client/New.coffee"]  # 只检查 coffee 文件
 
 
+async def test_temporary_coffee_files_are_not_checked(workdir, tmp_path):
+    path, base = workdir
+    write(path, ".fixmate-scratch/check.coffee", "temporary\n")
+    write(path, ".fixmate-scratch/unstaged.coffee", "temporary\n")
+    write(path, "tests/check.coffee", "a = 1\n")
+    run(path, "add", "--", ".fixmate-scratch/check.coffee")
+    fakes = Fakes()
+    await checker(tmp_path, fakes).check(path, base)
+    assert [c[-1] for c in fakes.calls if c[0].endswith("coffee")] == ["tests/check.coffee"]
+
+
 async def test_a_syntax_error_is_reported_as_a_failure_with_the_compiler_message(workdir, tmp_path):
     path, base = workdir
     write(path, "client/Bad.coffee", "x = (\n")

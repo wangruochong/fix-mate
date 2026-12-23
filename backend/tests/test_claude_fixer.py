@@ -219,6 +219,20 @@ class TestAssessVerdicts:
 
 
 class TestFix:
+    @pytest.mark.parametrize(
+        ("session_id", "extra"),
+        [(None, {}), ("s-1", {}), ("s-1", {"problems": "语法错误"}), ("s-1", {"recheck": "核对修复"})],
+        ids=["new", "resume", "correct", "recheck"],
+    )
+    async def test_temporary_test_rules_apply_to_each_fix_prompt(self, tmp_path, session_id, extra):
+        fixer, clients, _ = fixer_with([result(structured={"summary": ["改了"], "conclusion": "好了"})])
+        await fixer.fix(
+            DEFECT, tmp_path, session_id=session_id, on_session=lambda _: None, interrupt=asyncio.Event(), **extra
+        )
+        prompt = clients[0].prompts[0]
+        assert "不默认新增测试文件" in prompt and "`.fixmate-scratch/`" in prompt
+        assert "如果项目里已有测试目录,为这次修复补充对应的测试" not in prompt
+
     async def test_returns_the_report_with_structured_rich_text(self, tmp_path):
         data = {"summary": ["修改了 `LoginView`", "补充测试"], "conclusion": "根因是 **回调** 没跳转"}
         fixer, clients, _ = fixer_with([assistant("sess-9"), result(structured=data, session="sess-9")])
