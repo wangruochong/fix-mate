@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -43,8 +44,11 @@ async def run(args: list[str], *, cwd: Path | None = None, timeout: float = 30) 
         raise CommandNotFound(args[0]) from e
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout)
-    except TimeoutError as e:
-        proc.kill()
-        await proc.wait()
-        raise CommandTimeout(" ".join(args[:3])) from e
+    except (TimeoutError, asyncio.CancelledError) as e:
+        with suppress(ProcessLookupError):
+            proc.kill()
+        await proc.communicate()
+        if isinstance(e, TimeoutError):
+            raise CommandTimeout(" ".join(args[:3])) from e
+        raise
     return CommandResult(proc.returncode or 0, out.decode(errors="replace"), err.decode(errors="replace"))

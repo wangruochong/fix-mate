@@ -44,3 +44,26 @@ export async function upload<T>(path: string, form: FormData): Promise<T> {
 /** 补充信息里的图片地址 */
 export const noteImageUrl = (defectId: string, noteId: string, name: string) =>
   `${BASE_URL}/api/defects/${defectId}/notes/${noteId}/images/${encodeURIComponent(name)}`
+
+export interface DescriptionImages {
+  text?: string
+  images: { id: string; label: string }[]
+  omitted?: number
+  unavailable?: boolean
+}
+
+async function fetchDescriptionImage(defectId: string, imageId: string | undefined, signal: AbortSignal) {
+  const suffix = imageId ? `/${encodeURIComponent(imageId)}` : ''
+  const res = await fetch(`/api/defects/${encodeURIComponent(defectId)}/description-images${suffix}`, {
+    signal,
+    headers: { 'X-FixMate-Preview': '1' },
+  })
+  if (!res.ok) throw new ApiError(res.status, '截图暂时不可用')
+  return res
+}
+
+export const getDescriptionImages = (defectId: string, signal: AbortSignal): Promise<DescriptionImages> =>
+  fetchDescriptionImage(defectId, undefined, signal).then((res) => res.json())
+
+export const getDescriptionImage = (defectId: string, imageId: string, signal: AbortSignal): Promise<Blob> =>
+  fetchDescriptionImage(defectId, imageId, signal).then((res) => res.blob())

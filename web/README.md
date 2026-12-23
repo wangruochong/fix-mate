@@ -60,6 +60,7 @@ e2e/         端到端测试(Playwright):smoke、accept-failure 连演示模式�
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/defects` `/api/defects/:id` | 缺陷列表(没处理完的已按处理顺序排好)、详情 |
+| GET | `/api/defects/:id/description-images[/:imageId]` | 缺陷描述截图清单和单图，限本机同源预览请求；图片使用清单发放的短时 ID，不接收飞书 URL |
 | GET | `/api/lists` | 清单列表 |
 | POST | `/api/lists` | 新建清单 `{name, defectIds}`,返回 `{id}` |
 | PATCH / DELETE | `/api/lists/:id` | 编辑、删除清单(删除不影响缺陷和它们的置顶) |

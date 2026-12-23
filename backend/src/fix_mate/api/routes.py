@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from pydantic import BaseModel, Field
 
 from fix_mate.adapters.desktop_picker import pick_project_dir
+from fix_mate.adapters.feishu import FeishuError
 from fix_mate.adapters.review import app_icon_png, is_known_app, pick_app
 from fix_mate.domain.models import ApiModel, Priority, RejectCategory, UserPassCategory
 from fix_mate.domain.settings import AppSettings, CheckResult, SetupState
@@ -20,7 +21,7 @@ from fix_mate.runtime import Runtime
 from fix_mate.services.attachments import MAX_IMAGE_BYTES, MAX_REQUEST_BYTES, media_type_of
 from fix_mate.services.commands import Commands
 from fix_mate.services.devtools import DevTools
-from fix_mate.services.errors import DomainError, InvalidInput
+from fix_mate.services.errors import DomainError, InvalidInput, NotFound
 from fix_mate.services.events import EventBus
 
 
@@ -167,6 +168,48 @@ async def get_defect(defect_id: str, commands: CommandsDep):
 async def defect_comments(defect_id: str, commands: CommandsDep):
     """缺陷在飞书评论区里的评论,实时读取。"""
     return [c.to_json() for c in await commands.comments(defect_id)]
+
+
+_DESCRIPTION_IMAGE_HEADERS = {"Cache-Control": "private, no-store", "Cross-Origin-Resource-Policy": "same-origin"}
+
+
+def _check_description_image_request(request: Request) -> None:
+    # 普通跨站 <img> 可能没有 Origin。预览只能由本机页面用自定义头发起,不接收浏览器跨站请求。
+    site = request.headers.get("sec-fetch-site")
+    if request.headers.get("x-fixmate-preview") != "1" or site not in (None, "same-origin"):
+        raise NotFound("图片预览不可用")
+
+
+@router.get("/defects/{defect_id}/description-images")
+async def description_images(defect_id: str, request: Request, runtime: RuntimeDep, commands: CommandsDep):
+    _check_description_image_request(request)
+    defect = commands.defect(defect_id)
+    try:
+        data = await runtime.description_images.manifest(
+            defect_id, defect.description, space=runtime.description_image_space(defect_id)
+        )
+    except FeishuError:
+        return JSONResponse({"images": [], "unavailable": True}, headers=_DESCRIPTION_IMAGE_HEADERS)
+    return JSONResponse(data, headers=_DESCRIPTION_IMAGE_HEADERS)
+
+
+@router.get("/defects/{defect_id}/description-images/{image_id}")
+async def description_image(
+    defect_id: str, image_id: str, request: Request, runtime: RuntimeDep, commands: CommandsDep
+):
+    _check_description_image_request(request)
+    commands.defect(defect_id)
+    try:
+        path = await runtime.description_images.image(
+            defect_id, image_id, space=runtime.description_image_space(defect_id)
+        )
+    except FeishuError as e:
+        raise NotFound("截图暂时无法读取,可在飞书查看。") from e
+    return FileResponse(
+        path,
+        media_type=media_type_of(path.name),
+        headers={**_DESCRIPTION_IMAGE_HEADERS, "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.get("/lists")

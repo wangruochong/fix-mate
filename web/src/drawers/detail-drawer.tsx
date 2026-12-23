@@ -111,7 +111,7 @@ export function DetailDrawer() {
                 <CardTitle icon={MessageSquare} sub="来自飞书">
                   缺陷描述
                 </CardTitle>
-                <DefectDescription description={defect.description} />
+                <DefectDescription key={defect.id} defectId={defect.id} description={defect.description} openUrl={openUrl} />
                 {sourceMediaText(defect.sourceMedia) && (
                   <p className="mt-2 text-xs text-faint" data-testid="source-media">
                     {sourceMediaText(defect.sourceMedia)}

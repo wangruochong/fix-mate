@@ -29,6 +29,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
+from weakref import WeakValueDictionary
 
 from fix_mate.adapters.shell import CommandNotFound, CommandResult, CommandTimeout, run
 from fix_mate.domain.models import Defect, DefectComment
@@ -132,6 +133,8 @@ class FeishuProject:
     ):
         #: 飞书里的图片下载到这里(`<目录>/<缺陷编号>/…`)。没有就不下载图片(只记名字和张数)
         self._media_dir = media_dir
+        self._media_locks: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionary()
+        self._media_downloads = asyncio.Semaphore(3)
         #: 空间名或 key,每次读取最新的设置
         self._space = space
         #: 已配置的项目名(Jenkins 项目的标识)。需求名称里出现其中之一,就认为缺陷属于它
@@ -570,6 +573,28 @@ class FeishuProject:
                 images.append(MediaImage(label, path))
         return SourceMedia(tuple(images), tuple(videos), tuple(others), failed, skipped)
 
+    async def description_image_scope(self) -> tuple[str, str, str]:
+        """预览绑定当前空间和真实登录身份,不使用轮询缓存的用户。"""
+        space = self._space().strip()
+        project = await self._resolve_space()
+        account = await self._call(["user", "me"], timeout=15)
+        key = account.get("user_key") if isinstance(account, dict) else None
+        if not isinstance(key, str) or not key or self._space().strip() != space:
+            raise FeishuError("无法确认当前飞书登录身份或空间。")
+        return space, project, key
+
+    async def description_for_preview(self, scope: tuple[str, str, str], defect_id: str) -> str:
+        _, project, _ = scope
+        work_item = _feishu_id(defect_id)
+        # 描述字段查询同时确认当前账号能访问工单;不读评论、不跑模型。
+        return await self._description(project, work_item, await self._meta_for(project))
+
+    async def read_description_image(self, scope: tuple[str, str, str], defect_id: str, url: str) -> Path | None:
+        if not media.description_download_url(url):
+            return None
+        path = await self._download_image(scope[1], _feishu_id(defect_id), defect_id, url)
+        return path if self._space().strip() == scope[0] else None
+
     async def _description(self, project: str, work_item: str, meta: _Meta) -> str:
         """描述的 markdown 原文。取不到(字段没有、空)就是空字符串。"""
         key = meta.fields.get("description", "description")
@@ -598,28 +623,42 @@ class FeishuProject:
                 found.append((str(item["key"]), str(item["label"])))
         return found
 
-    async def _download_image(self, project: str, work_item: str, defect_id: str, url: str) -> Path | None:
-        """下载一张图片到缓存,返回路径;失败(下载出错、不是合格图片、太大)返回 None,不抛出。"""
-        if self._media_dir is None or not media.allowed_url(url):
+    def _media_folder(self, defect_id: str) -> Path | None:
+        if self._media_dir is None or not re.fullmatch(r"BUG-[0-9]+", defect_id):
             return None
         folder = self._media_dir / defect_id
+        if self._media_dir.is_symlink() or folder.is_symlink():
+            return None
+        return folder
+
+    async def _download_image(self, project: str, work_item: str, defect_id: str, url: str) -> Path | None:
+        """下载一张图片到缓存,返回路径;失败(下载出错、不是合格图片、太大)返回 None,不抛出。"""
+        if not media.allowed_url(url) or (folder := self._media_folder(defect_id)) is None:
+            return None
         key = media.url_key(url)
+        lock = self._media_locks.setdefault((defect_id, key), asyncio.Lock())
+        async with lock:
+            return await self._cache_image(project, work_item, folder, key, url)
+
+    async def _cache_image(self, project: str, work_item: str, folder: Path, key: str, url: str) -> Path | None:
+        tmp = media.temp_path(folder, key)
         try:
-            folder.mkdir(parents=True, exist_ok=True)
             if (hit := media.cached_image(folder, key)) is not None:
                 return hit
-            tmp = media.temp_path(folder, key)
+            folder.mkdir(parents=True, exist_ok=True)
             tmp.unlink(missing_ok=True)
             args = ["attachment", "+download", url, "--project-key", project, "--work-item-id", work_item]
-            await self._call([*args, "--output", str(tmp)], timeout=media.DOWNLOAD_TIMEOUT)
+            async with self._media_downloads:
+                await self._call([*args, "--output", str(tmp)], timeout=media.DOWNLOAD_TIMEOUT)
             if (path := media.finish_download(folder, key)) is None:
-                log.warning("%s 的一张飞书图片下载后不是合格的图片(类型不对或超过大小上限),已丢弃", defect_id)
+                log.warning("%s 的一张飞书图片不是合格的图片(类型不对或超过大小上限),已丢弃", folder.name)
             return path
-        except (FeishuError, OSError) as e:
-            log.warning("下载 %s 的飞书图片失败:%s", defect_id, e)
-            with contextlib.suppress(OSError):
-                media.temp_path(folder, key).unlink(missing_ok=True)
+        except (FeishuError, OSError):
+            log.warning("下载 %s 的飞书图片失败", folder.name)
             return None
+        finally:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
 
     async def _download_attachment(
         self, project: str, work_item: str, defect_id: str, url: str
@@ -629,34 +668,42 @@ class FeishuProject:
         返回:图片 → 缓存路径;视频或其它 → (video 或 other, 文件名),文件不留(太大,AI 也看不了),
         但记一个小标记文件,下次不用再下载一遍;失败(下载出错、命令不可用)→ None。
         """
-        if self._media_dir is None or not media.allowed_url(url):
+        if not media.allowed_url(url) or (folder := self._media_folder(defect_id)) is None:
             return None
-        folder = self._media_dir / defect_id
         key = media.url_key(url)
+        lock = self._media_locks.setdefault((defect_id, key), asyncio.Lock())
+        async with lock:
+            return await self._cache_attachment(project, work_item, folder, key, url)
+
+    async def _cache_attachment(
+        self, project: str, work_item: str, folder: Path, key: str, url: str
+    ) -> Path | tuple[str, str] | None:
+        tmp = media.temp_path(folder, key)
         try:
             folder.mkdir(parents=True, exist_ok=True)
             if (hit := media.cached_image(folder, key)) is not None:
                 return hit
             if (known := media.read_marker(folder, key)) is not None:
                 return known
-            tmp = media.temp_path(folder, key)
             tmp.unlink(missing_ok=True)
             args = ["attachment", "+download", url, "--project-key", project, "--work-item-id", work_item]
-            result = await self._call([*args, "--output", str(tmp)], timeout=media.DOWNLOAD_TIMEOUT)
+            async with self._media_downloads:
+                result = await self._call([*args, "--output", str(tmp)], timeout=media.DOWNLOAD_TIMEOUT)
             name = str(result.get("name") or "") if isinstance(result, dict) else ""
             if (path := media.finish_download(folder, key)) is not None:
                 return path
             kind = media.classify(name)
             if kind == "image":  # 名字说是图片,但文件头不对或太大:当失败算,不当成视频
-                log.warning("%s 的一个评论附件(%s)不是合格的图片(类型不对或超过大小上限),已丢弃", defect_id, name)
+                log.warning("%s 的一个评论附件不是合格的图片(类型不对或超过大小上限),已丢弃", folder.name)
                 return None
             media.write_marker(folder, key, kind, name or "未知文件")
             return (kind, name or "未知文件")
-        except (FeishuError, OSError) as e:
-            log.warning("下载 %s 的评论附件失败:%s", defect_id, e)
-            with contextlib.suppress(OSError):
-                media.temp_path(folder, key).unlink(missing_ok=True)
+        except (FeishuError, OSError):
+            log.warning("下载 %s 的评论附件失败", folder.name)
             return None
+        finally:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
 
     # ------------------------------------------------------------ 回写
 

@@ -45,6 +45,7 @@ from fix_mate.seed import seed_creators
 from fix_mate.services.asker import Asker
 from fix_mate.services.attachments import AttachmentStore
 from fix_mate.services.commands import Commands
+from fix_mate.services.description_images import DescriptionImages
 from fix_mate.services.devtools import DevTools
 from fix_mate.services.errors import DomainError
 from fix_mate.services.events import EventBus
@@ -174,6 +175,7 @@ class Runtime:
         self._fake_fixer: FakeCodeFixer | None = None
         self.dev_fakes = DevFakes(self._dev_jenkins, self._dev_feishu, repo)
         self.feishu = self._new_feishu()
+        self.description_images = DescriptionImages(None if startup.dev else self.feishu)
 
         self._secrets = self._overrides.secrets or (MemorySecrets() if startup.dev else KeychainSecrets())
         self.setup = SetupService(
@@ -609,6 +611,10 @@ class Runtime:
         if self.engine is None:
             raise ServiceNotReady("请先完成首次设置(或者设置正在应用中,请稍后重试)。")
         return self.engine.commands
+
+    def description_image_space(self, defect_id: str) -> str | None:
+        target = self._repo.get_work_target(defect_id)
+        return target.feishu_space if target is not None else None
 
     @property
     def is_dev(self) -> bool:

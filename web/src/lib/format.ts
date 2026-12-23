@@ -16,12 +16,12 @@ export function feishuDefectUrl(feishuUrl: string, defectId: string): string | n
 
 /**
  * 飞书缺陷里的图片和视频的一行说明(缺陷描述下面)。没有图片、视频,也没有失败、超限的就返回 null(什么都不显示)。
- * 图片 AI 已经看过;视频 AI 看不了,提醒处理人需要时在「补充信息」里写几句。
+ * 图片已获取,不代表 AI 逐张看过;视频 AI 看不了,提醒处理人需要时在「补充信息」里写几句。
  */
 export function sourceMediaText(info: SourceMediaInfo | undefined): string | null {
   if (!info) return null
   const found: string[] = []
-  if (info.images > 0) found.push(`${info.images} 张图片(AI 已读取)`)
+  if (info.images > 0) found.push(`${info.images} 张图片(已获取，供 AI 参考)`)
   if (info.videos.length > 0) {
     found.push(`${info.videos.length} 个视频 ${info.videos.join('、')}(AI 无法查看,需要时请在「补充信息」里写几句)`)
   }

@@ -91,17 +91,17 @@ describe('飞书里的图片和视频的说明', () => {
     expect(sourceMediaText(none)).toBeNull()
     expect(sourceMediaText({ ...none, others: ['a.zip'] })).toBeNull()
   })
-  it('图片:AI 已读取', () => {
-    expect(sourceMediaText({ ...none, images: 3 })).toBe('飞书里有 3 张图片(AI 已读取)')
+  it('图片:已获取，供 AI 参考', () => {
+    expect(sourceMediaText({ ...none, images: 3 })).toBe('飞书里有 3 张图片(已获取，供 AI 参考)')
   })
   it('视频:点名,并提醒在补充信息里写几句', () => {
     expect(sourceMediaText({ ...none, images: 3, videos: ['IMG_8460.MP4'] })).toBe(
-      '飞书里有 3 张图片(AI 已读取)、1 个视频 IMG_8460.MP4(AI 无法查看,需要时请在「补充信息」里写几句)',
+      '飞书里有 3 张图片(已获取，供 AI 参考)、1 个视频 IMG_8460.MP4(AI 无法查看,需要时请在「补充信息」里写几句)',
     )
   })
   it('下载失败和超限各补一句,为 0 的部分省略', () => {
     expect(sourceMediaText({ ...none, images: 1, failed: 2, skipped: 4 })).toBe(
-      '飞书里有 1 张图片(AI 已读取)。2 张下载失败。已有 4 张超出数量上限未读取',
+      '飞书里有 1 张图片(已获取，供 AI 参考)。2 张下载失败。已有 4 张超出数量上限未读取',
     )
     expect(sourceMediaText({ ...none, failed: 2 })).toBe('飞书里的图片:2 张下载失败')
   })

@@ -1046,7 +1046,7 @@ test('补充信息:⌘/Ctrl+Enter 提交', async ({ page }) => {
   await expect(page.getByText('快捷键提交')).toBeVisible()
 })
 
-test('补充信息:选择图片添加,缩略图能加载(不是 404),点击放大,Esc 只关预览', async ({ page }) => {
+test('补充信息:图片能加载,放大时有遮罩和关闭按钮', async ({ page }) => {
   await row(page, '登录页点击「忘记密码」无响应').click()
   await page.getByTestId('note-file-input').setInputFiles(pngFile())
   await expect(page.getByRole('img', { name: 'shot.png' })).toBeVisible() // 待添加的缩略图
@@ -1057,7 +1057,22 @@ test('补充信息:选择图片添加,缩略图能加载(不是 404),点击放�
   await expect(thumb).toBeVisible()
   await thumb.click()
   const preview = page.getByRole('dialog', { name: '图片预览' })
+  const overlay = page.locator('[data-slot="dialog-overlay"]')
   await expect(preview).toBeVisible()
+  await expect(overlay).toBeVisible()
+  await expect(overlay).toHaveClass(/\bbg-black\/60\b/)
+  await expect(overlay).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  const close = preview.getByRole('button', { name: '关闭预览' })
+  await expect(close).toBeVisible()
+  await expect(close).toHaveText('')
+  await close.click()
+  await expect(preview).toHaveCount(0)
+
+  await thumb.click()
+  await overlay.click({ position: { x: 20, y: 20 } })
+  await expect(preview).toHaveCount(0)
+
+  await thumb.click()
   await page.keyboard.press('Escape')
   await expect(preview).toHaveCount(0)
   await expect(page.getByRole('heading', { name: '登录页点击「忘记密码」无响应' })).toBeVisible() // 详情还开着
@@ -1200,7 +1215,7 @@ test('飞书里的图片:AI 处理时读到,描述下面一行说明图片已读
   await expect(row(page, defect.title)).toContainText('待审核', { timeout: 30_000 })
   await row(page, defect.title).click()
   await expect(page.getByTestId('source-media')).toHaveText(
-    '飞书里有 3 张图片(AI 已读取)、1 个视频 演示视频1.mp4(AI 无法查看,需要时请在「补充信息」里写几句)',
+    '飞书里有 3 张图片(已获取，供 AI 参考)、1 个视频 演示视频1.mp4(AI 无法查看,需要时请在「补充信息」里写几句)',
   )
 })
 
@@ -1251,6 +1266,50 @@ test('缺陷描述把飞书表格显示成表格,保留正文且不会请求表�
   await expect(content.getByText('版本号：226619')).toBeVisible()
   await expect(content.locator('script, iframe, img, a, [style], [src], [href]')).toHaveCount(0)
   expect(requests).toEqual([])
+})
+
+test('缺陷详情懒加载描述截图，支持原位、末尾、放大和失败占位', async ({ page }) => {
+  const id = 'BUG-2481'
+  const base = `/api/defects/${id}/description-images`
+  const keys = ['a'.repeat(32), 'b'.repeat(32), 'c'.repeat(32)]
+  const requestPaths: string[] = []
+  const external: string[] = []
+  await page.route('https://description-fixture.invalid/**', (route) => {
+    external.push(route.request().url())
+    return route.abort()
+  })
+  await page.route(`**${base}**`, async (route) => {
+    const path = new URL(route.request().url()).pathname
+    requestPaths.push(path)
+    expect(route.request().headers()['x-fixmate-preview']).toBe('1')
+    if (path === base) {
+      await route.fulfill({ json: {
+        text: `截图前\n<table><tr><td>步骤 [[fixmate-image:${keys[0]}]]<img src="https://description-fixture.invalid/x"></td></tr></table>\n截图后`,
+        images: keys.map((imageId, n) => ({ id: imageId, label: `描述截图 ${n + 1}` })),
+      } })
+    } else if (path.endsWith(keys[2])) {
+      await route.fulfill({ contentType: 'image/png', body: Buffer.from('invalid image') })
+    } else {
+      await route.fulfill({ contentType: 'image/png', body: Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/6X+VuwAAAAASUVORK5CYII=', 'base64',
+      ) })
+    }
+  })
+  expect(requestPaths).toEqual([])
+  await row(page, '登录页点击「忘记密码」无响应').click()
+  const content = page.getByTestId('defect-description')
+  const inline = content.getByRole('cell').getByRole('button', { name: '放大描述截图 1' })
+  await inline.scrollIntoViewIfNeeded()
+  await expect(inline.getByRole('img')).toHaveAttribute('src', /^blob:/)
+  await expect(content.getByTestId('description-images-at-end').getByRole('img', { name: '描述截图 2' })).toBeVisible()
+  await expect(content.getByText(/描述截图 3暂不可用/)).toBeVisible()
+  await inline.click()
+  await expect(page.getByRole('dialog', { name: '图片预览' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog', { name: '图片预览' })).toHaveCount(0)
+  await expect(content).toBeVisible()
+  expect(requestPaths.filter((path) => path === `${base}/${keys[0]}`)).toHaveLength(1)
+  expect(external).toEqual([])
 })
 
 test('缺陷在飞书上已不在你的待处理里:自动跳过并说明原因', async ({ page }) => {

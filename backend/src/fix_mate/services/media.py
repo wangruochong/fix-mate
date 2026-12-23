@@ -10,8 +10,10 @@
 import hashlib
 import json
 import re
+from html import unescape
+from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from fix_mate.services.attachments import sniff_image
 
@@ -28,6 +30,83 @@ VIDEO_EXTS = frozenset({"mp4", "mov", "avi", "mkv", "webm", "m4v"})
 #: markdown 里的图片:`![说明](链接)`,链接后面常跟着 `<!-- image:{...} -->` 注释(不影响匹配)
 _MD_IMAGE = re.compile(r"!\[[^\]]*\]\(\s*(https?://[^)\s]+)\s*\)")
 _CACHE_EXTS = ("png", "jpg", "gif", "webp")
+_DOWNLOAD_PATH = re.compile(r"/goapi/v5/platform/file/stream/download/[A-Za-z0-9_~+=.-]+")
+_IMAGE_COMMENT = re.compile(r"[ \t]*<!--[ \t]*image:[^\r\n]*?-->")
+_LITERAL_TAGS = {"script", "style", "iframe", "object", "embed", "template", "noscript", "svg", "math", "pre", "code"}
+_FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+_INLINE_CODE = re.compile(r"(`+)[^\n]*?\1")
+
+
+def description_download_url(url: str) -> bool:
+    """浏览器预览只认可真实飞书文件下载端点,不把任意飞书链接当图片下载。"""
+    if len(url) > 2048 or any(c.isspace() or ord(c) < 32 for c in url) or not allowed_url(url):
+        return False
+    parts = urlsplit(url)
+    path = unquote(parts.path)
+    return bool(
+        parts.netloc.lower() in {ALLOWED_HOST, f"{ALLOWED_HOST}:443"}
+        and not parts.fragment and _DOWNLOAD_PATH.fullmatch(path) and path.rsplit("/", 1)[-1] not in {".", ".."}
+    )  # fmt: skip
+
+
+class _DescriptionImages(HTMLParser):
+    def __init__(self, source: str):
+        super().__init__(convert_charrefs=False)
+        self.source = source
+        self.lines = [0, *(m.end() for m in re.finditer("\n", source))]
+        self.literal: list[str] = []
+        self.refs: list[tuple[int, int, str]] = []
+
+    def _offset(self) -> int:
+        line, col = self.getpos()
+        return self.lines[line - 1] + col
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in _LITERAL_TAGS:
+            self.literal.append(tag)
+        elif tag == "img" and not self.literal:
+            sources = [value for key, value in attrs if key == "src"]
+            raw = self.get_starttag_text()
+            if raw and len(sources) == 1 and sources[0] and description_download_url(sources[0]):
+                start = self._offset()
+                self.refs.append((start, start + len(raw), sources[0]))
+
+    def handle_endtag(self, tag: str) -> None:
+        if self.literal and tag == self.literal[-1]:
+            self.literal.pop()
+
+    def handle_data(self, data: str) -> None:
+        if self.literal:
+            return
+        start = self._offset()
+        for match in _MD_IMAGE.finditer(data):
+            url = unescape(match[1])
+            if not description_download_url(url):
+                continue
+            end = start + match.end()
+            if comment := _IMAGE_COMMENT.match(self.source, end):
+                end = comment.end()
+            self.refs.append((start + match.start(), end, url))
+
+
+def description_image_refs(source: str) -> list[tuple[int, int, str]]:
+    """取原文中确定的位置;注释、代码和不挂载的 HTML 节点不算描述图。"""
+    fence = ""
+    lines = []
+    for line in source.splitlines(keepends=True):
+        match = _FENCE.match(line)
+        if fence or match:
+            if match and not fence:
+                fence = match[1]
+            elif match and match[1].startswith(fence):
+                fence = ""
+            lines.append(re.sub(r"[^\r\n]", " ", line))  # 不改变原文偏移
+        else:
+            lines.append(_INLINE_CODE.sub(lambda m: " " * len(m[0]), line))
+    parser = _DescriptionImages("".join(lines))
+    parser.feed(parser.source)
+    parser.close()
+    return parser.refs
 
 
 def allowed_url(url: str) -> bool:
