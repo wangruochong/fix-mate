@@ -8,9 +8,21 @@ export interface JenkinsProject {
   commitParam: string
 }
 
+/** 一个项目的 Git 配置。同一个仓库的不同主分支可以各配一个项目。 */
+export interface GitProject {
+  /** 后端分配,新增项目时不传。 */
+  id?: string
+  /** 与飞书缺陷的项目名称匹配。 */
+  name: string
+  /** 日常开发用的项目根目录,FixMate 只读取它,支持 ~。 */
+  projectDir: string
+  mainBranch: string
+}
+
 /** 界面里可以修改的设置。密钥(如 Jenkins Token)不在这里,它们存在系统钥匙串里,只写不读。 */
 export interface AppSettings {
-  /** 用户的项目根目录(日常开发用的那份,FixMate 只读取它);必填,支持 ~ */
+  projects: GitProject[]
+  /** 单仓库字段仅用于开发演示和旧版兼容。 */
   projectDir: string
   mainBranch: string
   /** 改代码用谁:claude 是真正的 Claude Code(会花钱);fake 是假的,只用于开发 */
@@ -78,6 +90,13 @@ export interface WorkspaceState {
   warning: string
 }
 
+export interface ProjectWorkspaceState {
+  id: string
+  name: string
+  mainBranch: string
+  workspace: WorkspaceState
+}
+
 /** 从飞书同步缺陷的状态 */
 export interface SyncStatus {
   /** 飞书是否已接入;没有接入时不会同步 */
@@ -106,6 +125,8 @@ export interface SetupState {
   ready: boolean
   mode: 'dev' | 'prod'
   checks: Checks
+  workspaces: ProjectWorkspaceState[]
+  /** 开发演示的单仓库。 */
   workspace: WorkspaceState
   settings: AppSettings
   claudeOptions: ClaudeOptions

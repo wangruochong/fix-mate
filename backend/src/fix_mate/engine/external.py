@@ -231,8 +231,8 @@ class Workspace(Protocol):
     async def save_progress(self, defect_id: str) -> None:
         """暂停前调用:把未提交的修改存成临时提交,删除工作目录,分支保留。"""
 
-    async def finish(self, defect_id: str, message: str) -> FinishedBranch:
-        """AI 改完后调用:压成单个提交,删除工作目录,分支保留。"""
+    async def finish(self, defect_id: str, message: str, *, drop_empty_tests: bool = False) -> FinishedBranch:
+        """压成单个提交,删除工作目录。生成新方案时可排除新增的空测试脚本。"""
 
     async def diff(self, base_commit: str, commit: str) -> list[FixFile]:
         """两个提交之间的改动内容。只读,不需要工作目录。"""
@@ -277,10 +277,14 @@ class Workspace(Protocol):
     async def parent(self, commit: str) -> str:
         """一个提交的父提交(修复是压成一个提交的,父提交就是基线)。"""
 
-    async def commits_touching(self, base: str, files: list[str]) -> list[tuple[str, str, str]]:
+    async def commits_touching(
+        self, base: str, files: list[str], *, tip: str | None = None
+    ) -> list[tuple[str, str, str]]:
         """基线之后 origin/main 上改过这些文件的提交:(短提交号, 标题, 文件名)。"""
 
-    async def symbol_overlap(self, base: str, identifiers: list[str]) -> list[tuple[str, str]]:
+    async def symbol_overlap(
+        self, base: str, identifiers: list[str], *, tip: str | None = None
+    ) -> list[tuple[str, str]]:
         """基线之后 origin/main 上,改动里出现了这些标识符的提交:(短提交号, 标题)。"""
 
     async def patch_id(self, commit: str) -> str:

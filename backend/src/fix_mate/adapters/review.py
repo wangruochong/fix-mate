@@ -18,6 +18,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Literal, Protocol
 
+from fix_mate.adapters.desktop_picker import choose_path
 from fix_mate.adapters.git import GitError, ReviewTarget
 from fix_mate.adapters.shell import CommandNotFound, CommandResult, CommandTimeout, run
 from fix_mate.domain.settings import AppSettings
@@ -237,19 +238,7 @@ async def pick_app(kind: AppKind = "diff", *, runner: Runner = run, platform: st
     kind 只能是白名单里的值,提示语按它从固定的表里取,脚本里不会拼进任何外部输入。
     """
     _check_kind(kind)
-    if (platform or sys.platform) != "darwin":
-        raise DomainError("目前只支持在 macOS 上选择应用。")
-    try:
-        result = await runner(["osascript", "-e", _pick_script(kind)], timeout=600)
-    except CommandNotFound as e:
-        raise DomainError("找不到 osascript,无法弹出选择窗口。") from e
-    except CommandTimeout:
-        return None
-    if not result.ok:
-        if "User canceled" in result.err or "(-128)" in result.err:  # 用户点了取消:不是错误
-            return None
-        raise DomainError(f"无法打开选择窗口:{result.err.strip()[:200]}")
-    return result.out.strip().rstrip("/") or None  # osascript 返回的路径以 / 结尾
+    return await choose_path(_pick_script(kind), kind="应用", runner=runner, platform=platform)
 
 
 # ---------------------------------------------------------------- 应用图标(设置页显示用)

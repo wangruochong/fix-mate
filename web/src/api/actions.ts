@@ -6,6 +6,7 @@ import type { PassCategory, RejectCategory } from '@/types/defect'
 import type { AppSettings, CheckResult, SetupState } from '@/types/settings'
 import { api, upload } from './client'
 import { queryClient } from './queryClient'
+import { setupQuery } from './queries'
 
 /**
  * 发出请求并刷新数据;失败时弹出错误提示(quiet 时不弹,由调用方自己就地显示原因)。
@@ -37,6 +38,40 @@ export interface ListInput {
   defectIds: string[]
 }
 
+export interface AcceptInput {
+  prefix: string
+  targetProject?: string
+  targetBranch?: string
+  targetJob?: string
+  fixCommit?: string
+}
+
+type SettingsSaveOptions = { jenkinsToken?: string; clearJenkinsToken?: boolean; quiet?: boolean }
+type SettingsPatch = Partial<AppSettings> | ((saved: AppSettings) => Partial<AppSettings>)
+
+// 多个设置项可能同时保存(例如失焦和点击「保存并准备」)。接口写整份设置,所以排队合并上一笔的结果,
+// 避免用旧的项目列表覆盖刚保存的项目,或复活刚删除的项目。
+let settingsSaved = Promise.resolve()
+function saveSettings(patch: SettingsPatch, { quiet, ...opts }: SettingsSaveOptions) {
+  const save = settingsSaved.then(async () => {
+    try {
+      const { settings } = queryClient.getQueryData(setupQuery.queryKey) ?? await queryClient.fetchQuery(setupQuery)
+      const changes = typeof patch === 'function' ? patch(settings) : patch
+      const state = await api<SetupState>('/settings', { method: 'PUT', body: JSON.stringify({ settings: { ...settings, ...changes }, ...opts }) })
+      // 别让保存开始前的状态请求在稍后返回,覆盖服务端刚分配的项目 id。
+      await queryClient.cancelQueries({ queryKey: setupQuery.queryKey })
+      queryClient.setQueryData(setupQuery.queryKey, state)
+      void queryClient.invalidateQueries()
+      return state
+    } catch (e) {
+      if (!quiet) notify.error(e instanceof Error ? e.message : '操作失败')
+      throw e
+    }
+  })
+  settingsSaved = save.then(() => {}, () => {})
+  return save
+}
+
 /** 所有会改变后端状态的操作。业务规则都在后端,这里只负责发请求。 */
 export const actions = {
   /** 置顶/取消置顶一个清单:清单里没处理完的缺陷都排到置顶区 */
@@ -51,10 +86,12 @@ export const actions = {
   resumeDefect: (id: string) => call(`/defects/${id}/resume`, 'POST', undefined, false, { id, patch: { state: 'queued', pause: undefined } }),
   /** 立即处理:暂停正在处理的缺陷,把这个缺陷放到置顶列表最前面并马上开始 */
   processNow: (id: string) => call(`/defects/${id}/process-now`),
+  /** 自动关闭时安排排队缺陷开始,不插队、不丢进度。 */
+  startManually: (id: string) => call(`/defects/${id}/start`),
   /** 置顶/取消置顶一个缺陷:置顶的缺陷追加到置顶列表末尾,优先处理 */
   pinDefect: (id: string) => call(`/defects/${id}/pin`, 'POST', undefined, false, { id, patch: { pinned: true } }),
   unpinDefect: (id: string) => call(`/defects/${id}/pin`, 'DELETE', undefined, false, { id, patch: { pinned: false } }),
-  accept: (id: string, prefix = '') => call(`/defects/${id}/accept`, 'POST', { prefix }),
+  accept: (id: string, input: AcceptInput) => call(`/defects/${id}/accept`, 'POST', input),
   /** 接受时和 main 冲突:用户在冲突现场解决并 git rebase --continue 之后点这个,FixMate 校验、更新方案,回到待审核请他重新确认 */
   conflictResolved: (id: string) => call(`/defects/${id}/conflict-resolved`),
   reject: (id: string, input: { keepChanges: boolean; category: RejectCategory; reason?: string }) => call(`/defects/${id}/reject`, 'POST', input, false, {
@@ -87,18 +124,16 @@ export const actions = {
   /** 弹出系统的选择窗口让用户选一个应用;取消时 path 为 null。known 表示是不是已知适合审核改动的工具(不是的话要问用户一句)。浏览器拿不到本机路径,所以由后端调起 */
   pickApp: (kind: AppKind = 'diff') => call<{ path: string | null; known: boolean }>('/setup/pick-app', 'POST', { kind }),
 
+  /** 选择本地 Git 项目目录,只返回路径,不保存设置。 */
+  pickProjectDir: () => api<{ path: string | null }>('/setup/pick-project-dir', { method: 'POST' }),
+
   markNotificationsRead: () => call('/notifications/read'),
 
   /** 保存设置。jenkinsToken 为空表示不改;它会写进系统钥匙串,不会出现在任何返回里 */
-  saveSettings: (
-    settings: AppSettings,
-    opts: { jenkinsToken?: string; clearJenkinsToken?: boolean; quiet?: boolean } = {},
-  ) => {
-    const { quiet, ...rest } = opts
-    return call<SetupState>('/settings', 'PUT', { settings, ...rest }, quiet)
-  },
-  /** 重新准备专属工作仓库(失败后重试,或想重新整理时)。在后台进行,进度通过状态里的 workspace 看 */
-  prepareWorkspace: (opts: { quiet?: boolean } = {}) => call<SetupState>('/setup/workspace/prepare', 'POST', undefined, opts.quiet),
+  saveSettings: (patch: SettingsPatch, opts: SettingsSaveOptions = {}) => saveSettings(patch, opts),
+  /** 重新准备指定项目的专属工作仓库;开发演示不传项目 id。 */
+  prepareWorkspace: ({ projectId, quiet }: { projectId?: string; quiet?: boolean } = {}) =>
+    call<SetupState>('/setup/workspace/prepare', 'POST', projectId ? { projectId } : undefined, quiet),
   runCheck: (name: 'git' | 'claude') => call<CheckResult>('/setup/check', 'POST', { name }),
   syncNow: () => call<{ added: number }>('/sync'),
 

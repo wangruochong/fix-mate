@@ -15,7 +15,7 @@ uv run ruff check .          # 代码检查
 
 **第一次打开**:后端启动后,浏览器里会出现首次启动页,逐项检查 Git 身份、Claude Code 是否已登录。
 「项目」一栏只需要填两项:**项目根目录**(你日常开发的那份,FixMate 只读取它)和**主分支**,点「保存并准备」。
-FixMate 会在 `~/.fixmate/projects/<项目名>-<哈希>/` 下自己准备一份专属工作仓库(`repo/` 和 `worktrees/`,位置界面里只读显示):
+FixMate 会在 `~/.fixmate-projects/projects/<项目 ID>/<目标标识>/` 下自己准备一份专属工作仓库(各项目独立的 `repo/`、`assess/`、`review/`、`worktrees/`,位置界面里只读显示):
 不存在就从你的项目 `git clone` 一份并把 origin 改回真实远端,已存在就 fetch 并整理成「在主分支、最新、干净」。准备在后台进行,状态是未初始化 / 准备中 / 已就绪 / 失败(可重新准备)。
 都通过之后点「开始使用」。以后可以在设置页改这些(项目、Claude 参数、Jenkins、通知),保存后立即生效,不需要重启。
 Jenkins 的 Token 保存在系统钥匙串里,不进业务库,也不会出现在任何接口返回里。
@@ -23,7 +23,7 @@ Jenkins 的 Token 保存在系统钥匙串里,不进业务库,也不会出现在
 **开发模式**(假的飞书和 Jenkins,AI 改代码默认也是假的;自动创建一个沙盒 git 仓库,不碰任何真实项目,所以不需要首次设置):
 
 ```bash
-FIXMATE_ENV=dev uv run fixmate run          # http://127.0.0.1:8787
+uv run fixmate run -d          # http://127.0.0.1:8787
 # 另开一个终端启动前端,连这个后端:
 cd ../web && npm run dev
 ```
@@ -46,10 +46,10 @@ uv run fixmate run
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `FIXMATE_ENV` | `prod` | `dev` 时提供 `/api/dev/*` 调试接口、使用假的飞书和 Jenkins、可自动创建沙盒仓库 |
-| `FIXMATE_DATA_DIR` | `~/.fixmate` | 数据目录:业务库 `fixmate.db`、检查点库 `checkpoints.db`、工作目录 `worktrees/` |
+| `FIXMATE_DATA_DIR` | 正式 `~/.fixmate-projects`，`-d` 为 `~/.fixmate-demo` | 数据目录:业务库 `fixmate.db`、检查点库 `checkpoints.db`、工作目录 `worktrees/` |
 | `FIXMATE_ENGINE` | `graph` | `graph` 是真正的引擎;`stub` 是定时器模拟(只用于早期演示和测试) |
 | `FIXMATE_FIXER` | dev 下 `fake`,否则 `claude` | `fake` 假的改代码(不花钱);`claude` 真正的 Claude Code |
-| `FIXMATE_PROJECT` | 无 | 项目根目录的初始默认值。dev 模式不设置就用自动创建的沙盒项目(`sandbox/project`,带一个裸 origin) |
+| `FIXMATE_PROJECT` | 无 | 仅单仓库演示/测试使用的初始目录；正式版在设置中按项目配置。dev 模式不设置就用自动创建的沙盒项目(`sandbox/project`,带一个裸 origin) |
 | `FIXMATE_SANDBOX` | `1` | 设为 `0` 时开发模式也不用沙盒,可以体验首次设置的流程 |
 | `FIXMATE_POLL_SECONDS` | dev 下 3,否则 60 | 从飞书拉取新缺陷的间隔(秒) |
 | `FIXMATE_SEED` | dev 下为 1 | 数据库为空时是否灌入演示数据 |

@@ -310,6 +310,16 @@ class AcceptingInfo(ApiModel):
     note: str | None = None
 
 
+class WorkTarget(BaseModel):
+    """一轮处理实际使用的专属仓库身份;不是可随飞书同步更新的项目字段。"""
+
+    project_id: str
+    project_name: str
+    branch: str
+    remote_key: str
+    feishu_space: str
+
+
 class Defect(ApiModel):
     id: str
     title: str
@@ -323,6 +333,11 @@ class Defect(ApiModel):
     state: DefectState
     #: 缺陷属于哪个项目,决定接受后用 Jenkins 上的哪个 job 打包。没有时,只配置了一个项目就用那一个
     project: str | None = None
+    target_project: str | None = None  # 给界面看的绑定目标及阻断原因
+    target_branch: str | None = None
+    target_job: str | None = None
+    project_issue: str | None = None
+    release_locked: bool | None = None
     #: 导入时就发现无法处理的原因(比如缺少所属项目)。有值的缺陷轮到它时不会交给 AI,直接跳过并写明原因
     skip_reason: str | None = None
     #: analyzing / paused 时所处的步骤,从 0 开始
@@ -362,6 +377,21 @@ class Defect(ApiModel):
         return self.state in UNDONE_STATES
 
 
+class JenkinsTarget(BaseModel):
+    base_url: str
+    job: str
+    commit_param: str = ""
+
+
+class PushReplay(BaseModel):
+    """第 4 步在固定远端提交上重新生成的候选。推送或交回审核前必须落盘。"""
+
+    tip: str
+    candidate: str | None = None
+    fix: Fix | None = None
+    handoff: AcceptError | None = None
+
+
 class AcceptRecord(BaseModel):
     """接受流程的进度,只存在业务库里(不对外)。接受流程做到哪了,以它为准。
 
@@ -378,6 +408,14 @@ class AcceptRecord(BaseModel):
     prefix: str = ""
     #: 把修复放进 main 后,main 上新的提交号
     picked_commit: str | None = None
+    #: 接受前已经检查过的远端版本。旧记录从方案基线补算。
+    reviewed_base: str | None = None
+    push_replay: PushReplay | None = None
+    #: 实际尝试推送的 SHA,在网络调用前落盘。
+    push_sha: str | None = None
+    work_target: WorkTarget | None = None
+    fix_commit: str | None = None
+    jenkins_target: JenkinsTarget | None = None
     #: 推送之后 main 的提交号
     pushed_commit: str | None = None
     ota: str | None = None
@@ -447,7 +485,8 @@ class AcceptProgressEvent(ApiModel):
     ota: str | None = None
     #: 流程在 step 这一步失败,值是原因
     error: str | None = None
-    #: 接受前阶段正在做的事,step 仍是 0。没有就是 7 步里的进度
+    kind: Literal["conflict", "adjusted"] | None = None
+    #: 接受前或推送前正在做的事。
     note: str | None = None
 
 

@@ -7,19 +7,23 @@
 这里每个注意点都来自实际验证(见设计文档第 10 节的「已验证的技术结论」):
 - 同一分支不能在两个目录检出;有未提交修改的目录不能直接删,所以删目录前先把修改存成临时提交。
 - 一个缺陷最终只留一个提交,cherry-pick 才干净。
-- cherry-pick 或变基冲突时必须 `--abort`,不能在仓库里留下半成品状态。
-- 推送被拒绝时只重来一次,绝不强推。
+- 不可把冲突留在共享的主工作区;需要人工处理时,变基停在该缺陷自己的工作目录。
+- 绝不强推。旧单仓库模式重试一次;绑定发布目标的恢复流程只推送核对过的固定提交。
 """
 
 import asyncio
+import hashlib
 import os
 import re
 import shutil
+import stat
+from contextlib import suppress
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from fix_mate.adapters.git_locks import clear_stale_lock
 from fix_mate.domain.models import FixFile
+from fix_mate.domain.scratch import EXCLUDE_SCRATCH_PATHSPEC, SCRATCH_DIR, SCRATCH_PATHSPEC, is_scratch_path
 from fix_mate.engine.diffs import parse_diff
 from fix_mate.engine.external import FinishedBranch, PreparedBranch
 
@@ -28,6 +32,11 @@ MAX_SYMBOL_FILES = 15
 
 #: 缺陷编号只允许字母、数字和连字符。它会被拼进分支名和目录名,必须严格校验,防止路径穿越或参数注入
 _DEFECT_ID = re.compile(r"[A-Za-z]+-\d+")
+_OID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+_PUBLISH_QUERY_TIMEOUT = 60.0
+_TEST_DIRS = {"test", "tests", "__tests__"}
+_TEST_SCRIPT_SUFFIXES = {".coffee", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".py"}
+_TEST_MARKERS = {"__init__.py", "__main__.py", "conftest.py"}
 
 
 def commit_message(defect_id: str, title: str, prefix: str = "") -> str:
@@ -44,6 +53,15 @@ def fixmate_author(name: str) -> str:
     """FixMate 代用户提交时的作者名:`用户名-fixmate`。读不到用户名就只叫 FixMate。"""
     name = name.strip()
     return f"{name}-fixmate" if name else "FixMate"
+
+
+def normalize_remote(url: str) -> str:
+    return re.sub(r"(\.git)?/*$", "", url.strip())
+
+
+def remote_key(url: str) -> str:
+    # 目标绑定要求同一个实际地址;不要把可能真实存在的 repo 与 repo.git 当作同一远端。
+    return hashlib.sha256(url.strip().encode()).hexdigest()
 
 
 def main_refspec(remote: str, branch: str) -> str:
@@ -63,8 +81,65 @@ class NothingChanged(GitError):
     """AI 处理完之后,工作目录里没有任何修改。"""
 
 
-class PushRejected(GitError):
-    """远端有新提交,推送被拒绝。"""
+class PushNotSent(GitError):
+    """明确没有发布,但原因不是 Git 判定的 non-fast-forward。"""
+
+
+class PushTipMoved(PushNotSent):
+    """发送推送前发现远端分支已不在本次审核的基线上。"""
+
+
+class PushRejected(PushNotSent):
+    """Git 明确以 non-fast-forward 或 fetch-first 拒绝了目标分支。"""
+
+
+class PushRemoteUnavailable(GitError):
+    """发布前的只读远端查询遇到瞬时故障。"""
+
+
+class PushRetryable(PushNotSent):
+    """这次还未执行 push,可按原发布目标再次尝试。"""
+
+
+def _remote_failure(output: bytes) -> tuple[str, bool]:
+    """只用 Git 输出识别原因,不把可能含远端凭据的原文写入接受错误。"""
+    text = output.decode(errors="replace").lower()
+    if any(
+        s in text
+        for s in (
+            "authentication failed",
+            "permission denied",
+            "could not read username",
+            "http 401",
+            "http 403",
+            "returned error: 401",
+            "returned error: 403",
+        )
+    ):
+        return "认证失败或没有访问权限,请检查 Git 凭据和仓库权限。", False
+    if any(s in text for s in ("repository not found", "does not appear to be a git repository")):
+        return "没有找到远端仓库,请检查仓库地址和权限。", False
+    if any(s in text for s in ("couldn't find remote ref", "remote ref does not exist")):
+        return "远端没有找到待发布的分支。", False
+    if any(s in text for s in ("protected branch", "pre-receive hook declined", "hook declined")):
+        return "远端分支保护或仓库钩子拒绝了推送,请检查发布权限和规则。", False
+    if "could not resolve host" in text or "could not resolve hostname" in text:
+        return "无法解析 Git 远端主机。", True
+    if any(
+        s in text
+        for s in (
+            "connection reset",
+            "connection timed out",
+            "operation timed out",
+            "failed to connect to",
+            "connection refused",
+            "temporary failure in name resolution",
+        )
+    ):
+        return "与 Git 远端连接失败或超时。", True
+    if any(f"returned error: {code}" in text for code in (502, 503, 504)):
+        return "Git 远端服务暂时不可用。", True
+    return "", False
 
 
 @dataclass(frozen=True)
@@ -106,6 +181,7 @@ class GitWorkspace:
         author: str | None = None,
         review_dir: Path | None = None,
         assess_dir: Path | None = None,
+        expected_remote: str | None = None,
     ):
         #: AI 判断缺陷时读代码的目录(独立的 worktree)。不给就直接读主工作区(测试用)
         self._assess_dir = assess_dir
@@ -115,8 +191,10 @@ class GitWorkspace:
         self._author = author
         self._repo = repo
         self._worktrees_dir = worktrees_dir
+        self._worktrees_parent = worktrees_dir.parent.resolve()
         self._main = main_branch
         self._remote = remote
+        self._expected_remote = expected_remote
         self._env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", **(env or {})}
         # 对同一个仓库的 git 操作排队执行,避免两个操作同时抢 .git 里的锁文件
         self._lock = asyncio.Lock()
@@ -153,23 +231,33 @@ class GitWorkspace:
                 return
             if await self._rebase_in_progress(path):  # 冲突现场(变基停在冲突上):撤销它,否则会把冲突标记提交成临时提交
                 await self._git("rebase", "--abort", cwd=path, check=False)
-            await self._commit_everything(path, f"wip: {defect_id}")
+            await self._commit_everything(defect_id, path)
             await self._git("worktree", "remove", str(path))
 
-    async def finish(self, defect_id: str, message: str) -> FinishedBranch:
+    async def finish(self, defect_id: str, message: str, *, drop_empty_tests: bool = False) -> FinishedBranch:
         _, path = self._names(defect_id)
         async with self._lock:
-            await self._commit_everything(path, f"wip: {defect_id}")
-            base = (await self._git("merge-base", "HEAD", f"{self._remote}/{self._main}", cwd=path)).strip()
-            if base == await self._rev("HEAD", cwd=path):
-                # 相对 main 一个提交都没有:AI 什么都没改。提示清楚,不要让用户去看 git 的内部报错
-                raise NothingChanged("AI 处理完了,但没有产生任何代码修改,没有可审核的内容。")
-            # 把期间所有的临时提交压成一个:软重置回基线,再整体提交一次
-            await self._git("reset", "--soft", base, cwd=path)
-            await self._git(*self._commit_args(message), cwd=path, env=self._author_env())
-            commit = await self._rev("HEAD", cwd=path)
+            finished = await self._finish(defect_id, path, message, drop_empty_tests=drop_empty_tests)
             await self._git("worktree", "remove", str(path))
-            return FinishedBranch(commit=commit, base_commit=base)
+            return finished
+
+    async def _finish(
+        self, defect_id: str, path: Path, message: str, *, base: str | None = None, drop_empty_tests: bool = False
+    ) -> FinishedBranch:
+        if base is not None and not await self._is_ancestor(base, "HEAD", cwd=path):
+            raise GitError("修复工作目录没有建立在本次核对的基线上,不会整理提交。")
+        if base is None:
+            base = (await self._git("merge-base", "HEAD", self._tracking_ref, cwd=path)).strip()
+        await self._stage_fix(defect_id, path)
+        if drop_empty_tests:
+            await self._drop_empty_test_additions(defect_id, path, base)
+        await self._commit_staged(path, f"wip: {defect_id}")
+        if await self._rev(f"{base}^{{tree}}", cwd=path) == await self._rev("HEAD^{tree}", cwd=path):
+            raise NothingChanged("没有产生任何代码修改,没有可审核的内容。")
+        # 把期间所有的临时提交压成一个:软重置回基线,再整体提交一次
+        await self._git("reset", "--soft", base, cwd=path)
+        await self._git(*self._commit_args(message), cwd=path, env=self._author_env())
+        return FinishedBranch(commit=await self._rev("HEAD", cwd=path), base_commit=base)
 
     async def diff(self, base_commit: str, commit: str) -> list[FixFile]:
         return parse_diff(await self._git("diff", f"{base_commit}..{commit}"))
@@ -324,7 +412,24 @@ class GitWorkspace:
             out, _ = await proc.communicate(diff.encode())
             return out.decode().split()[0] if out.strip() else ""
 
-    async def symbol_overlap(self, base: str, identifiers: list[str]) -> list[tuple[str, str]]:
+    async def reviewed_patch(self, commit: str) -> str:
+        """发布核对用的补丁指纹:不因行号变化而变,保留空格和二进制内容。"""
+        self._check_oid(commit)
+        async with self._lock:
+            parent = await self._single_parent(commit)
+            args = (
+                "--no-replace-objects", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+                "--no-renames", "--binary", "--full-index", parent, commit, "--",
+            )  # fmt: skip
+            code, diff, err = await self._git_result(*args)
+            if code:
+                raise GitError(f"git diff 失败:{err.decode(errors='replace').strip()}")
+            out = await self._git("patch-id", "--verbatim", input_data=diff)
+            return out.split()[0] if out.strip() else ""
+
+    async def symbol_overlap(
+        self, base: str, identifiers: list[str], *, tip: str | None = None
+    ) -> list[tuple[str, str]]:
         """基线之后 origin/main 上,改动里出现了这些标识符的提交,返回(短提交号, 标题),新的在前。
 
         用来发现「改动位置不重叠、但逻辑上相关」的情况:别人动了这个修复用到的函数或事件名。
@@ -336,11 +441,11 @@ class GitWorkspace:
         if not names:
             return []
         pattern = re.compile("(?:^|[^A-Za-z0-9_])(?:" + "|".join(names) + ")(?:[^A-Za-z0-9_]|$)")
-        tip = f"{self._remote}/{self._main}"
+        target = self._tracking_ref if tip is None else self._check_oid(tip)
         async with self._lock:
             diff = await self._git(
-                "-c", "core.quotepath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", base, tip,
-                check=False,
+                "-c", "core.quotepath=false", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames",
+                base, target, check=tip is not None,
             )  # fmt: skip
             files: list[str] = []
             current = ""
@@ -357,12 +462,14 @@ class GitWorkspace:
             for name in files:
                 out = await self._git(
                     "-c", "core.quotepath=false", "--literal-pathspecs", "log", "--no-merges", "-n", "3",
-                    "--format=%h%x09%s", f"{base}..{tip}", "--", name, check=False,
+                    "--format=%h%x09%s", f"{base}..{target}", "--", name, check=tip is not None,
                 )  # fmt: skip
                 for entry in out.splitlines():
                     short, _, subject = entry.partition("\t")
                     if short:
                         found.setdefault(short, subject)
+                if tip is not None and not out:
+                    found.setdefault(tip[:7], "冻结基线含符号相关改动（可能来自合并提交）")
         return list(found.items())
 
     async def review_targets(self, defect_id: str, *, limit: int = 20) -> list["ReviewTarget"]:
@@ -407,6 +514,8 @@ class GitWorkspace:
             await self._fetch_main()
             await self._git("checkout", self._main)
             await self._git("merge", "--ff-only", f"{self._remote}/{self._main}")
+            if self._expected_remote and await self._rev("HEAD") != await self._rev(f"{self._remote}/{self._main}"):
+                raise GitError("专属主分支还有未推送的提交,不会混入这次发布。")
 
     async def cherry_pick(self, commit: str, message: str | None = None) -> str:
         async with self._lock:
@@ -414,21 +523,295 @@ class GitWorkspace:
 
     async def push_main(self, commit: str, message: str | None = None) -> str:
         async with self._lock:
+            if self._expected_remote:
+                if (await self._git("symbolic-ref", "-q", "HEAD", check=False)).strip() != f"refs/heads/{self._main}":
+                    raise GitError("专属工作区没有在审核时确认的主分支上,已停止推送。")
+                if (await self._git("status", "--porcelain")).strip():
+                    raise GitError("专属主工作区有未提交的改动,已停止推送。")
             # 推送前再确认修复确实在 main 里。专属仓库可能在两步之间被整理过(重置到远端),
             # 此时之前「已放进 main」的记录就不成立了,推送一个没有修复的 main 会让后面的打包白做
             if not await self._already_applied(commit):
+                if self._expected_remote:
+                    raise GitError("专属主分支缺少已确认的修复,不会重新合入并推送。")
                 await self._cherry_pick(commit, message)
             try:
                 await self._push()
                 return await self._rev("HEAD")
             except PushRejected:
-                # 远端在这期间有了新提交。把本地 main 对齐到远端,再把我们的提交放一次,重试一次。
+                if self._expected_remote:
+                    # 多项目在已确认目标上保留现场,不在发布失败后强制重置共享的主工作区。
+                    raise GitError("原远端分支在接受期间有更新。已保留本次合入,需要先核对这次发布。") from None
+                # 单仓库模式:远端在这期间有了新提交。把本地 main 对齐到远端,再把我们的提交放一次,重试一次。
                 # 不强推:强推会覆盖别人的提交。
                 await self._fetch_main()
                 await self._git("reset", "--hard", f"{self._remote}/{self._main}")
                 await self._cherry_pick(commit, message)
                 await self._push()
                 return await self._rev("HEAD")
+
+    async def verify_picked_commit(self, commit: str) -> None:
+        """接受途中本地主分支不能换成另一个提交,即使改动碰巧相同。"""
+        async with self._lock:
+            branch = (await self._git("symbolic-ref", "-q", "HEAD", check=False)).strip()
+            if branch != f"refs/heads/{self._main}" or await self._rev("HEAD") != commit:
+                raise GitError("待推送的提交和本次合入记录不一致,已停止推送。")
+            await self._verify_push_url()
+
+    async def publish_tip(self) -> str:
+        """校验发布目标,取回并冻结本次核对使用的远端提交。"""
+        async with self._lock:
+            await self._verify_push_url()
+            await self._verify_fetch_url()
+            await self._publish_query("fetch", "--no-tags", self._remote, main_refspec(self._remote, self._main))
+            return await self._rev(f"{self._tracking_ref}^{{commit}}")
+
+    async def _publish_query(self, *args: str) -> str:
+        """查询只更新本地跟踪引用,失败时可以按已知瞬态原因分类。"""
+        try:
+            async with asyncio.timeout(_PUBLISH_QUERY_TIMEOUT):
+                code, out, err = await self._git_result(*args, env={"LC_ALL": "C"})
+        except TimeoutError:
+            raise PushRemoteUnavailable("查询 Git 远端超时。") from None
+        if code:
+            reason, transient = _remote_failure(err or out)
+            failure = PushRemoteUnavailable if transient else GitError
+            raise failure(f"查询 Git 远端失败:{reason or f'git {args[0]} 退出码 {code}。请检查远端和工作仓库。'}")
+        return out.decode(errors="replace")
+
+    async def published_at(self, commit: str, tip: str) -> bool:
+        """只认提交本身,不以补丁等价推断发布已经发生。"""
+        self._check_oid(commit)
+        self._check_oid(tip)
+        async with self._lock:
+            return await self._is_ancestor(commit, tip)
+
+    async def picked_message(self, commit: str) -> str:
+        self._check_oid(commit)
+        async with self._lock:
+            return await self._commit_message(commit)
+
+    async def check_push_replay(self, picked: str, tip: str) -> None:
+        """只允许把本地主分支上记录的那一个合入提交重放到同一段历史。"""
+        async with self._lock:
+            await self._check_push_replay(picked, tip)
+
+    async def _check_push_replay(self, picked: str, tip: str) -> str:
+        self._check_oid(picked)
+        self._check_oid(tip)
+        await self._require_idle(self._repo, clean=True)
+        if await self._head_ref(self._repo) != self._main_ref or await self._rev("HEAD") != picked:
+            raise GitError("专属主工作区不是本次记录的合入提交,不会重放。")
+        parent = await self._single_parent(picked)
+        if not await self._is_ancestor(parent, tip):
+            raise GitError("远端已不包含原基线,可能改写过历史,不会自动重放。")
+        return parent
+
+    async def prepare_push_replay(
+        self, defect_id: str, picked: str, tip: str, *, previous: str | None = None
+    ) -> tuple[PreparedBranch, list[str]]:
+        """在缺陷分支里只重放 picked 这一个提交,真正冲突则停在现场。
+
+        只接着处理带本轮标记的工作目录。创建目录后、写标记前中断的目录无法证明归属,
+        会保留并报错,需先人工确认和移走;不会用 --force 重建。
+        """
+        branch, path = self._names(defect_id)
+        ref = f"refs/heads/{branch}"
+        async with self._lock:
+            parent = await self._check_push_replay(picked, tip)
+            self._check_replay_path(path)
+            if previous is not None:
+                self._check_oid(previous)
+            prepared = PreparedBranch(path=path, branch=branch, base_commit=tip, rebased=parent != tip)
+            if path.exists():
+                marker = await self._replay_marker(path, ref)
+                if not marker.is_file() or marker.read_text().splitlines() != [picked, tip]:
+                    raise GitError("缺陷工作目录不是本次恢复留下的现场,不会覆盖。")
+                if await self._rebase_in_progress(path):
+                    await self._require_replay_rebase(path, ref, picked, tip)
+                    conflicts = await self._unmerged_files(path)
+                    if conflicts:
+                        return prepared, conflicts
+                    raise GitError("恢复变基尚未完成,请在缺陷工作目录检查后继续变基。")
+                await self._require_idle(path, clean=True)
+                if await self._head_ref(path) != ref:
+                    raise GitError("缺陷工作目录没有检出本缺陷分支,不会覆盖。")
+                head = await self._rev("HEAD", cwd=path)
+                if head == tip or await self._single_parent(head) == tip:
+                    return prepared, []
+                if head != picked:
+                    raise GitError("缺陷分支不是本次恢复的提交,不会覆盖。")
+            else:
+                if await self._worktree_uses(path, ref):
+                    raise GitError("缺陷目录或分支已被 Git 注册使用,请先检查遗留的工作树。")
+                old = await self._ref_oid(ref)
+                expected = picked
+                if old is None:
+                    await self._git("worktree", "add", "-b", branch, str(path), picked)
+                else:
+                    if old != picked:
+                        if old == await self._ref_oid(self._finished_replay_ref(defect_id, tip, old, picked)):
+                            # 已整理完成但应用没记进度,重挂供检查。
+                            if await self._single_parent(old) != tip:
+                                raise GitError("缺陷分支不是冻结基线上的修复,不会重用。")
+                            expected = old
+                        elif old == previous:
+                            await self._preserve_replay_commit(defect_id, old)
+                            await self._git("update-ref", ref, picked, old)
+                        else:
+                            raise GitError("缺陷分支上有未确认的提交,不会覆盖。")
+                    await self._git("worktree", "add", str(path), branch)
+                marker = await self._replay_marker(path, ref)
+                with marker.open("x") as file:
+                    file.write(f"{picked}\n{tip}\n")
+                await self._require_idle(path, clean=True)
+                if await self._head_ref(path) != ref or await self._rev("HEAD", cwd=path) != expected:
+                    raise GitError("新建的缺陷工作目录没有停在记录的提交,不会重放。")
+                if expected != picked:
+                    return prepared, []
+            if parent != tip:
+                try:
+                    await self._git(
+                        "rebase", "--merge", "--no-autostash", "--no-update-refs", "--no-rebase-merges",
+                        "--no-fork-point", "--reapply-cherry-picks", "--onto", tip, f"{picked}^", cwd=path,
+                    )  # fmt: skip
+                except GitError:
+                    if await self._rebase_in_progress(path):
+                        await self._require_replay_rebase(path, ref, picked, tip)
+                        conflicts = await self._unmerged_files(path)
+                        if conflicts:
+                            return prepared, conflicts
+                    raise
+                if await self._head_ref(path) != ref:
+                    raise GitError("重放结束后未检出本缺陷分支,已保留现场。")
+                head = await self._rev("HEAD", cwd=path)
+                if head != tip and await self._single_parent(head) != tip:
+                    raise GitError("重放结果不是冻结基线上的单个提交,已保留现场。")
+            return prepared, []
+
+    async def finish_push_replay(self, defect_id: str, tip: str, message: str) -> FinishedBranch:
+        """按冻结的基线整理单个提交,移除目录但保留分支以便恢复。"""
+        self._check_oid(tip)
+        branch, path = self._names(defect_id)
+        ref = f"refs/heads/{branch}"
+        async with self._lock:
+            self._check_replay_path(path)
+            if not path.exists():
+                # 上次已整理完、删除了目录,但进度尚未来得及保存。
+                head = await self._ref_oid(ref)
+                if (
+                    head is None
+                    or await self._worktree_uses(path, ref)
+                    or not await self._has_finished_replay(defect_id, tip, head)
+                    or await self._single_parent(head) != tip
+                    or await self._commit_message(head) != message
+                ):
+                    raise GitError("缺陷工作目录已不存在,分支也不是本次已整理的修复。")
+                return FinishedBranch(commit=head, base_commit=tip)
+            marker = await self._replay_marker(path, ref)
+            picked, _, recorded_tip = marker.read_text().strip().partition("\n") if marker.is_file() else ("", "", "")
+            if not _OID.fullmatch(picked) or recorded_tip != tip:
+                raise GitError("缺陷工作目录不是本次恢复留下的现场,不会整理提交。")
+            await self._require_idle(path, clean=False)
+            if await self._head_ref(path) != ref:
+                raise GitError("缺陷工作目录没有检出本缺陷分支,不会整理提交。")
+            await self._clear_scratch(defect_id, path)
+            head = await self._rev("HEAD", cwd=path)
+            if (
+                head != tip
+                and await self._single_parent(head) == tip
+                and await self._commit_message(head) == message
+                and not await self._status(path)
+            ):
+                finished = FinishedBranch(commit=head, base_commit=tip)
+            else:
+                finished = await self._finish(defect_id, path, message, base=tip)
+            await self._preserve_ref(
+                self._finished_replay_ref(defect_id, tip, finished.commit, picked), finished.commit
+            )
+            await self._git("worktree", "remove", str(path))
+            return finished
+
+    async def push_reviewed(self, commit: str, tip: str) -> str:
+        """只普通推送审核过的那一个不可变提交,不以本地 HEAD 或跟踪分支作推送源。"""
+        async with self._lock:
+            try:
+                self._check_oid(commit)
+                self._check_oid(tip)
+                if await self._single_parent(commit) != tip:
+                    raise GitError("待发布提交不是本次审核基线上的单个提交。")
+                await self._verify_push_url()
+                await self._verify_fetch_url()
+                live = await self._publish_query("ls-remote", "--refs", "--", self._remote, self._main_ref)
+            except PushRemoteUnavailable as e:
+                raise PushRetryable(str(e)) from e
+            except GitError as e:
+                raise PushNotSent(str(e)) from e
+            if not live.strip():
+                raise PushNotSent("远端没有找到待发布的分支,尚未发送推送。")
+            if live.splitlines() != [f"{tip}\t{self._main_ref}"]:
+                raise PushTipMoved("远端分支已不在本次审核的基线上,尚未发送推送。")
+            # 此后并发的正常远端更新仍由 Git 的普通推送规则处理,不能用强推掩盖竞争。
+            await self._push_ref(commit, "--no-follow-tags", "--recurse-submodules=no")
+            return commit
+
+    async def _push_ref(self, source: str, *options: str) -> None:
+        args = ("push", "--porcelain", *options, "--", self._remote, f"{source}:{self._main_ref}")
+        code, out, err = await self._git_result(*args, env={"LC_ALL": "C"}, retry_lock=False)
+        if not code:
+            return
+        reason, _ = _remote_failure(err + b"\n" + out)
+        for line in out.decode(errors="replace").splitlines():
+            flag, _, rest = line.partition("\t")
+            source_dest, _, status = rest.partition("\t")
+            if flag != "!" or not source_dest.endswith(f":{self._main_ref}"):
+                continue
+            if status in {"[rejected] (non-fast-forward)", "[rejected] (fetch first)"}:
+                raise PushRejected(f"Git 拒绝推送,远端分支已有新提交{status.removeprefix('[rejected] ')}。")
+            if status.startswith(("[remote rejected] ", "[rejected] ")):
+                raise PushNotSent(reason or "远端明确拒绝了目标分支的推送,请检查分支保护和仓库规则。")
+        # 写入命令没有明确的回执,即使看起来是网络故障也只能对账,不能再发送。
+        raise GitError(reason or f"git push 退出码 {code},没有收到目标分支的明确推送结果。")
+
+    async def settle_picked(self, defect_id: str, picked: str, tip: str) -> None:
+        """将专属主工作区从已记录的 picked 对齐到冻结基线,保留原合入,不强制检出。"""
+        self._names(defect_id)
+        self._check_oid(picked)
+        self._check_oid(tip)
+        async with self._lock:
+            await self._require_idle(self._repo, clean=True)
+            branch = await self._head_ref(self._repo)
+            head = await self._rev("HEAD")
+            current = await self._ref_oid(self._main_ref)
+            if branch == self._main_ref and head == current == tip:
+                return
+            if (
+                branch not in (self._main_ref, None)
+                or head != picked
+                or current not in (picked, tip)
+                or (branch is None and await self._ref_oid(self._replay_backup(defect_id, picked)) != picked)
+            ):
+                raise GitError("专属主工作区已不是本次合入或恢复留下的状态,不会整理。")
+            if not await self._is_ancestor(await self._single_parent(picked), tip):
+                raise GitError("目标已不包含原基线,不会整理本地主分支。")
+            await self._preserve_replay_commit(defect_id, picked)
+            if branch is not None:
+                await self._git("switch", "--no-overwrite-ignore", "--detach", picked)
+            await self._require_idle(self._repo, clean=True)
+            if await self._head_ref(self._repo) is not None or await self._rev("HEAD") != picked:
+                raise GitError("专属主工作区未能脱离到原提交,不会移动分支。")
+            if current == picked:
+                await self._git("update-ref", self._main_ref, tip, picked)
+            if await self._ref_oid(self._main_ref) != tip:
+                raise GitError("本地主分支已改变,不会切回。")
+            await self._git("switch", "--no-guess", "--no-overwrite-ignore", self._main)
+            if await self._head_ref(self._repo) != self._main_ref or await self._rev("HEAD") != tip:
+                raise GitError("切回专属主分支时分支已改变。")
+
+    async def remote_contains(self, commit: str) -> bool:
+        """推送结果不明时,只在已经确认原提交在原远端分支时才认定为已推送。"""
+        async with self._lock:
+            await self._fetch_main()
+            return await self._succeeded("merge-base", "--is-ancestor", commit, f"{self._remote}/{self._main}")
 
     async def delete_branch(self, defect_id: str) -> None:
         """接受完成后删除该缺陷的临时分支。分支已不存在时忽略。"""
@@ -449,27 +832,196 @@ class GitWorkspace:
         async with self._lock:
             return await self._rev(f"{self._remote}/{self._main}")
 
-    async def commits_touching(self, base: str, files: list[str]) -> list[tuple[str, str, str]]:
+    async def commits_touching(
+        self, base: str, files: list[str], *, tip: str | None = None
+    ) -> list[tuple[str, str, str]]:
         """基线之后 origin/main 上改过这些文件的提交,返回(短提交号, 标题, 文件名),新的在前。
 
         不论是 FixMate 接受的还是用户自己推的都算。--literal-pathspecs:文件名按字面匹配,不当作通配符。
         """
         if not files:
             return []
+        target = self._tracking_ref if tip is None else self._check_oid(tip)
         async with self._lock:
             out = await self._git(
                 "-c", "core.quotepath=false", "--literal-pathspecs", "log", "--no-merges", "--name-only",
-                "--format=%x00%h%x09%s", f"{base}..{self._remote}/{self._main}", "--", *files,
+                "--format=%x00%h%x09%s", f"{base}..{target}", "--", *files,
             )  # fmt: skip
-        wanted = set(files)
-        result: list[tuple[str, str, str]] = []
-        for block in out.split("\x00")[1:]:
-            head, *names = block.splitlines()
-            short, _, subject = head.partition("\t")
-            result.extend((short, subject, name) for name in names if name in wanted)
-        return result
+            wanted = set(files)
+            result: list[tuple[str, str, str]] = []
+            for block in out.split("\x00")[1:]:
+                head, *names = block.splitlines()
+                short, _, subject = head.partition("\t")
+                result.extend((short, subject, name) for name in names if name in wanted)
+            if tip is not None and (missing := wanted - {name for _, _, name in result}):
+                # 只出现在合并提交上的改动也要核对,不能被上面的 --no-merges 漏掉。
+                changed = await self._git(
+                    "--literal-pathspecs", "diff", "--name-only", "--no-renames", "-z",
+                    base, tip, "--", *sorted(missing),
+                )  # fmt: skip
+                result.extend(
+                    (tip[:7], "冻结基线含相关文件改动（可能来自合并提交）", name)
+                    for name in changed.split("\0")
+                    if name in missing
+                )
+            return result
 
     # ---------------------------------------------------------------- 内部:git 小操作
+
+    @property
+    def _main_ref(self) -> str:
+        return f"refs/heads/{self._main}"
+
+    @property
+    def _tracking_ref(self) -> str:
+        return f"refs/remotes/{self._remote}/{self._main}"
+
+    @staticmethod
+    def _check_oid(oid: str) -> str:
+        if not _OID.fullmatch(oid):
+            raise GitError("恢复发布只接受完整的提交号。")
+        return oid
+
+    async def _single_parent(self, commit: str) -> str:
+        out = await self._git("--no-replace-objects", "rev-list", "--parents", "-n", "1", f"{commit}^{{commit}}")
+        fields = out.split()
+        if len(fields) != 2 or fields[0] != commit:
+            raise GitError("原合入或待发布提交必须有且只有一个父提交。")
+        return fields[1]
+
+    async def _commit_message(self, commit: str) -> str:
+        return (await self._git("--no-replace-objects", "show", "-s", "--format=%B", commit, "--")).rstrip("\n")
+
+    async def _is_ancestor(self, commit: str, tip: str, *, cwd: Path | None = None) -> bool:
+        args = ("--no-replace-objects", "merge-base", "--is-ancestor", f"{commit}^{{commit}}", f"{tip}^{{commit}}")
+        code, _, err = await self._git_result(*args, cwd=cwd)
+        if code not in (0, 1) or err.strip():
+            raise GitError(f"git merge-base --is-ancestor 失败:{err.decode(errors='replace').strip()}")
+        return code == 0
+
+    async def _verify_push_url(self) -> None:
+        urls = await self._git("remote", "get-url", "--push", "--all", self._remote)
+        if [remote_key(url) for url in urls.splitlines()] != [self._expected_remote]:
+            raise GitError("专属仓库的推送地址与审核时的项目不一致,已停止发布。")
+
+    async def _verify_fetch_url(self) -> None:
+        if self._expected_remote:
+            url = await self._git("remote", "get-url", self._remote)
+            if remote_key(url) != self._expected_remote:
+                raise GitError("专属仓库的拉取地址与这轮处理所绑定的项目不一致。")
+
+    async def _head_ref(self, path: Path) -> str | None:
+        code, out, err = await self._git_result("symbolic-ref", "-q", "HEAD", cwd=path)
+        if code == 0:
+            return out.decode(errors="replace").strip()
+        if code == 1 and not err.strip():
+            return None
+        raise GitError(f"无法确认工作目录当前分支:{err.decode(errors='replace').strip()}")
+
+    async def _ref_oid(self, ref: str) -> str | None:
+        code, out, err = await self._git_result("rev-parse", "--verify", "--quiet", ref)
+        if code == 0:
+            return self._check_oid(out.decode(errors="replace").strip())
+        if code == 1 and not err.strip():
+            return None
+        raise GitError(f"无法确认 Git 引用 {ref}:{err.decode(errors='replace').strip()}")
+
+    async def _status(self, path: Path) -> str:
+        return await self._git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none", cwd=path)
+
+    async def _require_idle(self, path: Path, *, clean: bool) -> None:
+        names = (
+            "rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD",
+            "REVERT_HEAD", "sequencer", "BISECT_START",
+        )  # fmt: skip
+        args = [arg for name in names for arg in ("--git-path", name)]
+        markers = await self._git("rev-parse", "--path-format=absolute", *args, cwd=path)
+        if any(Path(marker).exists() for marker in markers.splitlines()):
+            raise GitError("工作目录还有未完成的 Git 操作,请先处理,不会覆盖。")
+        if clean and await self._status(path):
+            raise GitError("工作目录有未提交的改动,不会覆盖。")
+
+    def _check_replay_path(self, path: Path) -> None:
+        # 允许系统路径本身的别名(例如 macOS 的 /var),但拒绝工作树根或缺陷目录被换成链接。
+        expected = self._worktrees_parent / self._worktrees_dir.name / path.name
+        if path.resolve() != expected or path.is_symlink() or self._worktrees_dir.is_symlink():
+            raise GitError("缺陷工作目录位置已改变,不会操作。")
+
+    async def _worktree_uses(self, path: Path, ref: str) -> bool:
+        out = await self._git("worktree", "list", "--porcelain", "-z")
+        return any(
+            entry == f"branch {ref}" or (entry.startswith("worktree ") and Path(entry[9:]).resolve() == path.resolve())
+            for entry in out.split("\0")
+        )
+
+    async def _git_path(self, path: Path, name: str) -> Path:
+        return Path((await self._git("rev-parse", "--path-format=absolute", "--git-path", name, cwd=path)).strip())
+
+    async def _replay_marker(self, path: Path, ref: str) -> Path:
+        if not (path / ".git").is_file() or (path / ".git").is_symlink():
+            raise GitError("缺陷工作目录不是本专属仓库的链接工作树,不会操作。")
+        top, git_dir, common = (
+            await self._git(
+                "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir", cwd=path
+            )
+        ).splitlines()
+        repo_common = Path((await self._git("rev-parse", "--path-format=absolute", "--git-common-dir")).strip())
+        admin = Path(git_dir).resolve()
+        if (
+            Path(top).resolve() != path.resolve()
+            or Path(common).resolve() != repo_common.resolve()
+            or admin.parent != repo_common.resolve() / "worktrees"
+            or not (admin / "gitdir").is_file()
+            or Path((admin / "gitdir").read_text().strip()).resolve() != path.resolve() / ".git"
+        ):
+            raise GitError("缺陷工作目录和专属仓库的注册不一致,不会操作。")
+        registered = await self._git("worktree", "list", "--porcelain", "-z")
+        for block in registered.split("\0\0"):
+            record = block.split("\0")
+            if f"branch {ref}" in record and Path(record[0].removeprefix("worktree ")).resolve() != path.resolve():
+                raise GitError("缺陷分支在另一个工作目录使用中,不会操作。")
+        marker = admin / "fixmate-push-replay"
+        if marker.is_symlink():
+            raise GitError("恢复标记位置已改变,不会操作。")
+        return marker
+
+    async def _require_replay_rebase(self, path: Path, ref: str, picked: str, tip: str) -> None:
+        state = await self._git_path(path, "rebase-merge")
+        expected = {"head-name": ref, "orig-head": picked, "onto": tip}
+        if not all(
+            (state / name).is_file() and (state / name).read_text().strip() == value for name, value in expected.items()
+        ):
+            raise GitError("正在进行的变基不属于本次发布恢复,已保留现场。")
+
+    async def _unmerged_files(self, path: Path) -> list[str]:
+        out = await self._git("diff", "--name-only", "--diff-filter=U", "-z", "--", cwd=path)
+        return [name for name in out.split("\0") if name]
+
+    @staticmethod
+    def _replay_backup(defect_id: str, oid: str) -> str:
+        return f"refs/fixmate/push-replay/{defect_id}/{oid}"
+
+    @staticmethod
+    def _finished_replay_ref(defect_id: str, tip: str, commit: str, picked: str) -> str:
+        return f"refs/fixmate/push-replay-finished/{defect_id}/{tip}/{commit}/{picked}"
+
+    async def _has_finished_replay(self, defect_id: str, tip: str, commit: str) -> bool:
+        prefix = self._finished_replay_ref(defect_id, tip, commit, "")
+        refs = await self._git("for-each-ref", "--format=%(objectname) %(refname)", prefix)
+        return any(
+            line.startswith(f"{commit} {prefix}") and _OID.fullmatch(line.removeprefix(f"{commit} {prefix}"))
+            for line in refs.splitlines()
+        )
+
+    async def _preserve_replay_commit(self, defect_id: str, oid: str) -> None:
+        await self._preserve_ref(self._replay_backup(defect_id, oid), oid)
+
+    async def _preserve_ref(self, ref: str, oid: str) -> None:
+        current = await self._ref_oid(ref)
+        if current is None:
+            await self._git("update-ref", ref, oid, "0" * len(oid))
+        elif current != oid:
+            raise GitError("恢复备份引用已被修改,不会覆盖。")
 
     async def _already_applied(self, commit: str) -> bool:
         """main 里是不是已经有这个修复了。有两种情况:原提交本身就在 main 的历史里,
@@ -482,6 +1034,8 @@ class GitWorkspace:
     async def _cherry_pick(self, commit: str, message: str | None = None) -> str:
         if await self._already_applied(commit):
             return await self._rev("HEAD")
+        if self._expected_remote and (await self._git("status", "--porcelain")).strip():
+            raise GitError("专属主工作区有未提交的改动,不会将它们混入这次发布。")
         try:
             if message is None:
                 await self._git("cherry-pick", commit)
@@ -500,7 +1054,16 @@ class GitWorkspace:
 
     async def _push(self) -> None:
         try:
-            await self._git("push", self._remote, self._main)
+            if self._expected_remote:
+                await self._verify_push_url()
+                tip = f"{self._remote}/{self._main}"
+                if not await self._succeeded("merge-base", "--is-ancestor", tip, "HEAD"):
+                    raise PushRejected("远端主分支已更新,需要重新同步。")
+                if int(await self._git("rev-list", "--count", f"{tip}..HEAD")) > 1:
+                    raise GitError("专属主分支有其他未推送提交,不会混入这次发布。")
+                await self._git("push", "--no-follow-tags", self._remote, f"HEAD:refs/heads/{self._main}")
+            else:
+                await self._git("push", self._remote, self._main)
         except GitError as e:
             if "rejected" in str(e) or "non-fast-forward" in str(e):
                 raise PushRejected(str(e)) from e
@@ -518,10 +1081,84 @@ class GitWorkspace:
             raise ConflictError(f"同步最新 {self._main} 时冲突:{e}") from e
         return True
 
-    async def _commit_everything(self, path: Path, message: str) -> None:
-        """把工作目录里所有修改(包括新文件)提交;没有修改就什么都不做。"""
-        await self._git("add", "-A", cwd=path)
-        if (await self._git("status", "--porcelain", cwd=path)).strip():
+    async def _clear_scratch(self, defect_id: str, path: Path) -> None:
+        """只清理本缺陷工作树里没有被 Git 跟踪的保留目录。"""
+        entries = [entry for entry in path.iterdir() if is_scratch_path(entry.name)]
+        # HEAD 和 index 分别查,防止漏掉已经暂存的新增或删除。整棵树由 Git 列出,避免跟随工作区链接。
+        tracked = await self._git("ls-tree", "-z", "--name-only", "HEAD", cwd=path)
+        staged = await self._git("ls-files", "-z", "--cached", "--", SCRATCH_PATHSPEC, cwd=path)
+        if staged or any(is_scratch_path(name) for name in tracked.split("\0")):
+            raise GitError(f"保留路径 {SCRATCH_DIR}/ 已被 Git 跟踪或暂存,已保留现场,不会整理提交。")
+        if not entries:
+            return
+        self._check_replay_path(path)
+        branch, _ = self._names(defect_id)
+        ref = f"refs/heads/{branch}"
+        await self._replay_marker(path, ref)  # 同一套链接工作树身份校验,不创建恢复标记
+        if await self._head_ref(path) != ref or any(entry.is_symlink() or not entry.is_dir() for entry in entries):
+            raise GitError(f"无法确认 {SCRATCH_DIR}/ 是本缺陷的临时目录,已保留现场。")
+        for entry in entries:
+            # 一个 -f 不会删除嵌套 Git 仓库;路径以顶层字面量传入,不会匹配其它目录。
+            await self._git("clean", "-fdx", "--", f":(top,literal){entry.name}", cwd=path)
+            if entry.exists() or entry.is_symlink():
+                raise GitError(f"临时目录 {SCRATCH_DIR}/ 有不能自动清理的内容,已保留现场。")
+
+    async def _drop_empty_test_additions(self, defect_id: str, path: Path, base: str) -> None:
+        """对比基线而非 HEAD:旧方案里已提交的空脚本仍可能是本次新增。"""
+        code, raw, _ = await self._git_result(
+            "--no-replace-objects", "diff", "--cached", "--raw", "-z", "--no-abbrev", "--find-renames",
+            "--rename-empty", "--diff-filter=A", base, "--", cwd=path,
+        )  # fmt: skip
+        if code:
+            raise GitError("无法核对新增测试文件,不会整理提交。")
+        if not raw:
+            return
+        changes = raw.removesuffix(b"\0").split(b"\0")
+        drops = []
+        for header, name in zip(changes[::2], changes[1::2], strict=True):
+            _, mode, _, oid, action = header.split()
+            file = PurePosixPath(os.fsdecode(name))
+            if (
+                action == b"A"
+                and mode == b"100644"
+                and file.suffix in _TEST_SCRIPT_SUFFIXES
+                and file.name not in _TEST_MARKERS
+                and not file.name.startswith(".")
+                and _TEST_DIRS.intersection(file.parts[:-1])
+                and await self._git("--no-replace-objects", "cat-file", "-s", oid.decode("ascii"), cwd=path) == "0\n"
+            ):
+                drops.append(file)
+        if not drops:
+            return
+        self._check_replay_path(path)
+        branch, _ = self._names(defect_id)
+        ref = f"refs/heads/{branch}"
+        await self._replay_marker(path, ref)
+        if await self._head_ref(path) != ref:
+            raise GitError("缺陷工作目录没有检出本缺陷分支,不会清理空测试文件。")
+        root = path.resolve()
+        for file in drops:
+            target = root / file
+            info = target.lstat()
+            if target.resolve() != target or not stat.S_ISREG(info.st_mode) or info.st_size or info.st_mode & 0o111:
+                raise GitError("新增空测试文件在整理期间发生变化,已保留现场。")
+        # 这些路径在基线中不存在,从基线恢复会同时撤回暂存和工作目录里的新增。
+        await self._git(
+            "--literal-pathspecs", "restore", f"--source={base}", "--staged", "--worktree", "--",
+            *(str(file) for file in drops), cwd=path,
+        )  # fmt: skip
+
+    async def _commit_everything(self, defect_id: str, path: Path) -> None:
+        """暂停时保存未完成的交付改动,不带临时验证文件。"""
+        await self._stage_fix(defect_id, path)
+        await self._commit_staged(path, f"wip: {defect_id}")
+
+    async def _stage_fix(self, defect_id: str, path: Path) -> None:
+        await self._clear_scratch(defect_id, path)
+        await self._git("add", "-A", "--", EXCLUDE_SCRATCH_PATHSPEC, cwd=path)
+
+    async def _commit_staged(self, path: Path, message: str) -> None:
+        if await self._git("diff", "--cached", "--name-only", "-z", cwd=path):
             await self._git(*self._commit_args(message), cwd=path, env=self._author_env())
 
     def _author_env(self) -> dict[str, str]:
@@ -545,6 +1182,7 @@ class GitWorkspace:
         return bool(out.strip())
 
     async def _fetch_main(self) -> None:
+        await self._verify_fetch_url()
         await self._git("fetch", "--no-tags", self._remote, main_refspec(self._remote, self._main))
 
     async def _rev(self, ref: str, cwd: Path | None = None) -> str:
@@ -564,28 +1202,51 @@ class GitWorkspace:
         return await proc.wait() == 0
 
     async def _git(
-        self, *args: str, cwd: Path | None = None, check: bool = True, env: dict[str, str] | None = None
+        self,
+        *args: str,
+        cwd: Path | None = None,
+        check: bool = True,
+        env: dict[str, str] | None = None,
+        input_data: bytes | None = None,
     ) -> str:
-        """运行一条 git 命令,返回标准输出。失败时抛出带原因的 GitError。env 是在基础环境上额外加的变量。
+        """运行一条 git 命令,返回标准输出。失败时抛出带原因的 GitError。"""
+        code, out, err = await self._git_result(*args, cwd=cwd, env=env, input_data=input_data)
+        if code and check:
+            raise GitError(f"git {' '.join(args)} 失败:{err.decode(errors='replace').strip()}")
+        return out.decode(errors="replace")
 
-        失败是因为上一次 git 操作被中断留下的锁文件(index.lock 等)时,删掉它再重试一次(见 git_locks.py)。"""
+    async def _git_result(
+        self,
+        *args: str,
+        cwd: Path | None = None,
+        env: dict[str, str] | None = None,
+        input_data: bytes | None = None,
+        retry_lock: bool = True,
+    ) -> tuple[int, bytes, bytes]:
+        """返回状态与原始输出。遇到残留锁通常重试一次,但有远端副作用的操作不自动重试。"""
         for attempt in (1, 2):
             proc = await asyncio.create_subprocess_exec(
                 "git",
                 *args,
                 cwd=cwd or self._repo,
                 env={**self._env, **env} if env else self._env,
-                stdin=asyncio.subprocess.DEVNULL,
+                stdin=asyncio.subprocess.DEVNULL if input_data is None else asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            out, err = await proc.communicate()
-            if proc.returncode == 0:
+            try:
+                out, err = await proc.communicate(input_data)
+                code = await proc.wait()
+            except asyncio.CancelledError:
+                with suppress(ProcessLookupError):
+                    proc.kill()
+                await proc.communicate()
+                raise
+            if not (
+                code
+                and attempt == 1
+                and retry_lock
+                and clear_stale_lock(err.decode(errors="replace").strip(), [self._repo.parent])
+            ):
                 break
-            text = err.decode(errors="replace").strip()
-            if attempt == 1 and clear_stale_lock(text, [self._repo.parent]):
-                continue
-            if check:
-                raise GitError(f"git {' '.join(args)} 失败:{text}")
-            break
-        return out.decode(errors="replace")
+        return code, out, err

@@ -20,4 +20,4 @@ export type SystemNotifyKind = 'ready' | 'needs_you' | 'replied' | 'new_defect'
 export type ServerEvent =
   | { type: 'changed' }
   | { type: 'toast'; title: string; body: string; kind: NotificationKind; defectId?: string; quiet: boolean; system?: SystemNotifyKind }
-  | { type: 'accept-progress'; defectId: string; step: number; ota?: string; error?: string; note?: string }
+  | { type: 'accept-progress'; defectId: string; step: number; ota?: string; error?: string; kind?: 'conflict' | 'adjusted'; note?: string }

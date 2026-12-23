@@ -87,7 +87,7 @@ function ChecksCard({ checks }: { checks: CheckResult[] }) {
 }
 
 /** 待审核缺陷的 AI 判断、修复方案(含可折叠的代码对比)和关联提示。 */
-export function FixCards({ fix }: { fix: Fix }) {
+export function FixCards({ fix, mainBranch }: { fix: Fix; mainBranch: string }) {
   const additions = fix.files.reduce((a, f) => a + f.additions, 0)
   const deletions = fix.files.reduce((a, f) => a + f.deletions, 0)
   return (
@@ -121,7 +121,7 @@ export function FixCards({ fix }: { fix: Fix }) {
             <Mono>{fix.branch}</Mono>
           </span>
           <span className={cn(chip, 'font-mono text-xs')}>{fix.commit}</span>
-          <span className={chip}>基于 main</span>
+          <span className={chip}>基于 {mainBranch}</span>
         </div>
         <ConclusionNote conclusion={fix.conclusion} />
         {fix.files.map((f, i) => (
@@ -143,7 +143,7 @@ export function FixCards({ fix }: { fix: Fix }) {
           <CardTitle icon={AlertTriangle}>关联提示</CardTitle>
           {fix.conflicts.map((c) => (
             <p key={`${c.with}-${c.file}`} className="opacity-90">
-              main 上的 <b>{c.with}</b> 修改了同一文件 <Mono>{c.file}</Mono>
+              {mainBranch} 上的 <b>{c.with}</b> 修改了同一文件 <Mono>{c.file}</Mono>
               {c.range ? `(第 ${c.range} 行附近)` : ''}。接受时会自动在最新代码上核对这个方案。
             </p>
           ))}

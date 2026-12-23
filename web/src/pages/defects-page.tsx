@@ -5,7 +5,7 @@ import { actions } from '@/api/actions'
 import { useAppData, useSetup } from '@/api/queries'
 import { EmptyBlock } from '@/components/common/feedback'
 import { useAccepting } from '@/lib/use-accepting'
-import { PinTag, PriorityDot, StateBadge, StateIcon } from '@/components/common/defect-bits'
+import { PinTag, PriorityDot, ProjectTag, StateBadge, StateIcon } from '@/components/common/defect-bits'
 import { Tag } from '@/components/common/tag'
 import { DefectSearch } from '@/components/defect-search'
 import { GroupNav } from '@/components/group-nav'
@@ -16,8 +16,9 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import type { Defect } from '@/types/defect'
 import type { DefectList } from '@/types/list'
 import { isUndone } from '@/types/defect'
-import { continueLabel, needsReprocess } from '@/lib/defect'
+import { continueLabel, defectProject, matchesProject, needsReprocess } from '@/lib/defect'
 import { formatCost } from '@/lib/format'
+import { usesLegacyWorkspace, workspaceBranch } from '@/lib/settings'
 import { groupDefects, listPinInfo, rowExtra } from '@/lib/work'
 import { useUi } from '@/store/ui'
 
@@ -57,7 +58,8 @@ function highlightRow(el: HTMLElement | null) {
 function DefectRow({ defect: d, index }: { defect: Defect; index?: number }) {
   const selected = useUi((s) => s.drawer?.kind === 'detail' && s.drawer.defectId === d.id)
   const openDetail = useUi((s) => s.openDetail)
-  const autoOn = useSetup().data?.settings.autoProcess ?? true
+  const setup = useSetup().data
+  const autoOn = setup?.settings.autoProcess ?? true
   const ref = useRef<HTMLDivElement>(null)
 
   // 置顶或取消置顶后,这一行的位置变了:短暂显示一个淡出的背景,让用户一眼找到它。
@@ -71,6 +73,7 @@ function DefectRow({ defect: d, index }: { defect: Defect; index?: number }) {
     if (was.pinned !== d.pinned || jumped) fadeBackground(ref.current)
   }, [d.pinned, index])
   const accepting = useAccepting(d)
+  const branch = d.targetBranch || workspaceBranch(setup) || '主分支'
   const stop = (fn: () => void) => (e: React.MouseEvent) => {
     e.stopPropagation()
     fn()
@@ -95,17 +98,18 @@ function DefectRow({ defect: d, index }: { defect: Defect; index?: number }) {
           <span className="font-mono text-xs text-muted-foreground">{d.id}</span>
           <PriorityDot priority={d.priority} />
           <PinTag defect={d} />
+          <ProjectTag defect={d} />
           {d.sourceChanged && <Tag tone="warn" title="飞书上改了这条缺陷的内容(已同步到这里)。需要的话点「重新处理」,让 AI 按最新内容再判断">飞书内容有更新</Tag>}
-          {d.state === 'review' && d.needsRecheck && <Tag tone="warn" title="main 上基线之后有提交改过这个方案改的文件。接受时会自动拉取最新 main 并核对">main 有相关改动</Tag>}
+          {d.state === 'review' && d.needsRecheck && <Tag tone="warn" className="block max-w-[200px] truncate leading-5" title={`${branch} 上基线之后有提交改过这个方案改的文件。接受时会自动拉取最新 ${branch} 并核对`}>{branch} 有相关改动</Tag>}
         </div>
         <div className="my-0.5 truncate text-[14.5px] font-semibold">{d.title}</div>
         <div className="truncate text-xs text-faint">
           {d.type} · {d.requirement}
           {/* 转给你的缺陷(处理出错、信息不足):原因用颜色强调,不要淹没在灰色小字里 */}
           {d.state === 'paused' && d.pause?.cause !== 'preempted' ? (
-            <span className={cn('font-medium', d.pause?.reason === 'error' || !d.pause?.reason ? 'text-danger' : 'text-warning')}>{rowExtra(d, autoOn)}</span>
+            <span className={cn('font-medium', d.pause?.reason === 'error' || !d.pause?.reason ? 'text-danger' : 'text-warning')}>{rowExtra(d, autoOn, branch)}</span>
           ) : (
-            rowExtra(d, autoOn)
+            rowExtra(d, autoOn, branch)
           )}
         </div>
       </div>
@@ -178,7 +182,7 @@ function ListFilter({ lists, defects, current, undone }: { lists: DefectList[]; 
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger className="inline-flex h-8 items-center gap-2 rounded-md border bg-card px-3 text-[13px] hover:border-faint" aria-label="选择清单">
         <Layers className="size-3.5 text-muted-foreground" />
-        {current ? current.name : '全部缺陷'}
+        <span className="max-w-[120px] truncate">{current ? current.name : '全部缺陷'}</span>
         <ChevronDown className="size-3.5 text-muted-foreground" />
       </PopoverTrigger>
       <PopoverContent align="end" sideOffset={8} className="w-[380px] gap-0 overflow-hidden rounded-lg p-0 pb-1.5 shadow-pop">
@@ -234,6 +238,23 @@ function ListFilter({ lists, defects, current, undone }: { lists: DefectList[]; 
   )
 }
 
+function ProjectFilter({ projects, current }: { projects: string[]; current: string | null }) {
+  const setViewProject = useUi((s) => s.setViewProject)
+  const options = Array.from(new Set(current === null ? projects : [...projects, current]))
+    .sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }))
+  return (
+    <select
+      aria-label="筛选项目"
+      className="h-8 max-w-[136px] flex-none truncate rounded-md border bg-card px-2 text-[13px] outline-none hover:border-faint focus-visible:ring-2 focus-visible:ring-ring/30"
+      value={current === null ? '' : `project:${current}`}
+      onChange={(e) => setViewProject(e.target.value ? e.target.value.slice('project:'.length) : null)}
+    >
+      <option value="">全部项目</option>
+      {options.map((p) => <option key={p} value={`project:${p}`}>{p || '未标明项目'}</option>)}
+    </select>
+  )
+}
+
 const GROUPS = [
   { id: 'group-needs-you', label: '需要你处理', hint: '待审核,或系统处理不了、转给你的', icon: Inbox, tone: 'warning' },
   { id: 'group-working', label: '处理中', hint: '从上到下就是处理顺序,置顶的排在前面', icon: RefreshCw, tone: 'primary' },
@@ -249,6 +270,7 @@ export function DefectsPage() {
   const { defects, lists } = useAppData()
   const setup = useSetup().data
   const viewListId = useUi((s) => s.viewListId)
+  const viewProject = useUi((s) => s.viewProject)
   const detailOpen = useUi((s) => s.drawer?.kind === 'detail')
   const go = useUi((s) => s.go)
   // 各分组是否展开;「已处理」默认折叠
@@ -263,10 +285,14 @@ export function DefectsPage() {
   const navLock = useRef<{ group: string; defectId?: string } | null>(null)
 
   const filter = lists.find((l) => l.id === viewListId)
-  const g = groupDefects(defects, lists, viewListId)
+  const projectDefects = viewProject === null ? defects : defects.filter((d) => matchesProject(d, viewProject))
+  const g = groupDefects(projectDefects, lists, viewListId)
   const shownDefects = [...g.needsYou, ...g.working, ...g.waiting, ...g.done]
   const shown = shownDefects.length
   const settings = setup?.settings
+  const legacy = setup && usesLegacyWorkspace(setup)
+  const projectNames = [...(settings?.projects ?? []).map((p) => p.name), ...defects.map(defectProject)]
+  const readyProjects = setup?.workspaces?.filter(({ workspace }) => workspace.status === 'ready').length ?? 0
   const autoOn = settings?.autoProcess ?? true
   const undone = defects.filter(isUndone).length
   const counts = [g.needsYou.length, g.working.length, g.waiting.length, g.done.length]
@@ -300,20 +326,22 @@ export function DefectsPage() {
     }
   }
   // 点通知打开缺陷时(openAndLocate),在列表里定位到它:和搜索选中一样展开分组、滚过去、闪一下。
-  // 新缺陷的通知可能比列表数据先到:列表里还没有它时等数据刷新后再定位;它不在当前筛选的清单里,先切回全部缺陷
+  // 新缺陷的通知可能比列表数据先到:等刷新后再定位;清除挡住这个缺陷的筛选。
   const locate = useUi((s) => s.locate)
+  const locatedDefect = locate && defects.find((d) => d.id === locate.defectId)
   const shownIds = shownDefects.map((d) => d.id).join(',')
   useEffect(() => {
-    if (!locate) return
+    if (!locate || !locatedDefect) return
     const id = locate.defectId
     if (!shownDefects.some((d) => d.id === id)) {
-      if (viewListId && defects.some((d) => d.id === id)) useUi.getState().setViewListId(null)
+      if (filter && !filter.defectIds.includes(id)) useUi.getState().setViewListId(null)
+      if (!matchesProject(locatedDefect, viewProject)) useUi.getState().setViewProject(null)
       return
     }
     useUi.getState().clearLocate()
     requestAnimationFrame(() => scrollTo({ kind: 'row', id }))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [locate?.seq, shownIds])
+  }, [locate, locatedDefect, shownIds])
 
   // 刚展开折叠的分组后(渲染完成再滚动),继续完成被打断的滚动
   useEffect(() => {
@@ -375,14 +403,15 @@ export function DefectsPage() {
           <div>
             <h1 className="mb-0.5 text-2xl font-bold tracking-[0.2px]">缺陷</h1>
             <div className="text-muted-foreground">
-              {left > 0 ? `${left} 个还没处理完` : '都处理完了'}
+              {viewProject !== null && !shown ? '没有符合筛选的缺陷' : left > 0 ? `${left} 个还没处理完` : '都处理完了'}
               {filter && `(只看「${filter.name}」)`}
             </div>
           </div>
           <div className="flex-1" />
-          {!detailOpen && (
+          {!detailOpen && setup && (
             <span className="inline-flex h-7 items-center gap-1.5 rounded-md bg-subtle px-2.5 text-[12.5px] text-muted-foreground">
-              <FolderOpen className="size-3.5" /> {setup?.repoName || '未设置项目'} <GitBranch className="size-3.5" /> {settings?.mainBranch ?? 'main'}
+              <FolderOpen className="size-3.5" />
+              {legacy ? <> {setup.repoName || '未设置项目'} <GitBranch className="size-3.5" /> {settings?.mainBranch ?? 'main'}</> : `${readyProjects} 个 Git 项目已就绪`}
             </span>
           )}
         </div>
@@ -396,11 +425,12 @@ export function DefectsPage() {
           type="button"
           onClick={() => go('settings')}
           title="今天已处理的个数、花在 Claude 上的费用。点击去设置里调整自动处理"
-          className={cn('inline-flex h-8 flex-none items-center gap-1.5 rounded-md px-2.5 text-[12.5px] hover:bg-primary-soft', autoOn ? 'bg-subtle text-muted-foreground' : 'bg-warning-soft text-warning')}
+          className={cn('inline-flex h-8 flex-none items-center gap-1.5 rounded-md px-2.5 text-[12.5px] hover:bg-primary-soft', autoOn ? 'bg-subtle text-muted-foreground' : 'bg-warning-soft text-warning', detailOpen && 'px-2')}
         >
           <Zap className={cn('size-3.5', autoOn && 'text-success')} />
-          {autoOn ? `自动处理已开启 · 今天 ${setup?.autoToday ?? 0}${settings?.autoDailyLimit ? `/${settings.autoDailyLimit}` : ''} 个 · ${formatCost(setup?.costToday ?? 0)}${settings?.autoDailyBudget ? `/${formatCost(settings.autoDailyBudget)}` : ''}` : `自动处理已关闭 · 今天已花 ${formatCost(setup?.costToday ?? 0)}`}
+          <span className={cn(detailOpen && 'sr-only')}>{autoOn ? `自动处理已开启 · 今天 ${setup?.autoToday ?? 0}${settings?.autoDailyLimit ? `/${settings.autoDailyLimit}` : ''} 个 · ${formatCost(setup?.costToday ?? 0)}${settings?.autoDailyBudget ? `/${formatCost(settings.autoDailyBudget)}` : ''}` : `自动处理已关闭 · 今天已花 ${formatCost(setup?.costToday ?? 0)}`}</span>
         </button>
+        {(!legacy || viewProject !== null || projectNames.some(Boolean)) && <ProjectFilter projects={projectNames} current={viewProject} />}
         <ListFilter lists={lists} defects={defects} current={filter} undone={undone} />
       </div>
 
@@ -437,8 +467,8 @@ export function DefectsPage() {
           {shown === 0 && (
             <EmptyBlock
               icon={Zap}
-              title={filter ? '这个清单里还没有缺陷' : '没有待处理的缺陷'}
-              desc={filter ? '在清单的编辑里加入缺陷,或在缺陷详情里把缺陷加进来。' : '新缺陷会自动出现在这里并开始处理。'}
+              title={viewProject !== null ? '没有符合项目筛选的缺陷' : filter ? '这个清单里还没有缺陷' : '没有待处理的缺陷'}
+              desc={viewProject !== null ? '可以选择其他项目或切回「全部项目」。' : filter ? '在清单的编辑里加入缺陷,或在缺陷详情里把缺陷加进来。' : '新缺陷会自动出现在这里并开始处理。'}
             />
           )}
         </div>

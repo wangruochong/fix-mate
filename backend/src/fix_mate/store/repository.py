@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 
 from fix_mate.domain.events_log import DefectEvent
-from fix_mate.domain.models import AcceptRecord, AppNotification, Defect, ListRecord
+from fix_mate.domain.models import AcceptRecord, AppNotification, Defect, ListRecord, WorkTarget
 from fix_mate.domain.settings import AppSettings
 
 
@@ -135,7 +135,22 @@ class Repository:
 
     def forced_ids(self) -> set[str]:
         """用户点了「继续」(或对方回复后要继续处理)的缺陷:不受自动处理开关和每日额度的限制。开始处理时移除。"""
-        row = self._conn.execute("SELECT value FROM meta WHERE key = 'forced_ids'").fetchone()
+        return self._scheduled_ids("forced_ids")
+
+    def manual_start_ids(self) -> set[str]:
+        """排队期间点了底栏「开始处理」的缺陷,不和继续/重新处理混用。"""
+        return self._scheduled_ids("manual_start_ids")
+
+    def add_manual_start(self, defect_id: str) -> None:
+        self._save_scheduled_ids("manual_start_ids", self.manual_start_ids() | {defect_id})
+
+    def remove_manual_start(self, defect_id: str) -> None:
+        current = self.manual_start_ids()
+        if defect_id in current:
+            self._save_scheduled_ids("manual_start_ids", current - {defect_id})
+
+    def _scheduled_ids(self, key: str) -> set[str]:
+        row = self._conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
         return set(json.loads(row["value"])) if row else set()
 
     def add_forced(self, defect_id: str) -> None:
@@ -147,10 +162,12 @@ class Repository:
             self._save_forced(current - {defect_id})
 
     def _save_forced(self, ids: set[str]) -> None:
+        self._save_scheduled_ids("forced_ids", ids)
+
+    def _save_scheduled_ids(self, key: str, ids: set[str]) -> None:
         self._conn.execute(
-            "INSERT INTO meta (key, value) VALUES ('forced_ids', ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (json.dumps(sorted(ids)),),
+            "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, json.dumps(sorted(ids))),
         )
 
     # ---------------------------------------------------------------- 通知
@@ -174,6 +191,22 @@ class Repository:
                 self._conn.execute(
                     "UPDATE notifications SET data = ? WHERE id = ?", (n.model_dump_json(exclude_none=True), n.id)
                 )
+
+    # ---------------------------------------------------------------- 处理目标
+
+    def get_work_target(self, defect_id: str) -> WorkTarget | None:
+        row = self._conn.execute("SELECT data FROM work_targets WHERE defect_id = ?", (defect_id,)).fetchone()
+        return WorkTarget.model_validate_json(row["data"]) if row else None
+
+    def save_work_target(self, defect_id: str, target: WorkTarget) -> None:
+        self._conn.execute(
+            "INSERT INTO work_targets (defect_id, data) VALUES (?, ?) "
+            "ON CONFLICT(defect_id) DO UPDATE SET data = excluded.data",
+            (defect_id, target.model_dump_json()),
+        )
+
+    def delete_work_target(self, defect_id: str) -> None:
+        self._conn.execute("DELETE FROM work_targets WHERE defect_id = ?", (defect_id,))
 
     # ---------------------------------------------------------------- AI 会话号
 
@@ -266,7 +299,7 @@ class Repository:
     def clear_all(self) -> None:
         for table in (
             "defects", "lists", "notifications", "meta", "fix_sessions", "accept_progress", "pins", "defect_events",
-            "fix_bases",
+            "fix_bases", "work_targets",
         ):  # fmt: skip
             self._conn.execute(f"DELETE FROM {table}")
 

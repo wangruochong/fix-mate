@@ -1,6 +1,13 @@
 import type { Defect, DefectState, DefectType, PassCategory, Priority, RejectCategory } from '@/types/defect'
 import type { DefectList } from '@/types/list'
 
+/** 项目标签和筛选用已绑定的项目;未绑定时仍能按飞书上的名称找到缺陷。 */
+export const defectProject = (d: Pick<Defect, 'targetProject' | 'project'>) => d.targetProject?.trim() || d.project?.trim() || ''
+
+/** null 表示全部项目,空字符串只匹配没有项目名称的缺陷。 */
+export const matchesProject = (d: Pick<Defect, 'targetProject' | 'project'>, project: string | null) =>
+  project === null || defectProject(d) === project
+
 export const STATE_LABEL: Record<DefectState, string> = {
   review: '待审核',
   paused: '已暂停',
@@ -100,7 +107,7 @@ export const PASS_CATEGORY_LABEL: Record<PassCategory, string> = {
 export const REJECT_CATEGORY_LABEL = Object.fromEntries(REJECT_CATEGORIES.map((c) => [c.key, c.label])) as Record<RejectCategory, string>
 
 /** AI 处理的四个步骤,最后一步是等待用户审核。 */
-export const STEPS = ['判断是否可修复', '基于 main 建临时分支', '修改代码并提交', '等待你审核'] as const
+export const fixSteps = (mainBranch = 'main') => ['判断是否可修复', `基于 ${mainBranch} 建临时分支`, '修改代码并提交', '等待你审核'] as const
 
 export const FINAL_STATES: readonly DefectState[] = ['accepted', 'rejected', 'passed']
 

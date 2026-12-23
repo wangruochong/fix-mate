@@ -8,7 +8,10 @@
 """
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
+
+FIRST_MULTI_PROJECT_SCHEMA = 7
 
 MIGRATIONS = [
     # 版本 0 -> 1:初始表结构
@@ -98,7 +101,31 @@ MIGRATIONS = [
         base_commit TEXT NOT NULL
     );
     """,
+    # 多项目:一轮流程绑定到实际使用的专属仓库。旧正式数据目录不由新版本自动打开。
+    """
+    CREATE TABLE work_targets (
+        defect_id TEXT PRIMARY KEY,
+        data TEXT NOT NULL
+    );
+    """,
 ]
+
+
+class OldDatabase(RuntimeError):
+    pass
+
+
+def reject_old_database(path: Path) -> None:
+    """正式启动时,即使显式指定数据目录也不打开旧版数据库。只读检查,不触发迁移。"""
+    if not path.exists():
+        return
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version < FIRST_MULTI_PROJECT_SCHEMA:
+        raise OldDatabase(
+            "这是旧版 FixMate 的数据目录,新版本不会自动迁移。请用旧版检查并完成未结束的发布,"
+            "然后使用新版默认目录 ~/.fixmate-projects,或指定一个新的 FIXMATE_DATA_DIR。旧数据未修改。"
+        )
 
 
 def open_database(path: Path | str) -> sqlite3.Connection:

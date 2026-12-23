@@ -27,7 +27,17 @@ class JenkinsProject(ApiModel):
     commit_param: str = ""
 
 
+class GitProject(ApiModel):
+    """项目名只作归属标识;用户仓库和实际目标分支分别配置。"""
+
+    id: str | None = None  # 保存时由后端分配,不从项目名或路径推导
+    name: str
+    project_dir: str
+    main_branch: str
+
+
 class AppSettings(ApiModel):
+    projects: list[GitProject] = Field(default_factory=list)
     #: 用户的项目根目录(里面有 .git 的那一层)。FixMate 只在准备时读取它,
     #: 之后所有工作都在系统自己准备的专属仓库里进行,见 services/workspace.py
     project_dir: str = ""
@@ -167,7 +177,15 @@ class WorkspaceState(ApiModel):
     warning: str = ""
 
 
+class ProjectWorkspaceState(ApiModel):
+    id: str
+    name: str
+    main_branch: str
+    workspace: WorkspaceState
+
+
 class SetupState(ApiModel):
+    workspaces: list[ProjectWorkspaceState] = Field(default_factory=list)
     #: 必要的检查都通过了,可以开始使用
     ready: bool
     mode: Literal["dev", "prod"]

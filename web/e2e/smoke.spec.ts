@@ -1,4 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
+import type { Defect } from '../src/types/defect'
+import type { SetupState } from '../src/types/settings'
 
 /**
  * 每个用例开始时都把数据重置成演示数据,并收集控制台报错。
@@ -204,6 +206,64 @@ test('接受流程:7 步完成后缺陷变为已接受', async ({ page }) => {
   await expect(page.getByRole('heading', { name: '已接受并发布' })).toBeVisible({ timeout: 20_000 })
   await page.getByRole('button', { name: '完成' }).click()
   await expect(page.getByText(/^OTA 3\.8\.0\.\d+$/)).toBeVisible() // 详情里的 OTA 标签(弹出提示里的文字更长,不会匹配)
+})
+
+/** 保留正常后端和其余请求,仅用已装饰的响应覆盖正式发布 UI；提交在路由层截获,不触发真实发布。 */
+async function decoratedReview(page: Page, initial: Partial<Defect>) {
+  let patch = initial
+  const project = { id: 'demo-project-id', name: 'TP4', projectDir: '/fixture', mainBranch: 'release/weekly' }
+  await page.route('**/api/setup', async (route) => {
+    const response = await route.fetch()
+    const state = await response.json() as SetupState
+    await route.fulfill({ response, json: { ...state, mode: 'prod', settings: { ...state.settings, projects: [project] }, workspaces: [{ ...project, workspace: state.workspace }] } })
+  })
+  await page.route('**/api/defects', async (route) => {
+    const response = await route.fetch()
+    const defects = await response.json() as Defect[]
+    await route.fulfill({ response, json: defects.map((d) => d.id === 'BUG-2462' ? { ...d, ...patch } : { ...d, project: 'TP1' }) })
+  })
+  await page.route('**/api/defects/BUG-2462/accept', (route) => route.fulfill({ json: { ok: true } }))
+  await page.reload()
+  const projects = page.getByRole('combobox', { name: '筛选项目' })
+  await projects.selectOption({ label: 'TP4' })
+  const target = page.locator('#row-BUG-2462')
+  await expect(target.getByText('TP4', { exact: true })).toBeVisible()
+  await expect(page.locator('#row-BUG-2481')).toHaveCount(0)
+  await target.click()
+  return (next: Partial<Defect>) => { patch = { ...patch, ...next } }
+}
+
+const TARGET = { targetProject: 'TP4', targetBranch: 'release/weekly', targetJob: 'mobile/tp4-ota' }
+
+test('多项目接受显示并提交用户确认的项目、主分支、Jenkins job 和修复提交', async ({ page }) => {
+  await decoratedReview(page, TARGET)
+  const defects = await (await page.request.get('/api/defects')).json() as Defect[]
+  const commit = defects.find((d) => d.id === 'BUG-2462')?.fix?.commit
+  expect(commit).toBeTruthy()
+  await page.getByRole('button', { name: '接受并发布' }).click()
+  const dialog = page.getByRole('dialog', { name: /接受 BUG-2462 的修复方案/ })
+  await expect(dialog.getByText('TP4', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('origin/release/weekly')).toBeVisible()
+  await expect(dialog.getByText('mobile/tp4-ota')).toBeVisible()
+  const accepted = page.waitForRequest((r) => r.url().endsWith('/api/defects/BUG-2462/accept') && r.method() === 'POST')
+  await dialog.getByRole('button', { name: '确认接受' }).click()
+  expect((await accepted).postDataJSON()).toMatchObject({ ...TARGET, fixCommit: commit })
+})
+
+test('项目问题拦截首次接受,但不会拦已有发布记录续跑', async ({ page }) => {
+  const projectIssue = '项目 TP4 没有可用的 Jenkins job。'
+  const update = await decoratedReview(page, { ...TARGET, projectIssue })
+  await page.getByRole('button', { name: '接受并发布' }).click()
+  const dialog = page.getByRole('dialog', { name: /接受 BUG-2462 的修复方案/ })
+  await expect(dialog.getByRole('alert')).toHaveText(projectIssue)
+  await expect(dialog.getByRole('button', { name: '确认接受' })).toBeDisabled()
+  update({ releaseLocked: true })
+  await page.reload()
+  await page.locator('#row-BUG-2462').click()
+  await expect(page.getByText(/这次接受已有进度/)).toBeVisible()
+  await expect(page.getByRole('button', { name: '拒绝', exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: '重试接受' }).click()
+  await expect(dialog.getByRole('button', { name: '确认接受' })).toBeEnabled()
 })
 
 test('待审核时,「去审核」和「在编辑器中打开」在底部栏左侧,和右侧三个决策按钮分开,不用滚动就能看到', async ({ page }) => {
@@ -810,6 +870,27 @@ test('设置里的「自动处理」:总开关、每天上限、信息不足时 
   await expect(page.getByText('自动处理已关闭')).toBeVisible()
 })
 
+test('排队详情只在自动关闭时显示「开始处理」,始终可以立即处理', async ({ page }) => {
+  // 限制自动个数,使打开自动时这条缺陷也稳定留在排队状态。
+  const settings = ((await (await page.request.get('/api/setup')).json()) as SetupState).settings
+  const save = async (autoProcess: boolean) => {
+    const response = await page.request.put('/api/settings', { data: { settings: { ...settings, autoProcess, autoDailyLimit: 1 } } })
+    expect(response.ok()).toBeTruthy()
+  }
+  await save(false)
+  await page.reload()
+  const target = (await (await page.request.post('/api/dev/new-defect')).json()) as Defect
+  await page.locator(`#row-${target.id}`).click()
+  const start = page.getByRole('button', { name: '开始处理', exact: true })
+  const immediately = page.getByRole('button', { name: '立即处理', exact: true })
+  await expect(start).toBeVisible()
+  await expect(immediately).toBeVisible()
+  await save(true)
+  await expect(page.getByText('按处理顺序轮到它时会自动开始,想让它先做可以置顶')).toBeVisible()
+  await expect(start).toHaveCount(0)
+  await expect(immediately).toBeVisible()
+})
+
 test('待审核详情里有复现路径(推断),并说明 AI 没有运行构建和测试', async ({ page }) => {
   await row(page, '登录页点击「忘记密码」无响应').click()
   await expect(page.getByText(/^复现路径/)).toBeVisible()
@@ -1138,6 +1219,38 @@ test('飞书上改了缺陷内容:同步到本地并标出「飞书内容有更�
   await target.click()
   await expect(page.getByText('飞书上的内容有更新')).toBeVisible()
   await expect(page.getByText('飞书上新改的描述')).toBeVisible()
+})
+
+test('缺陷描述把飞书表格显示成表格,保留正文且不会请求表格里的外部资源', async ({ page }) => {
+  const requests: string[] = []
+  await page.route('https://description-fixture.invalid/**', (route) => {
+    requests.push(route.request().url())
+    return route.abort()
+  })
+  const description = [
+    '【现象】\n正常解锁，没有打 step=7 的日志。\n【预期结果】',
+    '<table><tr><th colspan="4">通关日志</th></tr><tr><td><!-- right:start --><span style="color: red">7</span><!-- right:end --></td>',
+    '<td>棋盘障碍物全部清空<br>包括半遮挡物品</td><td><span style="background:url(https://description-fixture.invalid/bg)">count &amp; 工具数量</span>',
+    '<img src="https://description-fixture.invalid/img"><iframe src="https://description-fixture.invalid/frame"></iframe>',
+    '<script>document.title="unexpected"</script></td><td><a href="https://description-fixture.invalid/link">与活动期间对比</a></td></tr></table>',
+    '版本号：226619',
+  ].join('\n')
+  const response = await page.request.post('/api/dev/feishu-edit', { data: { id: 'BUG-2481', description } })
+  expect(response.ok()).toBeTruthy()
+  const target = row(page, '登录页点击「忘记密码」无响应')
+  await expect(target).toContainText('飞书内容有更新', { timeout: 20_000 })
+  await target.click()
+  const content = page.getByTestId('defect-description')
+  const table = content.getByRole('table')
+  await expect(table.getByRole('columnheader', { name: '通关日志' })).toHaveAttribute('colspan', '4')
+  await expect(table.getByRole('cell', { name: '7', exact: true })).toBeVisible()
+  await expect(table.getByRole('cell', { name: /棋盘障碍物/ })).toHaveJSProperty('textContent', '棋盘障碍物全部清空\n包括半遮挡物品')
+  await expect(table.getByRole('cell', { name: 'count & 工具数量' })).toBeVisible()
+  await expect(table.getByRole('cell', { name: '与活动期间对比' })).toBeVisible()
+  await expect(content.locator('p').first()).toHaveJSProperty('textContent', description.split('<table>')[0])
+  await expect(content.getByText('版本号：226619')).toBeVisible()
+  await expect(content.locator('script, iframe, img, a, [style], [src], [href]')).toHaveCount(0)
+  expect(requests).toEqual([])
 })
 
 test('缺陷在飞书上已不在你的待处理里:自动跳过并说明原因', async ({ page }) => {

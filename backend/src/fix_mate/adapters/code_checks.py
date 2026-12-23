@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from fix_mate.adapters.shell import CommandNotFound, CommandTimeout, run
+from fix_mate.domain.scratch import EXCLUDE_SCRATCH_PATHSPEC
 from fix_mate.engine.external import CheckItem
 
 log = logging.getLogger(__name__)
@@ -109,9 +110,14 @@ class CoffeeChecker:
 
     async def _changes(self, workdir: Path, base_commit: str) -> dict[str, Changed]:
         """工作目录相对基线的改动(已提交的、没提交的都算),加上还没被 git 跟踪的新文件。"""
-        diff = await self._git(workdir, "diff", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=AMR", base_commit)
+        diff = await self._git(
+            workdir, "diff", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=AMR", base_commit,
+            "--", EXCLUDE_SCRATCH_PATHSPEC,
+        )  # fmt: skip
         changes = parse_changes(diff)
-        untracked = await self._git(workdir, "ls-files", "--others", "--exclude-standard")
+        untracked = await self._git(
+            workdir, "ls-files", "--others", "--exclude-standard", "--", EXCLUDE_SCRATCH_PATHSPEC
+        )
         for name in untracked.splitlines():
             if name.strip():
                 changes[name.strip()] = Changed(name.strip(), added=True)

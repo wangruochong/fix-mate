@@ -4,7 +4,8 @@ import shutil
 
 import pytest
 
-from fix_mate.adapters.git import ConflictError, GitError, ReviewTarget, parse_review_targets
+from fix_mate.adapters.git import ConflictError, GitError, NothingChanged, ReviewTarget, parse_review_targets
+from fix_mate.domain.scratch import SCRATCH_DIR
 from tests.git_helpers import IDENTITY, Repos, run
 
 
@@ -45,6 +46,163 @@ class TestFixPhase:
         assert {f.name for f in files} == {"a.txt", "new.txt"}
         a = next(f for f in files if f.name == "a.txt")
         assert (a.additions, a.deletions) == (1, 1)
+
+    async def test_scratch_is_not_in_progress_or_the_final_review(self, repos):
+        ws = repos.workspace
+        p = await ws.prepare("BUG-1")
+        scratch = p.path / SCRATCH_DIR
+        scratch.mkdir()
+        (scratch / "test_fix.js").write_text("一次性验证")
+        formal = p.path / "tests" / "test_fix.js"
+        formal.parent.mkdir()
+        formal.write_text("正式回归测试")
+        (p.path / "a.txt").write_text("源码修复\n")
+        await ws.save_progress("BUG-1")
+
+        p = await ws.prepare("BUG-1")
+        assert formal.read_text() == "正式回归测试"
+        assert not scratch.exists()
+        # 检查大小写别名也不会进入修复,但只认根目录下的完整路径名。
+        upper = p.path / SCRATCH_DIR.upper()
+        upper.mkdir()
+        (upper / "evidence.log").write_text("检查结果")
+        similar = p.path / f"{SCRATCH_DIR}-notes"
+        similar.write_text("不是临时目录")
+        before = run(p.path, "rev-parse", "HEAD")
+        assert {f.name for f in await ws.diff(p.base_commit, before)} == {"a.txt", "tests/test_fix.js"}
+        finished = await ws.finish("BUG-1", "fix")
+        assert {f.name for f in await ws.diff(finished.base_commit, finished.commit)} == {
+            "a.txt",
+            "tests/test_fix.js",
+            similar.name,
+        }
+        assert not p.path.exists()
+
+    async def test_only_scratch_does_not_create_a_commit(self, repos):
+        ws = repos.workspace
+        p = await ws.prepare("BUG-1")
+        scratch = p.path / SCRATCH_DIR
+        scratch.mkdir()
+        (scratch / "tmp").write_text("临时文件")
+        with pytest.raises(NothingChanged):
+            await ws.finish("BUG-1", "fix")
+        assert run(p.path, "rev-parse", "HEAD") == p.base_commit
+        assert not scratch.exists()
+        await ws.save_progress("BUG-1")
+        assert not p.path.exists() and run(repos.clone, "rev-parse", p.branch) == p.base_commit
+
+    @pytest.mark.parametrize("tracked", [False, True], ids=["staged", "tracked-in-head"])
+    async def test_scratch_collision_preserves_index_and_files(self, repos, tracked):
+        ws = repos.workspace
+        p = await ws.prepare("BUG-1")
+        scratch = p.path / SCRATCH_DIR / "existing.txt"
+        scratch.parent.mkdir()
+        scratch.write_text("保留现场")
+        run(p.path, "add", "--", str(scratch))
+        if tracked:
+            run(p.path, "commit", "-m", "existing directory")
+            run(p.path, "rm", "--cached", "--", str(scratch))
+        status = run(p.path, "status", "--porcelain")
+        with pytest.raises(GitError, match="已被 Git 跟踪或暂存"):
+            await ws.save_progress("BUG-1")
+        assert scratch.read_text() == "保留现场"
+        assert run(p.path, "status", "--porcelain") == status
+
+    async def test_scratch_symlink_is_not_cleaned(self, repos, tmp_path):
+        ws = repos.workspace
+        p = await ws.prepare("BUG-1")
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "keep.txt").write_text("不在工作目录内")
+        scratch = p.path / SCRATCH_DIR
+        scratch.symlink_to(outside, target_is_directory=True)
+        with pytest.raises(GitError, match="无法确认"):
+            await ws.finish("BUG-1", "fix")
+        assert scratch.is_symlink() and (outside / "keep.txt").read_text() == "不在工作目录内"
+
+    async def test_push_replay_with_only_scratch_reuses_its_commit(self, repos):
+        ws = repos.workspace
+        fix = await finished_fix(repos)
+        await ws.sync_main()
+        picked = await ws.cherry_pick(fix.commit, "fix: BUG-1")
+        await ws.delete_branch("BUG-1")
+        repos.colleague_commit("other.txt", "无关改动\n", "colleague")
+        run(repos.clone, "fetch", "origin", "main")
+        tip = repos.origin_main()
+        p, conflicts = await ws.prepare_push_replay("BUG-1", picked, tip)
+        assert not conflicts
+        candidate = run(p.path, "rev-parse", "HEAD")
+        scratch = p.path / SCRATCH_DIR
+        scratch.mkdir()
+        (scratch / "tmp").write_text("临时验证文件")
+        finished = await ws.finish_push_replay("BUG-1", tip, "fix: BUG-1")
+        assert finished.commit == candidate and not p.path.exists()
+
+    async def test_review_drops_empty_test_additions_including_old_branch_files(self, repos):
+        ws = repos.workspace
+        repos.colleague_commit("client/test/existing.coffee", "old test\n", "existing regression test")
+        p = await ws.prepare("BUG-1")
+        tests = p.path / "client/test"
+        legacy = tests / "Legacy [ClearLog].coffee"
+        legacy.write_text("temporary verification\n")
+        (p.path / "a.txt").write_text("business fix\n")
+        first = await ws.finish("BUG-1", "old fix", drop_empty_tests=True)
+        assert "client/test/Legacy [ClearLog].coffee" in run(repos.clone, "show", "--name-only", first.commit)
+
+        p = await ws.prepare("BUG-1")
+        legacy.write_text("")
+        await ws.save_progress("BUG-1")  # 空脚本已经在旧分支 HEAD 中,不是未跟踪文件
+        p = await ws.prepare("BUG-1")
+        assert legacy.stat().st_size == 0
+        (tests / "also_empty.coffee").touch()
+        (tests / "existing.coffee").write_text("")
+        (tests / "valid.coffee").write_text("assert true\n")
+        (tests / ".gitkeep").touch()
+        (tests / "__init__.py").touch()
+        (tests / "link.coffee").symlink_to("existing.coffee")
+        (tests / "executable.js").touch(mode=0o755)
+        (p.path / "outside.coffee").touch()
+
+        new = await ws.finish("BUG-1", "new fix", drop_empty_tests=True)
+        files = run(repos.clone, "diff", "--name-status", new.base_commit, new.commit).splitlines()
+        assert set(files) == {
+            "M\ta.txt",
+            "M\tclient/test/existing.coffee",
+            "A\tclient/test/valid.coffee",
+            "A\tclient/test/.gitkeep",
+            "A\tclient/test/__init__.py",
+            "A\tclient/test/link.coffee",
+            "A\tclient/test/executable.js",
+            "A\toutside.coffee",
+        }
+
+    async def test_empty_test_rename_is_not_changed_into_a_deletion(self, repos):
+        ws = repos.workspace
+        repos.colleague_commit("client/test/empty.coffee", "", "existing empty test")
+        p = await ws.prepare("BUG-1")
+        (p.path / "client/test/empty.coffee").rename(p.path / "client/test/renamed.coffee")
+        result = await ws.finish("BUG-1", "rename", drop_empty_tests=True)
+        assert run(repos.clone, "diff", "--name-status", "-M", result.base_commit, result.commit) == (
+            "R100\tclient/test/empty.coffee\tclient/test/renamed.coffee"
+        )
+
+    async def test_only_empty_test_additions_dont_create_a_review(self, repos):
+        ws = repos.workspace
+        p = await ws.prepare("BUG-1")
+        (p.path / "tests").mkdir()
+        (p.path / "tests/empty.coffee").touch()
+        with pytest.raises(NothingChanged):
+            await ws.finish("BUG-1", "fix", drop_empty_tests=True)
+        assert run(p.path, "status", "--porcelain") == ""
+        assert run(p.path, "rev-parse", "HEAD") == p.base_commit
+
+    async def test_finish_without_opt_in_keeps_empty_test_additions(self, repos):
+        ws = repos.workspace
+        p = await ws.prepare("BUG-1")
+        (p.path / "tests").mkdir()
+        (p.path / "tests/empty.coffee").touch()
+        result = await ws.finish("BUG-1", "fix")
+        assert run(repos.clone, "diff", "--name-only", result.base_commit, result.commit) == "tests/empty.coffee"
 
     async def test_branch_survives_removing_the_worktree(self, repos):
         await finished_fix(repos)

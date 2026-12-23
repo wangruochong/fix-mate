@@ -31,6 +31,7 @@ class ScheduleContext:
     cost_today: float = 0
     #: 用户点了「继续」、对方回复后要处理的缺陷:不受总开关和额度限制
     forced: frozenset[str] = field(default_factory=frozenset)
+    manual_starts: frozenset[str] = field(default_factory=frozenset)
 
 
 #: 优先级从高到低。数字小的先处理
@@ -83,8 +84,12 @@ def can_start(defect: Defect, ctx: ScheduleContext, pinned: bool) -> bool:
         return not defect.pause.yielded or defect.id in ctx.forced or ctx.auto_process
     if defect.state != "queued":
         return False
-    if pinned or defect.id in ctx.forced:
+    if pinned or defect.id in ctx.forced or defect.id in ctx.manual_starts:
         return True
+    return can_start_automatically(ctx)
+
+
+def can_start_automatically(ctx: ScheduleContext) -> bool:
     return (
         ctx.auto_process
         and (ctx.auto_daily_limit == 0 or ctx.auto_today < ctx.auto_daily_limit)
@@ -124,6 +129,13 @@ class Decision:
     start: Start | None = None
 
 
+def first_after_enabling(defects: DefectsById, pins: Sequence[str], ctx: ScheduleContext, current: Defect) -> Defect:
+    """开启自动时临时拿掉当前任务的运行中优先标记;正在跑的可以继续,不另外占用额度。"""
+    waiting = {**defects, current.id: current.model_copy(update={"state": "queued"})}
+    pinned = set(pins)
+    return next(d for d in queue_order(waiting, pins) if d.id == current.id or can_start(d, ctx, d.id in pinned))
+
+
 def decide(defects: DefectsById, pins: Sequence[str], ctx: ScheduleContext) -> Decision:
     """根据当前所有缺陷、置顶列表和今天的用量,决定现在该暂停谁、或该开始处理谁。
 
@@ -131,7 +143,12 @@ def decide(defects: DefectsById, pins: Sequence[str], ctx: ScheduleContext) -> D
     """
     pinned = set(pins)
     current = next((d for d in defects.values() if d.state == "analyzing"), None)
-    nxt = next((d for d in queue_order(defects, pins) if d is not current and can_start(d, ctx, d.id in pinned)), None)
+    # 「开始处理」本身不抢占。自动开启后如果它本来就能自动开始,仍按原 Blocker 规则处理。
+    nxt = next((
+        d for d in queue_order(defects, pins) if d is not current and can_start(d, ctx, d.id in pinned)
+        and (current is None or d.id not in ctx.manual_starts or d.id in pinned or d.id in ctx.forced
+             or can_start_automatically(ctx))
+    ), None)  # fmt: skip
     if nxt is None:
         return Decision()
     if current is None:

@@ -66,6 +66,7 @@ e2e/         端到端测试(Playwright):smoke、accept-failure 连演示模式�
 | POST / DELETE | `/api/lists/:id/defects[/:defectId]` | 把缺陷加入、移出清单 |
 | POST / DELETE | `/api/lists/:id/pin` | 对清单里没处理完、还没置顶的缺陷批量置顶 / 对里面的缺陷批量取消置顶,返回 `{count}`(实际改了几个) |
 | POST / DELETE | `/api/defects/:id/pin` | 置顶(追加到置顶列表末尾)/ 取消置顶 |
+| POST | `/api/defects/:id/start` | 自动处理关闭时，手动安排已排队的缺陷，不置顶、不打断当前任务 |
 | POST | `/api/defects/:id/process-now` | 立即处理:暂停正在处理的缺陷(让位,稍后自动恢复),把这个放到置顶列表最前面并马上开始 |
 | POST | `/api/defects/:id/resume` | 转给你的缺陷(处理出错 / 信息不足)处理好后继续:重新排队,不受额度限制 |
 | POST | `/api/defects/:id/continue` | 等待补充时不等了,用现有信息重新判断 |
@@ -79,7 +80,7 @@ e2e/         端到端测试(Playwright):smoke、accept-failure 连演示模式�
 | POST | `/api/notifications/read` | 全部标为已读 |
 | GET | `/api/setup` | 首次设置和设置页需要的全部状态(检查结果、设置、工作仓库、今日个数和费用等) |
 | PUT | `/api/settings` | 保存设置(自动保存,每改一项发一次) |
-| POST | `/api/setup/check` `workspace/prepare` `pick-app`、GET `/api/setup/app-icon` | 环境检查、准备专属仓库、选择应用、应用图标 |
+| POST | `/api/setup/check` `workspace/prepare` `pick-app` `pick-project-dir`、GET `/api/setup/app-icon` | 环境检查、准备专属仓库、选择应用、本机项目目录选择、应用图标 |
 | POST | `/api/sync` | 立即从飞书同步 |
 | GET (SSE) | `/api/events` | 事件流,类型见 `types/events.ts`:`changed`(数据变了,前端重新获取)、`toast`(提示,可带 `system` 类别)、`accept-progress`(接受流程进度) |
 | POST | `/api/dev/*` | 开发调试,只在演示模式(开发模式后端)提供:`new-defect`、`bulk`、`reset`、`fail`、`needs-info`、`reply`、`timeout`、`next-day`、`pick-app` |

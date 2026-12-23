@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from fix_mate.adapters.desktop_picker import pick_project_dir
 from fix_mate.adapters.review import app_icon_png, is_known_app, pick_app
 from fix_mate.domain.models import ApiModel, Priority, RejectCategory, UserPassCategory
 from fix_mate.domain.settings import AppSettings, CheckResult, SetupState
@@ -78,6 +79,10 @@ class PassInput(ApiModel):
 class AcceptInput(ApiModel):
     #: 提交信息的前缀,不填就没有。方括号由系统加,这里只填文字
     prefix: str = Field(default="", max_length=60)
+    target_project: str | None = None
+    target_branch: str | None = None
+    target_job: str | None = None
+    fix_commit: str | None = None
 
 
 class SettingsInput(ApiModel):
@@ -242,6 +247,12 @@ async def unpin_defect(defect_id: str, commands: CommandsDep):
     return OK
 
 
+@router.post("/defects/{defect_id}/start")
+async def start_manually(defect_id: str, commands: CommandsDep):
+    await commands.start_manually(defect_id)
+    return OK
+
+
 @router.post("/defects/{defect_id}/process-now")
 async def process_now(defect_id: str, commands: CommandsDep):
     await commands.process_now(defect_id)
@@ -270,7 +281,7 @@ async def nudge(defect_id: str, commands: CommandsDep):
 
 @router.post("/defects/{defect_id}/accept")
 async def accept(defect_id: str, commands: CommandsDep, body: AcceptInput | None = None):
-    await commands.accept(defect_id, body.prefix if body else "")
+    await commands.accept(defect_id, **(body or AcceptInput()).model_dump())
     return OK
 
 
@@ -443,6 +454,12 @@ async def pick_app_route(runtime: RuntimeDep, body: PickAppInput | None = None):
     return {"path": path, "known": is_known_app(path, kind) if path else False}
 
 
+@setup_router.post("/setup/pick-project-dir")
+async def pick_project_dir_route():
+    """系统目录选择窗口只返回用户选中的路径,取消返回 null,不修改设置。"""
+    return {"path": await pick_project_dir()}
+
+
 @setup_router.get("/setup/app-icon")
 async def app_icon(which: Literal["diff", "editor"], runtime: RuntimeDep):
     """设置里选中的应用的图标(PNG)。没有设置、不是 .app 或找不到图标时返回 404,前端退化成通用图标。
@@ -457,9 +474,13 @@ async def app_icon(which: Literal["diff", "editor"], runtime: RuntimeDep):
     return Response(icon, media_type="image/png", headers={"Cache-Control": "no-cache"})
 
 
+class PrepareWorkspaceInput(ApiModel):
+    project_id: str | None = None
+
+
 @setup_router.post("/setup/workspace/prepare")
-async def prepare_workspace(runtime: RuntimeDep):
-    state: SetupState = await runtime.reprepare_workspace()
+async def prepare_workspace(runtime: RuntimeDep, body: PrepareWorkspaceInput | None = None):
+    state: SetupState = await runtime.reprepare_workspace(body.project_id if body else None)
     return state.to_json()
 
 

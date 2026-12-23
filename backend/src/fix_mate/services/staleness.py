@@ -14,6 +14,7 @@
 import asyncio
 import logging
 import re
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Protocol
 
@@ -47,10 +48,17 @@ def defect_of_subject(subject: str) -> str | None:
 
 
 class Staleness:
-    def __init__(self, repo: Repository, git: StaleGit, bus: EventBus, clock: Clock, lock: asyncio.Lock):
+    def __init__(
+        self,
+        repo: Repository,
+        git: StaleGit | Callable[[str], StaleGit],
+        bus: EventBus,
+        clock: Clock,
+        lock: asyncio.Lock,
+    ):
         """lock 是调度器的锁:所有修改缺陷的操作都要持有它。"""
         self._repo = repo
-        self._git = git
+        self._git_for = git if callable(git) else lambda _id: git
         self._bus = bus
         self._clock = clock
         self._lock = lock
@@ -60,7 +68,7 @@ class Staleness:
 
     async def conflicts(self, defect_id: str, base: str, fix: Fix) -> list[FixConflict]:
         """基线之后 main 上改过这个方案所改文件的提交。缺陷自己的提交不算(接受推送了、后面打包失败时它还是待审核)。"""
-        hits = await self._git.commits_touching(base, [f.name for f in fix.files])
+        hits = await self._git_for(defect_id).commits_touching(base, [f.name for f in fix.files])
         found = []
         for short, subject, file in hits:
             owner = defect_of_subject(subject)
@@ -88,11 +96,12 @@ class Staleness:
             conflicts = []
         self.apply(defect, base, conflicts)
 
-    async def latest_base(self) -> str | None:
+    async def latest_base(self, defect_id: str = "") -> str | None:
         """复核之后方案的新基线:取一次远端,返回 main 最新的提交。取不到返回 None(基线保持原样)。"""
         try:
-            await self._git.fetch_main()
-            return await self._git.main_tip()
+            git = self._git_for(defect_id)
+            await git.fetch_main()
+            return await git.main_tip()
         except Exception:
             log.warning("取 main 最新提交失败", exc_info=True)
             return None
@@ -107,31 +116,40 @@ class Staleness:
             if d.state == "review" and d.fix is not None and (base := self._repo.get_fix_base(d.id))
         ]
 
-    async def refresh(self, *, fetch: bool = False) -> None:
+    async def refresh(self, *, fetch: bool = False, project_id: str | None = None) -> None:
         """重算所有待审核方案。fetch 为真时先取远端最新(用户自己推的提交要取了才看得到)。"""
         targets = self._targets()
         if not targets:
             return
-        if fetch:
-            try:
-                await self._git.fetch_main()
-            except Exception:
-                log.warning("取远端主分支失败,按已有的提交判断", exc_info=True)
+        fetched: set[int] = set()
         results = []
         for defect_id, base, fix in targets:
             try:
-                results.append((defect_id, base, await self.conflicts(defect_id, base, fix)))
-            except Exception:  # 基线提交在仓库里找不到等:这一个判断不了,不影响别的
+                target = self._repo.get_work_target(defect_id)
+                if project_id is not None and (target is None or target.project_id != project_id):
+                    continue
+                git = self._git_for(defect_id)
+                if fetch and id(git) not in fetched:
+                    fetched.add(id(git))
+                    try:
+                        await git.fetch_main()
+                    except Exception:
+                        log.warning("取远端主分支失败,按已有的提交判断", exc_info=True)
+                conflicts = await self.conflicts(defect_id, base, fix)
+                results.append((defect_id, base, fix.commit, target, conflicts))
+            except Exception:
                 log.warning("判断 %s 的方案是否过期失败", defect_id, exc_info=True)
         changed = False
         async with self._lock:
-            for defect_id, base, conflicts in results:
+            for defect_id, base, commit, target, conflicts in results:
                 fresh = self._repo.get_defect(defect_id)
                 # 读 git 期间它可能已经被接受、复核、重新处理:不是同一个方案了就丢掉这次结果
                 if (
                     fresh is None
                     or fresh.state != "review"
                     or fresh.fix is None
+                    or fresh.fix.commit != commit
+                    or self._repo.get_work_target(defect_id) != target
                     or self._repo.get_fix_base(defect_id) != base
                 ):
                     continue

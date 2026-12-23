@@ -14,8 +14,10 @@ Claude Code 可能还没登录。所以服务本身(接口、事件流、
 import asyncio
 import contextlib
 import logging
-from contextlib import AsyncExitStack
+from collections.abc import Callable
+from contextlib import AsyncExitStack, nullcontext
 from dataclasses import dataclass
+from uuid import uuid4
 
 from fix_mate.adapters.claude import ClaudeChoices, ClaudeCodeFixer
 from fix_mate.adapters.code_checks import CoffeeChecker
@@ -27,12 +29,12 @@ from fix_mate.adapters.jenkins import JenkinsClient
 from fix_mate.adapters.notifier_app import ensure_app
 from fix_mate.adapters.review import ReviewOpener
 from fix_mate.adapters.sandbox import SANDBOX_IDENTITY
-from fix_mate.adapters.secrets import JENKINS_TOKEN, KeychainSecrets, MemorySecrets, SecretStore
+from fix_mate.adapters.secrets import KeychainSecrets, MemorySecrets, SecretStore
 from fix_mate.adapters.shell import run
 from fix_mate.clock import Clock
 from fix_mate.config import Settings
-from fix_mate.domain.models import Defect
-from fix_mate.domain.settings import AppSettings, SetupState, SyncStatus
+from fix_mate.domain.models import Defect, WorkTarget
+from fix_mate.domain.settings import AppSettings, GitProject, SetupState, SyncStatus, WorkspaceState
 from fix_mate.engine.accepter import GraphAccepter
 from fix_mate.engine.checkpoints import open_checkpointer, reset_checkpoints
 from fix_mate.engine.external import CodeFixer, NoteView
@@ -50,11 +52,12 @@ from fix_mate.services.notifier import Notifier
 from fix_mate.services.poller import FeishuPoller
 from fix_mate.services.preaccept import PreAccept
 from fix_mate.services.presence import Presence
+from fix_mate.services.projects import ProjectRunner, ProjectRuntime, Projects
 from fix_mate.services.recorder import Recorder
 from fix_mate.services.scheduler import Scheduler
 from fix_mate.services.setup import SetupService
 from fix_mate.services.staleness import Staleness
-from fix_mate.services.workspace import WorkspaceManager
+from fix_mate.services.workspace import WorkspaceError, WorkspaceManager
 from fix_mate.store.repository import Repository, RepositoryAcceptProgress, RepositorySessions
 
 log = logging.getLogger(__name__)
@@ -124,6 +127,7 @@ class Engine:
     asker: Asker | None = None
     #: 开发模式的调试操作
     dev: DevTools | None = None
+    project_factory: Callable[[GitProject, WorkspaceManager], ProjectRuntime] | None = None
 
     async def stop(self) -> None:
         if self.poller:
@@ -155,6 +159,9 @@ class Runtime:
         self._overrides = overrides or Overrides()
         self._reload_lock = asyncio.Lock()
         self._prepare_task: asyncio.Task | None = None
+        self._project_tasks: dict[str, asyncio.Task] = {}
+        self._config_lock = asyncio.Lock()
+        self.projects = Projects(repo, lambda: self.setup.settings(), startup.data_dir, bus.changed)
         self.workspace = WorkspaceManager(startup.data_dir, on_change=bus.changed)
         self.engine: Engine | None = None
         # 开发模式下的假飞书和假 Jenkins:重新装配时保持同一份,收件箱里的缺陷和注入的故障不丢
@@ -178,15 +185,22 @@ class Runtime:
             engine_running=lambda: self.engine is not None,
             feishu=self.feishu,
             recorder=self.recorder,
+            project_states=self.projects.states,
         )
 
     def _new_feishu(self) -> FeishuProject:
-        # 项目名取自设置里的 Jenkins 项目:缺陷属于哪个项目,要和打包用哪个 job 对得上
         return FeishuProject(
             space=lambda: self.setup.settings().feishu_space,
-            projects=lambda: [p.key for p in self.setup.settings().jenkins_projects],
+            projects=self._known_projects,
             media_dir=self._startup.data_dir / "feishu-media",  # 飞书里的图片下载到这里,AI 只读
         )
+
+    def _known_projects(self) -> list[str]:
+        s = self.setup.settings()
+        return [p.name for p in s.projects] if self._uses_projects(s) else [p.key for p in s.jenkins_projects]
+
+    def _uses_projects(self, settings: AppSettings) -> bool:
+        return self._startup.multi_project_only or bool(settings.projects)
 
     # ------------------------------------------------------------ 生命周期
 
@@ -195,13 +209,19 @@ class Runtime:
         if self._overrides.runner is not None:  # 测试直接指定了执行器,不需要准备工作仓库
             await self.reload()
         else:
-            self._start_preparing()
+            settings = self.setup.settings()
+            if self._uses_projects(settings):
+                self._start_projects(settings.projects)
+            else:
+                self._start_preparing()
 
     async def wait_prepared(self) -> None:
         """等后台准备(以及随后的引擎启动)结束。测试用。"""
         task = self._prepare_task
         if task is not None:
             await asyncio.shield(task)
+        if self._project_tasks:
+            await asyncio.gather(*(asyncio.shield(t) for t in self._project_tasks.values()))
 
     async def reload(self) -> None:
         """按最新的设置重新装配引擎。进行中的缺陷会先安全地暂停,装配好后由调度自动恢复。"""
@@ -211,12 +231,32 @@ class Runtime:
                 self.engine = await self._build_engine()
 
     async def stop(self) -> None:
+        tasks = list(self._project_tasks.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         await self._cancel_preparing()
         async with self._reload_lock:
             await self._stop_engine()
 
-    async def reprepare_workspace(self) -> SetupState:
+    async def reprepare_workspace(self, project_id: str | None = None) -> SetupState:
         """重新准备工作仓库(失败后重试,或想重新整理时)。"""
+        if self._uses_projects(self.setup.settings()):
+            async with self._config_lock:
+                project = next((p for p in self.setup.settings().projects if p.id == project_id), None)
+                if project is None:
+                    raise DomainError("请选择需要重新准备的项目。")
+                assert project.id is not None
+                if project.id not in self._project_tasks:
+                    scheduler = self.engine.scheduler if self.engine else None
+                    async with scheduler.lock if scheduler else nullcontext():
+                        manager = self.projects.manager(project.id)
+                        if manager and manager.state().status == "ready":
+                            self._guard_project_change({project.id})
+                        # 失败的工作区可以原地重试;_prepare_project 会按绑定查找原副本且不整理。
+                        self.projects.drop(project.id)
+                        self._start_projects([project])
+            return await self.setup.state()
         self._guard_in_flight("重新准备工作仓库")
         await self._cancel_preparing()
         async with self._reload_lock:
@@ -233,7 +273,14 @@ class Runtime:
         if self._overrides.runner is not None:  # 测试直接指定了执行器,不需要首次设置
             return True
         checks = await self.setup.refresh()
-        return SetupService.is_ready(checks, self.setup.settings(), self.workspace.state())
+        settings = self.setup.settings()
+        workspace = self.workspace.state()
+        if self._uses_projects(settings):
+            workspace = next(
+                (p.workspace for p in self.projects.states() if p.workspace.status == "ready"),
+                WorkspaceState(status="uninitialized", detail="没有就绪的项目"),
+            )
+        return SetupService.is_ready(checks, settings, workspace)
 
     # ------------------------------------------------------------ 准备工作仓库
 
@@ -269,6 +316,52 @@ class Runtime:
             log.exception("准备工作仓库或启动引擎失败")
             self._bus.changed()
 
+    def _start_projects(self, projects: list[GitProject]) -> None:
+        for project in projects:
+            assert project.id is not None
+            manager = self.projects.preparing(project.id)
+            self._project_tasks[project.id] = asyncio.create_task(self._prepare_project(project, manager))
+
+    async def _prepare_project(self, project: GitProject, manager: WorkspaceManager) -> None:
+        project_id = project.id
+        assert project_id is not None
+        refs = self._project_bindings(project_id)
+
+        def check_target(remote: str) -> None:
+            target = self.projects.target(project, remote)
+            if any(t != target for _, t in refs):
+                raise WorkspaceError("这个项目的远端或分支和未完成工作的目标不同。请恢复原配置,不会覆盖原工作区。")
+            self.projects.claim(project, remote)
+
+        try:
+            state = await manager.prepare(
+                project.project_dir,
+                project.main_branch,
+                allow_reset=False,
+                require_existing=bool(refs),
+                check_target=check_target,
+                local_identity=SANDBOX_IDENTITY if self._startup.dev else None,
+            )
+            if state.status == "ready":
+                async with self._reload_lock:
+                    if self.engine is None:
+                        if await self._ready():
+                            self.engine = await self._build_engine()
+                    elif self.engine.project_factory is not None and project_id not in self.projects.runtimes:
+                        async with self.engine.scheduler.lock:
+                            self.projects.runtimes[project_id] = self.engine.project_factory(project, manager)
+                            await self.engine.scheduler.reconcile()
+            elif self.engine is not None:
+                await self.engine.commands.reconcile()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("准备项目 %s 的工作仓库失败", project.name)
+            manager.failed("无法准备项目工作仓库,请查看日志后重试。")
+        finally:
+            self._project_tasks.pop(project_id, None)
+            self._bus.changed()
+
     # ------------------------------------------------------------ 装配引擎
 
     def _desktop_notifier(self) -> DesktopNotifier | None:
@@ -299,10 +392,22 @@ class Runtime:
         self._reviewer = None  # 真实引擎装配时才有:假的引擎没有真实的专属仓库可打开
         self._preaccept = None  # 同上:接受前阶段要真实的 git 和改代码的 AI
         self._fake_fixer = None
+        multi = self._uses_projects(settings)
+        project_factory = None
 
         if runner is None and self._startup.engine == "graph":
             try:
-                runner, graph_accepter, feishu, workspace = await self._build_graph_engine(settings, stack)
+                if multi:
+                    project_factory, feishu = await self._project_engine_factory(settings, stack)
+                    self.projects.runtimes.clear()
+                    for p in settings.projects:
+                        manager = self.projects.manager(p.id) if p.id else None
+                        if manager and manager.paths() is not None:
+                            assert p.id is not None
+                            self.projects.runtimes[p.id] = project_factory(p, manager)
+                    runner, graph_accepter = ProjectRunner(self.projects), stub
+                else:
+                    runner, graph_accepter, feishu, workspace = await self._build_graph_engine(settings, stack)
             except BaseException:
                 await stack.aclose()
                 raise
@@ -318,7 +423,17 @@ class Runtime:
             settings=self.setup.settings,
         )
         # 方案可能过期要读 git,只有真实的 git 工作区才有
-        staleness = Staleness(self._repo, workspace, self._bus, self._clock, scheduler.lock) if workspace else None
+        if project_factory:
+            scheduler.projects = self.projects
+            staleness = Staleness(
+                self._repo,
+                lambda defect_id: self.projects.for_defect(defect_id).workspace,
+                self._bus,
+                self._clock,
+                scheduler.lock,
+            )
+        else:
+            staleness = Staleness(self._repo, workspace, self._bus, self._clock, scheduler.lock) if workspace else None
         scheduler.staleness = staleness
         # 信息不足时 @ 创建人要用飞书。开发模式没有真实飞书时用假的,这样调试面板的「信息不足」「对方回复」也能用
         ask_feishu = feishu or (self._dev_feishu if self._startup.dev else None)
@@ -336,6 +451,8 @@ class Runtime:
             staleness,
             self._attachments,
             preaccept=self._preaccept,
+            projects=scheduler.projects,
+            require_jenkins_job=not (self._startup.dev or self._startup.fake_jenkins),
         )
         await scheduler.start()
         await commands.recover_accepts()
@@ -362,33 +479,26 @@ class Runtime:
             dev = DevTools(self._repo, scheduler, asker, self._dev_feishu, self._clock, self._fake_fixer, workspace)
             await dev.materialize_demo_fixes()  # 演示数据里编造的修复提交,补成沙盒仓库里真实存在的
             commands.after_seed = dev.materialize_demo_fixes  # 重置演示数据后也要补
-        return Engine(scheduler, commands, poller, stack, asker, dev)
+        return Engine(scheduler, commands, poller, stack, asker, dev, project_factory)
 
     async def _build_graph_engine(
         self, settings: AppSettings, stack: AsyncExitStack
-    ) -> tuple[GraphRunner, GraphAccepter, FakeFeishu | FeishuProject, GitWorkspace]:
+    ) -> tuple[Runner, Accepter, FakeFeishu | FeishuProject, GitWorkspace]:
         """装配真正的 AI 引擎:修复(git 工作区 + 改代码 + LangGraph 检查点)和接受(git + Jenkins + 飞书)。"""
+        factory, feishu = await self._project_engine_factory(settings, stack)
+        entry = factory(None, self.workspace)
+        self._reviewer, self._preaccept = entry.reviewer, entry.preaccept
+        return entry.runner, entry.accepter, feishu, entry.workspace
+
+    async def _project_engine_factory(self, settings: AppSettings, stack: AsyncExitStack):
+        """同一引擎共用检查点、集成和 AI 客户端;每个项目单独装配 Git 操作。"""
         checkpoints = self._startup.data_dir / "checkpoints.db"
-        if self._repo.take_checkpoint_reset():  # 业务库刚清空重来过:检查点里的旧进度对应的缺陷已经不存在了
+        if self._repo.take_checkpoint_reset():
             reset_checkpoints(checkpoints)
         saver = await stack.enter_async_context(open_checkpointer(checkpoints))
-        paths = self.workspace.paths()
-        if paths is None:
-            raise RuntimeError("工作仓库还没有准备好")
-        repo_dir = paths.repo
         # FixMate 产生的每个提交(修复分支上的、暂停时的临时提交、接受时放进主分支的)的作者:`用户名-fixmate`。
         # 开发沙盒用固定的身份,不取本机的 git 配置
         author = None if self.setup.uses_sandbox() else fixmate_author(await self._git_user_name())
-        workspace = GitWorkspace(
-            repo_dir,
-            paths.worktrees,
-            main_branch=settings.main_branch,
-            author=author,
-            review_dir=paths.review,
-            assess_dir=paths.assess,
-        )  # 修复和接受共用
-
-        self._reviewer = ReviewOpener(workspace, self.setup.settings)  # 审核时跳转到外部 git 客户端
 
         def load_defect(defect_id: str) -> Defect:
             defect = self._repo.get_defect(defect_id)
@@ -405,42 +515,56 @@ class Runtime:
                 log.warning("FIXMATE_FAKE_JENKINS 已开启:接受时不会触发真实的 Jenkins 打包,版本号是假的")
                 jenkins = self._fake_jenkins
             else:
-                jenkins = JenkinsClient(settings=self.setup.settings, token=lambda: self._secrets.get(JENKINS_TOKEN))
+                jenkins = JenkinsClient(settings=self.setup.settings, token=self.setup.jenkins_token)
             feishu = self.feishu
         fixer = self._build_fixer(settings)
         self._fake_fixer = fixer if isinstance(fixer, FakeCodeFixer) else None
         checker = CoffeeChecker(self._startup.data_dir / "tools")  # 改完代码后的轻量检查(coffee 语法等)
-        runner = GraphRunner(
-            fixer=fixer,
-            workspace=workspace,
-            sessions=RepositorySessions(self._repo),
-            checkpointer=saver,
-            load_defect=load_defect,
-            repo_dir=repo_dir,
-            fetch_comments=feishu.fetch_comments,  # AI 处理缺陷时实时读取飞书上的评论
-            note_views=self._note_views,  # 处理人的补充(文字和图片路径)也交给 AI
-            source_media=lambda defect: feishu.fetch_media(defect.id),  # 飞书里的图片(下载到本机)和视频名
-            checker=checker,
-        )
 
-        accepter = GraphAccepter(
-            workspace=workspace,
-            jenkins=jenkins,
-            feishu=feishu,
-            progress=RepositoryAcceptProgress(self._repo),
-            # 演示模式把每一步拉长一点,才看得到步骤切换(演示速度 0.1 时约 1.2 秒);真实模式不停
-            step_delay=0.12 / self._startup.stub_speed if self._startup.dev else 0.0,
-        )
-        # 接受前阶段:点接受后先拉最新 main,冲突转人工,有相关改动时让 AI 在最新代码上核对方案
-        self._preaccept = PreAccept(
-            repo=self._repo,
-            workspace=workspace,
-            fixer=fixer,
-            sessions=RepositorySessions(self._repo),
-            on_cost=lambda defect_id, usd: self._scheduler_add_cost(defect_id, usd),
-            checker=checker,
-        )
-        return runner, accepter, feishu, workspace
+        def build(project: GitProject | None, manager: WorkspaceManager) -> ProjectRuntime:
+            paths = manager.paths()
+            if paths is None:
+                raise RuntimeError("工作仓库还没有准备好")
+            branch = project.main_branch if project else settings.main_branch
+            target = self.projects.target(project, manager.remote_key or "") if project else None
+            workspace = GitWorkspace(
+                paths.repo, paths.worktrees, main_branch=branch, author=author,
+                review_dir=paths.review, assess_dir=paths.assess,
+                expected_remote=target.remote_key if target else None,
+            )  # fmt: skip
+
+            async def before_push(defect_id: str) -> None:
+                assert target is not None
+                if self._repo.get_work_target(defect_id) != target:
+                    raise DomainError("原发布工作区已经不可用,不会推送。")
+                latest = await feishu.fetch_one(defect_id)
+                if latest is None or latest.project != target.project_name:
+                    raise DomainError("飞书缺陷已不在原项目待处理中,不会推送到原分支。")
+                record = self._repo.get_accept_record(defect_id)
+                if record.picked_commit is None:
+                    raise DomainError("没有记下本次合入的提交,不会推送。")
+                await workspace.verify_picked_commit(record.picked_commit)
+
+            runner = GraphRunner(
+                fixer=fixer, workspace=workspace, sessions=RepositorySessions(self._repo), checkpointer=saver,
+                load_defect=load_defect, repo_dir=paths.repo, fetch_comments=feishu.fetch_comments,
+                note_views=self._note_views, source_media=lambda defect: feishu.fetch_media(defect.id), checker=checker,
+            )  # fmt: skip
+            accepter = GraphAccepter(
+                workspace=workspace, jenkins=jenkins, feishu=feishu, progress=RepositoryAcceptProgress(self._repo),
+                strict_target=project is not None and isinstance(jenkins, JenkinsClient),
+                before_push=before_push if project else None,
+                step_delay=0.12 / self._startup.stub_speed if self._startup.dev else 0.0,
+            )  # fmt: skip
+            preaccept = PreAccept(
+                repo=self._repo, workspace=workspace, fixer=fixer, sessions=RepositorySessions(self._repo),
+                on_cost=self._scheduler_add_cost, checker=checker, keep_main=project is not None,
+            )  # fmt: skip
+            return ProjectRuntime(
+                target, workspace, runner, accepter, ReviewOpener(workspace, self.setup.settings), preaccept
+            )
+
+        return build, feishu
 
     def _scheduler_add_cost(self, defect_id: str, usd: float) -> None:
         """接受前核对花的钱记到缺陷上。调度器在引擎装配完成后才有,调用时(接受时)一定已经有了。"""
@@ -509,13 +633,28 @@ class Runtime:
     async def save_settings(
         self, new: AppSettings, *, jenkins_token: str | None = None, clear_jenkins_token: bool = False
     ) -> SetupState:
+        async with self._config_lock:
+            if self._uses_projects(self.setup.settings()) or new.projects:
+                return await self._save_project_settings(new, jenkins_token, clear_jenkins_token)
+            return await self._save_legacy_settings(new, jenkins_token, clear_jenkins_token)
+
+    async def _save_legacy_settings(
+        self, new: AppSettings, jenkins_token: str | None, clear_jenkins_token: bool
+    ) -> SetupState:
         old = self.setup.settings()
         project_changed = (old.project_dir, old.main_branch) != (new.project_dir.strip(), new.main_branch.strip())
         reloaded = False
         if project_changed:
             self._guard_repository_change()
-        saved = await self.setup.save(new, jenkins_token=jenkins_token, clear_jenkins_token=clear_jenkins_token)
-        changed = {k for k, v in saved.model_dump().items() if v != old.model_dump()[k]}
+        engine = self.engine
+        async with engine.scheduler.lock if engine else nullcontext():
+            saved = await self.setup.save(
+                new, jenkins_token=jenkins_token, clear_jenkins_token=clear_jenkins_token, refresh=False
+            )
+            changed = {k for k, v in saved.model_dump().items() if v != old.model_dump()[k]}
+            if engine and not project_changed and not (changed - _NO_RELOAD_FIELDS):
+                await self._apply_scheduling_settings(engine.scheduler, old, saved, changed)
+        await self.setup.refresh()
         if project_changed:
             await self._cancel_preparing()
             async with self._reload_lock:
@@ -528,11 +667,132 @@ class Runtime:
             if needs_reload:
                 await self.reload()
                 reloaded = True
-            elif self.engine is not None and changed & _SCHEDULING_FIELDS:
-                await self.engine.commands.reconcile()
         state = await self.setup.state()
         state.reloaded = reloaded  # 前端据此提示「AI 已用新设置重新准备」,不用自己重复一份哪些设置会重装的清单
         return state
+
+    async def _save_project_settings(
+        self, new: AppSettings, jenkins_token: str | None, clear_jenkins_token: bool
+    ) -> SetupState:
+        old = self.setup.settings()
+        switch = not self._uses_projects(old)
+        old_projects = {p.id: p for p in old.projects if p.id}
+        projects = []
+        ids: set[str] = set()
+        for p in new.projects:
+            if p.id and (p.id not in old_projects or p.id in ids):
+                raise DomainError("项目标识已变更,请刷新后再保存。")
+            project_id = p.id or uuid4().hex
+            ids.add(project_id)
+            projects.append(
+                GitProject(
+                    id=project_id,
+                    name=p.name.strip(),
+                    project_dir=p.project_dir.strip(),
+                    main_branch=p.main_branch.strip(),
+                )
+            )
+        new = new.model_copy(update={"projects": projects, "project_dir": "", "main_branch": "main"})
+        mapping = {p.id: p for p in projects}
+        changed_ids = {i for i in old_projects if old_projects[i] != mapping.get(i)}
+        prepare = [p for p in projects if p.id not in old_projects or p.id in changed_ids]
+        async with self._reload_lock:
+            scheduler = self.engine.scheduler if self.engine else None
+            async with scheduler.lock if scheduler else nullcontext():
+                if switch and (self._repo.all_defects() or self._repo.unfinished_accepts()):
+                    raise DomainError("已有单仓库演示记录,请用新的演示数据目录配置多项目。")
+                self._guard_project_change(changed_ids, replacements=mapping)
+                if new.feishu_space.strip() != old.feishu_space and (
+                    self._repo.all_defects() or self._repo.unfinished_accepts() or self._project_tasks
+                ):
+                    raise DomainError("已有缺陷记录,不能更换飞书空间。请使用独立的数据目录。")
+                if (
+                    self.engine
+                    and self.engine.commands.has_active_accepts()
+                    and (
+                        any(
+                            getattr(new, k) != getattr(old, k)
+                            for k in (
+                                "fixer",
+                                "claude_assess_budget",
+                                "claude_fix_budget",
+                                "claude_timeout",
+                                "poll_seconds",
+                            )
+                        )
+                        or jenkins_token
+                        or clear_jenkins_token
+                        or any(
+                            getattr(old, k) != getattr(new, k)
+                            for k in ("jenkins_url", "jenkins_user", "jenkins_projects")
+                        )
+                    )
+                ):
+                    raise DomainError("还有缺陷正在接受,请等发布完成后再修改会影响引擎或 Jenkins 的配置。")
+                saved = await self.setup.save(
+                    new, jenkins_token=jenkins_token, clear_jenkins_token=clear_jenkins_token, refresh=False
+                )
+                for i in changed_ids:
+                    self.projects.drop(i)
+                self._start_projects(prepare)
+                changed = {k for k, v in saved.model_dump().items() if v != old.model_dump()[k]}
+                reload_engine = switch or not projects or bool(changed - _NO_RELOAD_FIELDS - {"projects"})
+                if scheduler and not reload_engine:
+                    await self._apply_scheduling_settings(scheduler, old, saved, changed)
+        if switch:
+            await self._cancel_preparing()
+        await self.setup.refresh()
+        any_ready = any(p.workspace.status == "ready" for p in self.projects.states())
+        if reload_engine or (self.engine is None and any_ready):
+            await self.reload()
+        self._bus.changed()
+        state = await self.setup.state()
+        state.reloaded = reload_engine
+        return state
+
+    @staticmethod
+    async def _apply_scheduling_settings(
+        scheduler: Scheduler, old: AppSettings, saved: AppSettings, changed: set[str]
+    ) -> None:
+        """持调度锁,使开关变更和队列交接不可分开。"""
+        if not old.auto_process and saved.auto_process:
+            await scheduler.auto_processing_enabled()
+        elif changed & _SCHEDULING_FIELDS:
+            await scheduler.reconcile()
+
+    def _project_bindings(self, project_id: str) -> list[tuple[str, WorkTarget]]:
+        unfinished = self._repo.unfinished_accepts()
+        bindings = {}
+        for d in self._repo.all_defects():
+            target = self._repo.get_work_target(d.id)
+            if target and target.project_id == project_id and d.state != "accepted":
+                bindings[d.id] = target
+        for defect_id, record in unfinished.items():
+            if record.work_target and record.work_target.project_id == project_id:
+                bindings[defect_id] = record.work_target
+        return list(bindings.items())
+
+    def _guard_project_change(
+        self, project_ids: set[str], *, replacements: dict[str | None, GitProject] | None = None
+    ) -> None:
+        for project_id in project_ids:
+            if project_id in self._project_tasks:
+                raise DomainError("这个项目正在准备,请稍后再改。")
+            refs = self._project_bindings(project_id)
+            new = replacements.get(project_id) if replacements else None
+            old = next((p for p in self.setup.settings().projects if p.id == project_id), None)
+            manager = self.projects.manager(project_id)
+            # 源克隆搬家后可以重新选择同一远端的目录;在就绪工作区不动运行中的目标。
+            if (
+                new
+                and old
+                and manager
+                and manager.state().status == "failed"
+                and all(t.project_name == new.name and t.branch == new.main_branch for _, t in refs)
+            ):
+                continue  # 新目录的 origin 仍需与每条绑定校验,否则准备失败
+            if busy := [i for i, _ in refs]:
+                raise DomainError(f"项目有未结束的处理或发布({busy[0]}),请先处理完,不会更换其工作仓库。")
 
     async def sync_now(self) -> int:
         if self.engine is None or self.engine.poller is None:

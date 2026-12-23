@@ -221,4 +221,4 @@ ls -1 "${out}" | grep "^fixmate-${version}-macos-.*\.pkg$" | sed 's/^/  /'
 if [ "${version}" != "${current}" ]; then
   echo "pyproject.toml(和 uv.lock)里的版本号已改成 ${version},记得提交。"
 fi
-echo "用户安装:双击 .pkg;卸载:sudo rm -rf /usr/local/lib/fixmate /usr/local/bin/fixmate(数据在 ~/.fixmate,不受影响)"
+echo "用户安装:双击 .pkg;卸载:sudo rm -rf /usr/local/lib/fixmate /usr/local/bin/fixmate(数据在 ~/.fixmate-projects,不受影响)"

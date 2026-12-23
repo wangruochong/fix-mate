@@ -37,11 +37,15 @@ test('打 OTA 包失败后说明卡在第 5 步,重试被拦下一次,确认后�
   await expect(failed.getByText('已完成的步骤不会重做')).toBeVisible()
   await failed.getByRole('button', { name: '关闭' }).click()
 
-  // 缺陷仍是待审核,详情里有失败卡片,按钮变成「重试接受」
-  await expect(page.getByText('接受卡在了第 5 步「打 OTA 包」')).toBeVisible()
-  // 已经推送到 main 了:只能重试接受,跳过、拒绝、重新处理、去审核都不给(临时分支也已经删了)
+  // 缺陷仍是待审核;关闭弹窗后,详情最后一张卡片仍显示具体原因
+  const detailError = page.getByTestId('accept-failure-detail')
+  await detailError.scrollIntoViewIfNeeded()
+  await expect(detailError).toContainText('接受卡在了第 5 步「打 OTA 包」')
+  await expect(detailError).toContainText('打 OTA 包失败:模拟的故障:服务暂时不可用')
+  await expect(detailError.locator('xpath=following-sibling::*')).toHaveCount(0)
+  // 已经推送到 main 了:先核对构建;跳过、拒绝、重新处理、去审核都不给
   const bar = page.locator('.flex-none.border-t')
-  await expect(bar).toContainText('修复已经推送到 main,只能重试接受')
+  await expect(bar).toContainText('修复已经推送到 main，请先核对 Jenkins 构建是否已发布。')
   for (const name of ['跳过', '拒绝', '去审核', '在编辑器中打开']) await expect(bar.getByRole('button', { name, exact: true })).toHaveCount(0)
   await fail(page, null) // 故障排除
   await page.getByRole('button', { name: '重试接受' }).click()
@@ -50,6 +54,7 @@ test('打 OTA 包失败后说明卡在第 5 步,重试被拦下一次,确认后�
   // 打包可能已经触发过,第一次重试被拦下,要用户先去确认
   const blocked = page.getByRole('dialog', { name: /卡在了第 5 步/ })
   await expect(blocked.getByText(/请先到 Jenkins 确认/)).toBeVisible({ timeout: 15_000 })
+  await expect(blocked.getByText(/上次失败原因:打 OTA 包失败:模拟的故障/)).toBeVisible()
   await blocked.getByRole('button', { name: '重试接受' }).click() // 用户确认后再点
 
   await expect(page.getByRole('heading', { name: '已接受并发布' })).toBeVisible({ timeout: 15_000 })

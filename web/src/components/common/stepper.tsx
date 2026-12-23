@@ -1,14 +1,14 @@
 import { Check, Pause } from 'lucide-react'
 import { cn } from 'cn'
-import { STEPS } from '@/lib/defect'
+import { fixSteps } from '@/lib/defect'
 import { Card } from './feedback'
 
 /** AI 处理的四个步骤。cur 是当前步骤,paused 表示停在这一步。 */
-export function Stepper({ cur, paused }: { cur: number; paused?: boolean }) {
+export function Stepper({ cur, paused, mainBranch }: { cur: number; paused?: boolean; mainBranch?: string }) {
   return (
     <Card>
       <div className="flex">
-        {STEPS.map((label, i) => {
+        {fixSteps(mainBranch).map((label, i) => {
           const done = i < cur
           const current = i === cur
           return (

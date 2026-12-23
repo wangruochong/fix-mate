@@ -73,7 +73,7 @@ class FeishuSync:
             changed = False
             for defect_id, latest in listed.items():
                 defect = self._repo.get_defect(defect_id)
-                if defect is None:
+                if defect is None or defect_id in self._accepting():
                     continue
                 if defect.state == "accepted":
                     status = statuses.get(defect_id)
@@ -100,7 +100,7 @@ class FeishuSync:
     def _sync_fields(self, defect: Defect, latest: Defect) -> bool:
         """飞书上的内容和本地不一样:同步来自飞书的字段,别的(状态、结果、补充…)一概不动。返回有没有改。"""
         diff = [f for f in FEISHU_FIELDS if getattr(defect, f) != getattr(latest, f)]
-        if not diff:
+        if not diff and defect.skip_reason == latest.skip_reason:
             return False
         for f in diff:
             setattr(defect, f, getattr(latest, f))

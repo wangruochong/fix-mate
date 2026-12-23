@@ -31,7 +31,7 @@ from fix_mate.domain.models import (
     RichText,
     SourceMediaInfo,
 )
-from fix_mate.domain.schedule import ScheduleContext, Start, decide
+from fix_mate.domain.schedule import ScheduleContext, Start, decide, first_after_enabling
 from fix_mate.domain.settings import AppSettings
 from fix_mate.engine.external import assess_session_key
 from fix_mate.engine.ports import Failed, Fixed, NeedsInfo, Runner, RunRef, RunResult, Skipped
@@ -42,6 +42,7 @@ from fix_mate.store.repository import Repository
 
 if TYPE_CHECKING:
     from fix_mate.services.asker import Asker
+    from fix_mate.services.projects import Projects
     from fix_mate.services.staleness import Staleness
 
 log = logging.getLogger(__name__)
@@ -134,11 +135,13 @@ class Scheduler:
         self.asker: Asker | None = None
         #: 方案可能过期的重算(要读 git)。没有 git 的引擎(早期演示)里为空:方案不会被标过期
         self.staleness: Staleness | None = None
+        self.projects: Projects | None = None
 
         self.lock = asyncio.Lock()
         self._messages: asyncio.Queue[_Message] = asyncio.Queue()
         self._consumer: asyncio.Task | None = None
         self._current: RunRef | None = None
+        self._manual_run: RunRef | None = None
         #: 执行器已经汇报、但还没被消费协程处理的结果。暂停时要先看这里,见 pause_now
         self._results: dict[RunRef, RunResult] = {}
         self._run_seq = 0
@@ -177,7 +180,7 @@ class Scheduler:
         """定时醒来:今天的额度用完、队列卡住时,没有任何事件会触发调度,过了本地零点额度重置也没人知道。
         所以隔一会儿自己看一眼,**只在有事可做时**才调度,没有变化就不打扰前端(不发 changed)。"""
         async with self.lock:
-            defects = {d.id: d for d in self._repo.all_defects()}
+            defects = self._candidates()
             decision = decide(defects, self._repo.pin_ids(), self._context())
             if decision.pauses or decision.start:
                 await self.reconcile()
@@ -207,6 +210,7 @@ class Scheduler:
         if self._current:
             await self._runner.pause(self._current)
             self._current = None
+            self._manual_run = None
         self._results.clear()
 
     # ---------------------------------------------------------------- 执行器的回调(只入队,不碰数据)
@@ -279,6 +283,7 @@ class Scheduler:
                 if result is None:  # 已经在暂停流程里按结果处理过了
                     return
                 self._current = None
+                self._manual_run = None
                 await self._apply_result(defect, result)
                 await self.reconcile()
 
@@ -371,6 +376,7 @@ class Scheduler:
         self.recorder.resolved(defect.id, defect.outcome)
         self._repo.remove_pin(defect.id)
         self._repo.remove_forced(defect.id)
+        self._repo.remove_manual_start(defect.id)
 
     # ---------------------------------------------------------------- 核心:让现实符合决策
 
@@ -380,7 +386,7 @@ class Scheduler:
         每次状态可能变化之后都要调用:用户操作、缺陷处理完成、收到新缺陷。
         """
         while True:
-            defects = {d.id: d for d in self._repo.all_defects()}
+            defects = self._candidates()
             pins = self._repo.pin_ids()
             decision = decide(defects, pins, self._context())
             if decision.pauses:
@@ -408,6 +414,42 @@ class Scheduler:
             break
         self._bus.changed()
 
+    async def auto_processing_enabled(self) -> None:
+        """只在自动处理刚打开时交回队列。调用者持有锁且已保存新设置。"""
+        run = self._current
+        if run is not None and run == self._manual_run:
+            current = self._repo.get_defect(run.defect_id)
+            self._manual_run = None  # 只为这次切换比较一次;继续运行就不再当作手动任务
+            if current is not None:
+                nxt = first_after_enabling(self._candidates(), self._repo.pin_ids(), self._context(), current)
+                if nxt.id != current.id:
+                    await self.pause_now(current, "preempted", yielded=True)
+                    paused = self._repo.get_defect(current.id)
+                    if paused and paused.pause and paused.pause.yielded:
+                        self._notifier.notify(
+                            "已开启自动处理", f"{current.id} 已保存进度,按队列先处理 {nxt.id}",
+                            "warn", nxt.id,
+                        )  # fmt: skip
+                else:
+                    self._bus.changed()
+                    return
+        await self.reconcile()
+
+    def _start_issue(self, defect: Defect) -> str | None:
+        return self.projects.issue(defect) if self.projects else defect.skip_reason
+
+    def _candidates(self) -> dict[str, Defect]:
+        defects = self._repo.all_defects()
+        running = any(d.state == "analyzing" for d in defects)
+        # 不能运行的任务不抢占;空闲后再走 _start,按原规则将其转给用户。
+        return {
+            d.id: d for d in defects
+            if d.state == "analyzing" or (
+                (self.projects is None or not self.projects.preparing_for(d))
+                and (not running or not self._start_issue(d))
+            )
+        }  # fmt: skip
+
     def _context(self) -> ScheduleContext:
         s = self.settings()
         return ScheduleContext(
@@ -417,6 +459,7 @@ class Scheduler:
             auto_today=self.recorder.auto_today(),
             cost_today=self.recorder.cost_today(),
             forced=frozenset(self._repo.forced_ids()),
+            manual_starts=frozenset(self._repo.manual_start_ids()),
         )
 
     def auto_process_on(self) -> bool:
@@ -433,6 +476,7 @@ class Scheduler:
         if run and run.defect_id == defect.id:
             await self._runner.pause(run)
             self._current = None
+            self._manual_run = None
             # 暂停请求到达时,这次处理可能恰好已经做完。结果丢不得:按结果处理,不再暂停。
             result = self._results.pop(run, None)
             if result is not None:
@@ -446,13 +490,16 @@ class Scheduler:
         不能只靠暂停再 reconcile:暂停之后它不再是「正在处理」,若别的缺陷到达得更早(比如刚重新处理的),
         会被排到前面,这次打断就变成了让位。所以暂停完直接从暂停处恢复它。
         """
+        manual = self._current is not None and self._current == self._manual_run
         await self.pause_now(defect, "preempted")
         fresh = self._repo.get_defect(defect.id)
         paused_by_us = (
             fresh is not None and fresh.state == "paused" and fresh.pause and fresh.pause.cause == "preempted"
         )
         if fresh is not None and paused_by_us and self._current is None:  # 恰好做完的结果已按结果处理,不再开始
-            self._start(Start(fresh.id, resume=True), fresh, pinned=fresh.id in self._repo.pin_ids())
+            started = self._start(Start(fresh.id, resume=True), fresh, pinned=fresh.id in self._repo.pin_ids())
+            if started and manual:
+                self._manual_run = self._current
 
     async def fail_now(self, defect: Defect, message: str) -> None:
         """让正在处理的缺陷立刻出错(开发调试用):停下执行器,按处理失败转给用户。"""
@@ -497,13 +544,19 @@ class Scheduler:
 
     def _start(self, start: Start, defect: Defect, *, pinned: bool) -> bool:
         """开始处理一个缺陷。返回 False 表示它处理不了、已直接跳过,没有占用执行者。"""
-        if defect.skip_reason:  # 导入时就知道处理不了(比如缺少所属项目):不浪费 AI,直接跳过并说明原因
-            self._skip_before_running(defect)
+        issue = self._start_issue(defect)
+        if issue:
+            self._skip_before_running(defect, issue)
             return False
+        if self.projects:
+            self.projects.bind_for_run(defect)  # 绑定先于会话、检查点和 Git 工作目录创建
         # 只有自动开始的新缺陷占每日个数额度:置顶的、用户点了继续的、从暂停处恢复的都不算
-        if defect.state == "queued" and not pinned and defect.id not in self._repo.forced_ids():
+        forced = defect.id in self._repo.forced_ids()
+        manual = not (pinned or forced) and defect.id in self._repo.manual_start_ids()
+        if defect.state == "queued" and not pinned and not manual and not forced:
             self.recorder.auto_started(defect.id)
         self._repo.remove_forced(defect.id)
+        self._repo.remove_manual_start(defect.id)
         snapshot = defect.model_copy(deep=True)  # 给执行器的是启动前的样子,里面有暂停信息
         if not start.resume:
             defect.step = 0
@@ -512,15 +565,17 @@ class Scheduler:
         self._repo.save_defect(defect)
         self._run_seq += 1
         self._current = RunRef(defect.id, self._run_seq)
+        self._manual_run = self._current if manual and not self.auto_process_on() else None
         log.info("开始处理 %s(%s)", defect.id, "从上次的进度接着做" if start.resume else "从头开始")
         self._runner.start(self._current, snapshot, start.resume, self)
         return True
 
-    def _skip_before_running(self, defect: Defect) -> None:
+    def _skip_before_running(self, defect: Defect, reason: str) -> None:
         """轮到它但处理不了:转给用户并写明原因(不自动跳过,飞书上它还是你的)。reconcile 的循环会接着选下一个。"""
-        reason = defect.skip_reason or ""
-        defect.step = None
+        if not self._repo.get_work_target(defect.id):
+            defect.step = None
         self.hand_off(defect, "blocked", reason)
         self._repo.remove_pin(defect.id)  # 它在等用户,不该占着置顶位置
         self._repo.remove_forced(defect.id)
+        self._repo.remove_manual_start(defect.id)
         self._notifier.notify(f"{defect.id} 现在没法处理,请你看一下", reason, "warn", defect.id, system="needs_you")

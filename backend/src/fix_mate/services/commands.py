@@ -38,13 +38,15 @@ from fix_mate.domain.models import (
     NoteImage,
     PassCategory,
     Passed,
+    PushReplay,
     RejectCategory,
     Rejected,
 )
 from fix_mate.domain.schedule import queue_order
 from fix_mate.domain.stats import Stats
+from fix_mate.engine.accepter import GraphAccepter
 from fix_mate.engine.external import Feishu
-from fix_mate.engine.ports import PRECHECK_STEP, Accepter, AcceptFailed
+from fix_mate.engine.ports import PRECHECK_STEP, Accepter, AcceptFailed, AcceptReviewRequired
 from fix_mate.seed import apply_seed
 from fix_mate.services.asker import Asker
 from fix_mate.services.attachments import AttachmentStore, validate_note
@@ -53,6 +55,8 @@ from fix_mate.services.events import EventBus
 from fix_mate.services.feishu_sync import FeishuSync
 from fix_mate.services.notifier import Notifier
 from fix_mate.services.preaccept import PreAccept, conflict_message
+from fix_mate.services.projects import ProjectRuntime, Projects
+from fix_mate.services.push_recovery import PushRecovery
 from fix_mate.services.scheduler import Scheduler
 from fix_mate.services.staleness import Staleness
 from fix_mate.services.stats import RANGE_DAYS, compute_stats, fold_events
@@ -95,9 +99,15 @@ class Commands:
         staleness: Staleness | None = None,
         attachments: AttachmentStore | None = None,
         preaccept: PreAccept | None = None,
+        projects: Projects | None = None,
+        require_jenkins_job: bool = False,
     ):
         #: 接受前阶段(拉最新 main、冲突转人工、AI 在最新代码上核对)。没有(早期演示、部分测试)就直接开始七步
         self._preaccept = preaccept
+        self._projects = projects
+        self._require_jenkins_job = require_jenkins_job
+        self._publishing: dict[str, str] = {}
+        self._closing = False
         #: 接受前阶段正在做的事,界面显示用(不存库)
         self._accept_notes: dict[str, str] = {}
         #: 补充信息的图片文件。没有(部分测试)时不能添加补充
@@ -162,6 +172,7 @@ class Commands:
         )
 
     async def shutdown(self) -> None:
+        self._closing = True
         for task in list(self._tasks):
             task.cancel()
         for task in list(self._tasks):
@@ -223,6 +234,17 @@ class Commands:
                 quiet=True,
             )
             return {"count": len(hit)}
+
+    async def start_manually(self, defect_id: str) -> None:
+        """只在自动关闭时安排一条已排队的缺陷。不丢进度,不插队。"""
+        async with self._scheduler.lock:
+            defect = self._get_defect(defect_id)
+            if self._scheduler.auto_process_on():
+                raise DomainError("自动处理已开启,轮到这个缺陷时会自动开始。")
+            if defect.state != "queued":
+                raise DomainError("只有排队中的缺陷可以手动开始处理。")
+            self._repo.add_manual_start(defect_id)
+            await self._scheduler.reconcile()
 
     async def process_now(self, defect_id: str) -> None:
         """立即处理:暂停正在处理的缺陷(保存进度,稍后自动恢复),把这个缺陷放到置顶列表最前面并马上开始。
@@ -488,7 +510,13 @@ class Commands:
                 await self._scheduler.pause_now(defect, "preempted")  # 进度保存好(改了一半的修改存成临时提交)
             defect = self._get_defect(defect_id)  # 暂停期间它可能恰好处理完了,以最新的为准
             await self._undo_unpushed_accept(defect_id)
-            branch_kept = await self._scheduler.reset_progress(defect_id)
+            target = self._repo.get_work_target(defect_id)
+            assignment = latest.project if latest is not None else defect.project
+            if self._projects and target and assignment != target.project_name:
+                await self._scheduler.discard_progress(defect_id)
+                branch_kept = False
+            else:
+                branch_kept = await self._scheduler.reset_progress(defect_id)
             update: dict = {
                 "state": "queued",
                 "outcome": None,
@@ -511,6 +539,7 @@ class Commands:
                 self._repo.save_defect(defect.model_copy(update=update))
                 self._repo.delete_accept_record(defect_id)
                 self._repo.delete_fix_base(defect_id)
+                self._repo.remove_manual_start(defect_id)
                 if not branch_kept:
                     self._repo.delete_session_id(defect_id)
             self._scheduler.recorder.reprocessed(defect_id)
@@ -533,69 +562,130 @@ class Commands:
     async def open_review(self, defect_id: str, kind: Literal["diff", "editor"] = "diff") -> None:
         """去审核(diff):让审核目录停在修复提交上,用设置里的外部 git 客户端打开。
         在编辑器中打开(editor):同一个审核目录,用设置里的代码编辑器打开,看整个项目。只对待审核的缺陷。"""
-        if self._reviewer is None:
-            raise DomainError("当前模式不支持跳转到外部工具")
         async with self._scheduler.lock:
             self._get_review_defect(defect_id)
-            if defect_id in self._accepting:  # 接受第 3 步就删了临时分支,这时打开只会报「分支不存在」
+            if defect_id in self._accepting:
                 raise DomainError("这个缺陷正在接受并发布,临时分支可能已经删除,不能再打开审核")
-            # 用专门的审核目录,和接受流程、处理中的缺陷互不干扰
+            project = self._projects.for_defect(defect_id) if self._projects else None
+            reviewer = project.reviewer if project else self._reviewer
+            if reviewer is None:
+                raise DomainError("当前模式不支持跳转到外部工具")
             if kind == "editor":
-                await self._reviewer.open_in_editor(defect_id)
+                await reviewer.open_in_editor(defect_id)
             else:
-                await self._reviewer.open(defect_id)
+                await reviewer.open(defect_id)
 
-    async def accept(self, defect_id: str, prefix: str = "") -> None:
-        """接受方案。接受流程耗时较长,在后台执行,进度通过事件流汇报。prefix 是提交信息的前缀,可以不填。"""
-        reason = self._accepter.unavailable_reason()
-        if reason:  # 在做任何事之前拦下:接受包含 push,不能做到一半才发现打不了包
-            raise DomainError(reason)
+    def has_active_accepts(self) -> bool:
+        return bool(self._accepting)
+
+    async def accept(
+        self, defect_id: str, prefix: str = "", *, target_project: str | None = None,
+        target_branch: str | None = None, target_job: str | None = None, fix_commit: str | None = None,
+    ) -> None:  # fmt: skip
+        """接受方案,在后台执行;多项目模式只接受与确认框一致的那份方案和目标。"""
         async with self._scheduler.lock:
             defect = self._get_review_defect(defect_id)
             if defect_id in self._accepting:
                 return
             if defect.accept_error is not None and defect.accept_error.kind == "conflict":
-                raise DomainError(
-                    "这个缺陷和 main 有没解决的冲突:请在审核目录解决并提交,再点「我已解决并提交」;或点「重新处理」。"
-                )
+                raise DomainError("这个缺陷有没解决的冲突:请在工作目录解决后点「我已解决冲突」;或点「重新处理」。")
+            if self._closing:
+                raise DomainError("引擎正在停止,请稍后再试。")
+            project = self._projects.for_defect(defect_id) if self._projects else None
+            record = self._repo.get_accept_record(defect_id)
+            job = None
+            if project:
+                assert self._projects is not None and defect.fix is not None
+                target, job = self._projects.publication_target(defect)
+                started = not self._is_fresh_accept(defect_id)
+                if started and (record.work_target != target or record.fix_commit != defect.fix.commit):
+                    raise DomainError("与已有发布记录的工作区或修复提交不一致,不能重新发布。")
+                if not started and (issue := self._projects.issue(defect)):
+                    raise DomainError(issue)
+                if not started and (target_project, target_branch, target_job or None, fix_commit) != (
+                    target.project_name,
+                    target.branch,
+                    job,
+                    defect.fix.commit,
+                ):
+                    raise DomainError("审核时的方案或发布目标已变更,请刷新详情后重新确认。")
+                if not started and self._require_jenkins_job and not job:
+                    raise DomainError(f"项目「{target.project_name}」还没有匹配的 Jenkins 任务。")
+                if record.done < PUSHED_STEPS:
+                    self._check_publish_slot(project, defect_id)
+                    self._publishing[target.project_id] = defect_id
+            accepter = project.accepter if project else self._accepter
+            if reason := accepter.unavailable_reason():
+                self._release_publish_slot(project, defect_id)
+                raise DomainError(reason)
             self._accepting.add(defect_id)
-        self._bus.changed()  # 列表和详情要马上标出「接受中」
-        self._spawn(self._run_accept(defect, prefix))
+        self._bus.changed()
+        self._spawn(self._run_accept(defect, prefix, project, job))
 
-    async def _run_accept(self, defect: Defect, prefix: str = "") -> None:
-        async with self._scheduler.lock:  # 重试时,先清掉上一次的失败提示
-            fresh = self._get_defect(defect.id)
-            if fresh.accept_error:
-                fresh.accept_error = None
-                self._repo.save_defect(fresh)
-                self._bus.changed()
+    def _check_publish_slot(self, project: ProjectRuntime, defect_id: str) -> None:
+        assert project.target is not None and self._projects is not None
+        owner = self._publishing.get(project.target.project_id)
+        if owner and owner != defect_id:
+            raise DomainError(f"同一项目的 {owner} 正在合入或推送,请稍后再试。")
+        self._projects.check_other_release(project.target, defect_id)
 
-        log.info("开始接受 %s", defect.id)
-        if self._preaccept is not None and self._is_fresh_accept(defect.id):
-            updated = await self._run_preaccept(defect)
-            if updated is None:  # 冲突、方案被调整或出错:已经记下,不继续
-                return
-            defect = updated
-        await self._run_steps(defect, prefix)
+    def _release_publish_slot(self, project: ProjectRuntime | None, defect_id: str) -> None:
+        if project and project.target and self._publishing.get(project.target.project_id) == defect_id:
+            del self._publishing[project.target.project_id]
+
+    async def _run_accept(
+        self, defect: Defect, prefix: str = "", project: ProjectRuntime | None = None, job: str | None = None
+    ) -> None:
+        try:
+            async with self._scheduler.lock:
+                fresh = self._get_defect(defect.id)
+                if fresh.accept_error:
+                    fresh.accept_error = None
+                    self._repo.save_defect(fresh)
+                    self._bus.changed()
+            log.info("开始接受 %s", defect.id)
+            if project and self._is_fresh_accept(defect.id) and self._feishu is not None:
+                assert project.target is not None
+                latest = await self._latest_from_feishu(defect.id)
+                if latest is None or latest.project != project.target.project_name:
+                    raise DomainError("飞书所属项目已变更,不会合入旧方案。请按新项目重新处理。")
+            preaccept = project.preaccept if project else self._preaccept
+            if preaccept is not None and self._is_fresh_accept(defect.id):
+                updated = await self._run_preaccept(defect, preaccept)
+                if updated is None:
+                    return
+                defect = updated
+            if project:
+                assert project.target is not None and defect.fix is not None
+                defect.project = project.target.project_name
+                record = self._repo.get_accept_record(defect.id)
+                record.work_target = project.target
+                record.fix_commit = defect.fix.commit
+                self._repo.save_accept_record(defect.id, record)
+            await self._run_steps(defect, prefix, project, job)
+        except Exception as e:
+            log.exception("接受 %s 意外中断", defect.id)
+            await self._record_accept_failure(defect.id, PRECHECK_STEP, str(e))
+        finally:
+            self._release_publish_slot(project, defect.id)
 
     def _is_fresh_accept(self, defect_id: str) -> bool:
         """七步还没有开始过。开始过(重试、已经推送)就不能再跑接受前阶段:它会换掉已经推送的提交。"""
         record = self._repo.get_accept_record(defect_id)
         return record.done == 0 and record.running is None
 
-    def _set_note(self, defect_id: str, text: str | None) -> None:
+    def _set_note(self, defect_id: str, text: str | None, *, step: int = 0) -> None:
         if text is None:
             self._accept_notes.pop(defect_id, None)
         else:
             self._accept_notes[defect_id] = text
-            self._bus.publish(AcceptProgressEvent(defect_id=defect_id, step=0, note=text))
+            self._bus.publish(AcceptProgressEvent(defect_id=defect_id, step=step, note=text))
         self._bus.changed()
 
-    async def _run_preaccept(self, defect: Defect) -> Defect | None:
+    async def _run_preaccept(self, defect: Defect, preaccept: PreAccept) -> Defect | None:
         """接受前阶段。返回换成了新方案的缺陷(继续七步);冲突、方案被调整、出错返回 None(已经记下原因)。"""
-        assert self._preaccept is not None
         try:
-            result = await self._preaccept.run(defect, lambda text: self._set_note(defect.id, text))
+            result = await preaccept.run(defect, lambda text: self._set_note(defect.id, text))
         except Exception as e:  # git、AI 出的任何错都要告诉用户,不能让后台任务悄悄死掉。重试会再跑一遍
             log.exception("接受 %s 前核对最新代码失败", defect.id)
             self._set_note(defect.id, None)
@@ -616,21 +706,52 @@ class Commands:
                 if result.base:
                     self._repo.save_fix_base(defect.id, result.base)
                 self._repo.save_defect(fresh)
+        if result.kind == "proceed" and result.base and self._projects:
+            record = self._repo.get_accept_record(defect.id)
+            # 记录实际检查过的 tip;后面切换主分支与这里检查的版本可能不同。
+            record.reviewed_base = result.base
+            self._repo.save_accept_record(defect.id, record)
         if result.kind == "adjusted":
             log.info("接受 %s:方案已根据最新代码调整,等用户重新确认", defect.id)
             await self._record_accept_failure(defect.id, PRECHECK_STEP, result.message, kind="adjusted")
             return None
         return self._get_defect(defect.id)
 
-    async def _run_steps(self, defect: Defect, prefix: str = "") -> None:
+    async def _run_steps(self, defect: Defect, prefix: str, project: ProjectRuntime | None, job: str | None) -> None:
         def progress(step: int, ota: str | None) -> None:
+            if step >= PUSHED_STEPS:
+                self._accept_notes.pop(defect.id, None)
+                self._release_publish_slot(project, defect.id)  # Jenkins 等待不占 Git 发布位置
             self._bus.publish(AcceptProgressEvent(defect_id=defect.id, step=step, ota=ota))
 
+        accepter = project.accepter if project else self._accepter
+        preaccept = project.preaccept if project else self._preaccept
         try:
-            result = await self._accepter.accept(defect, progress, prefix)
+            if project and isinstance(accepter, GraphAccepter):
+                recovery = PushRecovery(
+                    self._repo, project, defect,
+                    note=lambda text: self._set_note(defect.id, text, step=3),
+                    validate=lambda: accepter.validate_push(defect.id),
+                    handoff=lambda replay: self._return_push_to_review(defect.id, replay),
+                )  # fmt: skip
+                result = await accepter.accept(
+                    defect, progress, prefix, expected_job=job if self._require_jenkins_job else None,
+                    push_action=recovery.push,
+                )  # fmt: skip
+            else:
+                result = await accepter.accept(defect, progress, prefix)
+        except AcceptReviewRequired:
+            self._set_note(defect.id, None)
+            return
         except AcceptFailed as e:
+            self._set_note(defect.id, None)
             log.warning("接受 %s 在第 %d 步失败:%s", defect.id, e.step + 1, e.message)
-            if e.conflict and self._preaccept is not None and await self._conflict_after_steps(defect):
+            if (
+                e.conflict
+                and (project is None or e.step == 1)
+                and preaccept is not None
+                and await self._conflict_after_steps(defect, preaccept)
+            ):
                 return
             await self._record_accept_failure(defect.id, e.step, e.message)
             return
@@ -649,20 +770,43 @@ class Commands:
             self._repo.save_defect(fresh)
             self._scheduler.record_resolved(fresh)
             self._accepting.discard(defect.id)
-            await self._accepter.forget(defect.id)  # 状态已保存,接受进度可以清掉了
-            await self._scheduler.discard_progress(defect.id)  # 修复阶段留下的检查点也不再需要
+            await accepter.forget(defect.id)  # 状态已保存,接受进度可以清掉了
+            try:
+                await self._scheduler.discard_progress(defect.id)  # 修复阶段留下的检查点也不再需要
+            except Exception:
+                log.exception("已接受 %s,清理修复进度失败", defect.id)
             self._bus.publish(AcceptProgressEvent(defect_id=defect.id, step=7, ota=result.ota))
             await self._scheduler.reconcile()
             self._notifier.notify(
                 f"已接受 {defect.id}", f"OTA {result.ota} 已打包,飞书已评论 #{result.ota}", "ok", defect.id
             )
-        await self._refresh_staleness()  # main 动了:别的待审核方案可能因此过期
+        await self._refresh_staleness(project)  # 只重算这条目标分支上的关联方案
 
-    async def _conflict_after_steps(self, defect: Defect) -> bool:
+    async def _return_push_to_review(self, defect_id: str, replay: PushReplay) -> None:
+        """Git 现场已经准备好且没有推送,原发布进度不再可续跑。"""
+        assert replay.handoff is not None
+        async with self._scheduler.lock:
+            defect = self._get_defect(defect_id)
+            with self._repo.transaction():
+                if replay.fix is not None:
+                    defect.fix = replay.fix
+                    defect.needs_recheck = False
+                    self._repo.save_fix_base(defect_id, replay.tip)
+                defect.accept_error = replay.handoff
+                self._repo.save_defect(defect)
+                self._repo.delete_accept_record(defect_id)
+            self._accepting.discard(defect_id)
+            self._accept_notes.pop(defect_id, None)
+            self._bus.publish(
+                AcceptProgressEvent(defect_id=defect_id, step=3, error=replay.handoff.message, kind=replay.handoff.kind)
+            )
+            self._notifier.notify(f"{defect_id} 需要你确认", replay.handoff.message, "warn", defect_id)
+            self._bus.changed()
+
+    async def _conflict_after_steps(self, defect: Defect, preaccept: PreAccept) -> bool:
         """七步里把修复放进 main 时冲突了(快速通道里 git 偶发的):重试没有用,改走冲突现场。成功返回 True。"""
-        assert self._preaccept is not None
         try:
-            files = await self._preaccept.conflict_site(defect)
+            files = await preaccept.conflict_site(defect)
         except Exception:
             log.exception("准备 %s 的冲突现场失败", defect.id)
             return False
@@ -674,23 +818,25 @@ class Commands:
 
     async def conflict_resolved(self, defect_id: str) -> None:
         """用户在冲突现场解决了冲突(做完 `git rebase --continue`):校验、更新方案,回到待审核请他重新确认。后台执行。"""
-        if self._preaccept is None:
-            raise DomainError("当前模式不支持这个操作")
         async with self._scheduler.lock:
             defect = self._get_review_defect(defect_id)
+            project = self._projects.for_defect(defect_id) if self._projects else None
+            preaccept = project.preaccept if project else self._preaccept
+            if preaccept is None:
+                raise DomainError("当前模式不支持这个操作")
             if defect.accept_error is None or defect.accept_error.kind != "conflict":
                 raise DomainError("这个缺陷没有待解决的冲突")
             if defect_id in self._accepting:
                 return
             self._accepting.add(defect_id)
         self._bus.changed()
-        self._spawn(self._run_resolved(defect))
+        self._spawn(self._run_resolved(defect, preaccept))
 
-    async def _run_resolved(self, defect: Defect) -> None:
-        assert self._preaccept is not None and defect.accept_error is not None
+    async def _run_resolved(self, defect: Defect, preaccept: PreAccept) -> None:
+        assert defect.accept_error is not None
         files = list(defect.accept_error.files)
         try:
-            result = await self._preaccept.conflict_resolved(defect, lambda text: self._set_note(defect.id, text))
+            result = await preaccept.conflict_resolved(defect, lambda text: self._set_note(defect.id, text))
         except Exception as e:  # 校验没通过(变基没结束、有未提交的改动、语法错误……):原因让用户看懂,他改好后可以再点
             self._set_note(defect.id, None)
             log.warning("%s 解决冲突后的校验没通过:%s", defect.id, e)
@@ -707,11 +853,11 @@ class Commands:
             self._repo.save_defect(fresh)
         await self._record_accept_failure(defect.id, PRECHECK_STEP, result.message, kind="adjusted")
 
-    async def _refresh_staleness(self) -> None:
+    async def _refresh_staleness(self, project: ProjectRuntime | None = None) -> None:
         if self._staleness is None:
             return
         try:
-            await self._staleness.refresh()
+            await self._staleness.refresh(project_id=project.target.project_id if project and project.target else None)
         except Exception:  # 只是提示,不能因此让接受的后台任务报错
             log.exception("重算方案是否过期失败")
 
@@ -726,18 +872,33 @@ class Commands:
             fresh.accept_error = AcceptError(step=step, message=message, kind=kind, files=files or [])
             self._repo.save_defect(fresh)
             self._accepting.discard(defect_id)
-            self._bus.publish(AcceptProgressEvent(defect_id=defect_id, step=step, error=message))
+            self._bus.publish(AcceptProgressEvent(defect_id=defect_id, step=step, error=message, kind=kind))
             self._notifier.notify(f"接受 {defect_id} 失败", message, "warn", defect_id)
             self._bus.changed()
 
     async def recover_accepts(self) -> None:
         """启动时调用:上次程序退出时还在接受中的缺陷,标出卡在哪一步,让用户确认后重试。"""
         async with self._scheduler.lock:
-            for defect_id, step in self._accepter.unfinished().items():
+            unfinished = (
+                self._accepter.unfinished()
+                if not self._projects
+                else {
+                    defect_id: min(record.running if record.running is not None else record.done, 6)
+                    for defect_id, record in self._repo.unfinished_accepts().items()
+                    if record.done or record.running is not None
+                }
+            )
+            for defect_id, step in unfinished.items():
                 defect = self._repo.get_defect(defect_id)
                 if defect is None or defect.state != "review":
-                    await self._accepter.forget(defect_id)  # 缺陷已经不在待审核,这份进度是过期的
+                    if not self._projects:
+                        await self._accepter.forget(defect_id)
+                    elif defect and defect.state == "accepted":
+                        self._repo.delete_accept_record(defect_id)
+                    # 无法核实归属时留存,不把可能已推送的记录当作可清理。
                     continue
+                if defect.accept_error is not None:
+                    continue  # 这次失败已经有具体原因,不是一次无回执的中断
                 defect.accept_error = AcceptError(
                     step=step,
                     message="上次接受到这一步时程序中断了,无法确认这一步是否已经生效。请先检查,再点「重试接受」。",
@@ -858,6 +1019,30 @@ class Commands:
             defect.accepting = AcceptingInfo(step=record.done, ota=record.ota, note=self._accept_notes.get(defect.id))
         else:
             defect.accepting = None
+        if self._projects:
+            record = self._repo.get_accept_record(defect.id)
+            target = record.work_target or self._repo.get_work_target(defect.id)
+            defect.release_locked = self._project_release_locked(defect.id)
+            if target:
+                defect.target_project, defect.target_branch = target.project_name, target.branch
+                defect.target_job = (
+                    record.jenkins_target.job
+                    if record.jenkins_target
+                    else next(
+                        (p.job for p in self._projects.settings().jenkins_projects if p.key == target.project_name),
+                        None,
+                    )
+                )
+            if defect.is_undone or defect.state == "review":
+                defect.project_issue = self._projects.issue(defect, check_assignment=self._is_fresh_accept(defect.id))
+                if (
+                    defect.state == "review"
+                    and not defect.project_issue
+                    and self._require_jenkins_job
+                    and self._is_fresh_accept(defect.id)
+                    and not defect.target_job
+                ):
+                    defect.project_issue = "还没有配置和项目名一致的 Jenkins 任务。"
         return defect
 
     def _pinnable_in(self, record: ListRecord) -> list[Defect]:
@@ -880,12 +1065,18 @@ class Commands:
             if comment_text(c.content)
         ]
 
+    def _project_release_locked(self, defect_id: str) -> bool:
+        record = self._repo.get_accept_record(defect_id)
+        return bool(record.done >= 2 or record.pushed_commit or (record.running is not None and record.running >= 1))
+
     def _check_not_accepting(self, defect_id: str) -> None:
         """拒绝、跳过、重新处理之前:正在接受的不行;接受失败但已经推送到 main 的也不行(代码已经在 main 里了,
         只能重试接受完成剩下的打包和回写)。"""
         if defect_id in self._accepting:
             raise DomainError("这个缺陷正在接受并发布,完成前不能跳过、拒绝或重新处理")
         record = self._repo.get_accept_record(defect_id)
+        if self._projects and self._project_release_locked(defect_id):
+            raise DomainError("这次接受已开始合入或推送,为保留现场不能丢弃或重新处理,请先重试接受。")
         if record.done >= PUSHED_STEPS or record.pushed_commit:
             raise DomainError("修复已经推送到 main,不能再拒绝、跳过或重新处理;请重试接受,完成剩下的步骤")
 
@@ -893,6 +1084,11 @@ class Commands:
         """接受失败在推送之前(修复可能已经放进专属仓库的本地 main、还没推送):把本地 main 对齐回远端、清掉接受进度。
         不清的话,本地 main 上留着这个修复,下一个缺陷接受时会被一起推出去。"""
         record = self._repo.get_accept_record(defect_id)
+        if self._projects:  # 已经可能合入时保留现场;这里只清理尚未影响主分支的记录
+            if self._project_release_locked(defect_id):
+                raise DomainError("发布已有进度,不能清理这次记录。")
+            self._repo.delete_accept_record(defect_id)
+            return
         if record.done == 0 and record.running is None:
             return
         if record.done >= 1 and self._preaccept is not None:  # 第 1 步(放进 main)完成过:本地 main 上可能有它

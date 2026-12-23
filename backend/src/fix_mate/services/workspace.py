@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from fix_mate.adapters.git import main_refspec
+from fix_mate.adapters.git import main_refspec, normalize_remote, remote_key
 from fix_mate.adapters.git_locks import clear_stale_lock, lock_in_error
 from fix_mate.adapters.shell import CommandNotFound, CommandResult, CommandTimeout, run
 from fix_mate.domain.settings import WorkspaceState, WorkspaceStatus
@@ -62,11 +62,6 @@ class WorkspacePaths:
     assess: Path
 
 
-def normalize_remote(url: str) -> str:
-    """去掉末尾的斜杠和 .git,让同一个远端的不同写法得到同样的结果。"""
-    return re.sub(r"(\.git)?/*$", "", url.strip())
-
-
 def project_key(project_name: str, origin_url: str) -> str:
     """一个项目一个目录的名字:项目名(只留安全字符)+ 远端地址的短哈希。
 
@@ -77,8 +72,17 @@ def project_key(project_name: str, origin_url: str) -> str:
     return f"{slug}-{digest}"
 
 
-def paths_for(data_dir: Path, project_name: str, origin_url: str) -> WorkspacePaths:
-    root = data_dir / "projects" / project_key(project_name, origin_url)
+def paths_for(
+    data_dir: Path, project_name: str, origin_url: str, *, project_id: str | None = None, main_branch: str = "main"
+) -> WorkspacePaths:
+    if project_id is None:
+        root = data_dir / "projects" / project_key(project_name, origin_url)  # 单仓库演示
+    else:
+        if not re.fullmatch(r"[0-9a-f]{32}", project_id):
+            raise WorkspaceError("项目内部标识不合法。")
+        # 换远端或分支建立新的专属副本,不覆盖旧工作区。项目名、源目录名称不参与定位。
+        generation = hashlib.sha256(f"{remote_key(origin_url)}\0{main_branch}".encode()).hexdigest()[:16]
+        root = data_dir / "projects" / project_id / generation
     return WorkspacePaths(
         root=root, repo=root / "repo", worktrees=root / "worktrees", review=root / "review", assess=root / "assess"
     )
@@ -90,9 +94,12 @@ class WorkspaceManager:
         data_dir: Path,
         *,
         on_change: Callable[[], None] = lambda: None,
+        project_id: str | None = None,
     ):
         """on_change:状态变化时调用(用来通知前端刷新)。"""
         self._data_dir = data_dir
+        self._project_id = project_id
+        self.remote_key: str | None = None
         self._on_change = on_change
         self._lock = asyncio.Lock()
         self._paths: WorkspacePaths | None = None
@@ -116,6 +123,8 @@ class WorkspaceManager:
         *,
         allow_reset: bool = True,
         local_identity: tuple[str, str] | None = None,
+        check_target: Callable[[str], None] = lambda _key: None,
+        require_existing: bool = False,
     ) -> WorkspaceState:
         """准备专属仓库,返回最终状态。过程中状态是「准备中」,结束后是「已就绪」或「失败」。
 
@@ -131,7 +140,12 @@ class WorkspaceManager:
             self._set("initializing", "正在检查项目…")
             try:
                 paths, detail, warning = await self._prepare(
-                    Path(str(project_dir)).expanduser(), main_branch, allow_reset, local_identity
+                    Path(str(project_dir)).expanduser(),
+                    main_branch,
+                    allow_reset,
+                    local_identity,
+                    check_target=check_target,
+                    require_existing=require_existing,
                 )
             except WorkspaceError as e:
                 self._set("failed", str(e))
@@ -143,6 +157,12 @@ class WorkspaceManager:
                 self._paths = paths
                 self._set("ready", detail, warning)
             return self._state
+
+    def preparing(self) -> None:
+        self._set("initializing", "正在等待准备专属仓库…")
+
+    def failed(self, detail: str) -> None:
+        self._set("failed", detail)
 
     def _set(self, status: WorkspaceStatus, detail: str, warning: str = "") -> None:
         paths = self._paths
@@ -156,19 +176,76 @@ class WorkspaceManager:
         self._on_change()
 
     async def _prepare(
-        self, project_dir: Path, main_branch: str, allow_reset: bool, local_identity: tuple[str, str] | None
+        self,
+        project_dir: Path,
+        main_branch: str,
+        allow_reset: bool,
+        local_identity: tuple[str, str] | None,
+        *,
+        check_target: Callable[[str], None],
+        require_existing: bool,
     ) -> tuple[WorkspacePaths, str, str]:
         source, origin_url = await self._inspect_project(project_dir)
-        paths = paths_for(self._data_dir, source.name, origin_url)
+        key = remote_key(origin_url)
+        if self._project_id:
+            push = await run(["git", "remote", "get-url", "--push", "--all", "origin"], cwd=source)
+            push_urls = push.out.strip().splitlines() if push.ok else []
+            if len(push_urls) == 1 and ":" not in push_urls[0] and not Path(push_urls[0]).is_absolute():
+                push_urls = [str((source / push_urls[0]).resolve())]
+            if [remote_key(url) for url in push_urls] != [key]:
+                raise WorkspaceError("用户仓库的 origin 拉取地址与推送地址不同,请检查后配置,FixMate 不会猜发布目标。")
+        check_target(key)
+        paths = paths_for(self._data_dir, source.name, origin_url, project_id=self._project_id, main_branch=main_branch)
+        if self._project_id:
+            self._assert_managed(paths.root)
+            if paths.root.resolve() != self._data_dir.resolve() / paths.root.relative_to(self._data_dir):
+                raise WorkspaceError("专属工作目录不能是指向其他位置的链接。")
+            if paths.repo.resolve() != paths.root.resolve() / "repo" or paths.repo.resolve() == source.resolve():
+                raise WorkspaceError("专属仓库位置无效,不会整理用户的工作区。")
+            for path in (paths.repo / ".git", paths.assess, paths.review, paths.worktrees):
+                if path.is_symlink():
+                    raise WorkspaceError("专属工作目录含有链接,请检查后重新准备。")
+        self.remote_key = key
         self._paths = paths  # 失败时界面也能显示它会用的位置
         self._set("initializing", "正在准备专属仓库…")
         paths.root.mkdir(parents=True, exist_ok=True)
 
-        if not await self._is_git_repo(paths.repo):
+        created = not await self._is_git_repo(paths.repo)
+        if created:
+            if require_existing:
+                raise WorkspaceError("还有缺陷绑定到这个专属仓库,但原仓库已找不到。为保留现场,不会重新克隆。")
+            if self._project_id:
+                if paths.repo.exists():
+                    raise WorkspaceError("专属仓库位置已存在但不是有效的仓库,不会覆盖原目录。")
+                # 克隆前先确认目标存在,避免常见的填错分支留下尚未检出的半成品。
+                ref = f"refs/heads/{main_branch}"
+                exists = await run(
+                    ["git", "ls-remote", "--exit-code", "--heads", "--", origin_url, ref],
+                    cwd=source,
+                    timeout=FETCH_TIMEOUT_SECONDS,
+                )
+                if exists.code == 2:
+                    raise WorkspaceError(f"远端没有分支「{main_branch}」。请检查主分支名。")
+                if not exists.ok or not exists.out.strip():
+                    raise WorkspaceError("无法确认远端主分支。请检查网络和 Git 凭据。")
             await self._clone(source, origin_url, paths.repo)
         else:
+            if self._project_id:
+                top = await self._git(paths.repo, "rev-parse", "--show-toplevel")
+                common = await self._git(paths.repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+                if (
+                    Path(top.out.strip()).resolve() != paths.repo.resolve()
+                    or Path(common.out.strip()).resolve() != paths.repo.resolve() / ".git"
+                    or not (paths.repo / ".git").is_dir()
+                ):
+                    raise WorkspaceError("专属仓库不是独立克隆,不会整理它。")
             current = await self._origin_url(paths.repo)
-            if normalize_remote(current) != normalize_remote(origin_url):
+            matches = (
+                remote_key(current) == key
+                if self._project_id
+                else normalize_remote(current) == normalize_remote(origin_url)
+            )
+            if not matches:
                 raise WorkspaceError(
                     f"专属仓库的远端({current})和项目的远端({origin_url})不一致。请先清理 {paths.root} 再重新准备。"
                 )
@@ -183,10 +260,42 @@ class WorkspaceManager:
         if not (await run(["git", "rev-parse", "--verify", f"origin/{main_branch}"], cwd=paths.repo)).ok:
             raise WorkspaceError(f"远端没有分支「{main_branch}」。请检查主分支名。")
         last_commit, warning = await self._describe_branch(paths.repo, main_branch)
+        if self._project_id:
+            if not require_existing:
+                await self._checkout_clean(paths.repo, main_branch, created=created)
+            return paths, f"{source.name} · {main_branch} · 工作仓库已就绪 · {last_commit}", warning
         if allow_reset:
             await self._normalize(paths.repo, main_branch)
             return paths, f"{source.name} · {main_branch} · 已是最新 · 工作区干净 · {last_commit}", warning
         return paths, f"{source.name} · {main_branch} · 已取最新(有没做完的接受流程,暂不整理) · {last_commit}", warning
+
+    async def _checkout_clean(self, repo: Path, branch: str, *, created: bool) -> None:
+        """多项目准备只做普通检出和快进,不清理未知修改或未推送提交。新克隆尚未检出,其空工作区不查 status。"""
+        if created:
+            # 这里只在本次新建、从未检出过的目录初始化工作区。
+            ref = f"refs/remotes/origin/{branch}"
+            await self._git(repo, "switch", "--no-overwrite-ignore", "--detach", ref)
+            await self._git(repo, "switch", "--no-overwrite-ignore", "-C", branch, ref)
+        else:
+            status = await self._git(repo, "status", "--porcelain")
+            if status.out.strip() or any(
+                (repo / ".git" / name).exists()
+                for name in (
+                    "rebase-merge",
+                    "rebase-apply",
+                    "MERGE_HEAD",
+                    "CHERRY_PICK_HEAD",
+                    "REVERT_HEAD",
+                    "sequencer",
+                )
+            ):
+                raise WorkspaceError("专属仓库有未提交的改动或未完成的 Git 操作,不会覆盖,请先检查。")
+        await self._git(repo, "checkout", "--no-overwrite-ignore", branch)
+        await self._git(repo, "merge", "--ff-only", f"origin/{branch}")
+        head = (await self._git(repo, "rev-parse", "HEAD")).out.strip()
+        tip = (await self._git(repo, "rev-parse", f"origin/{branch}")).out.strip()
+        if head != tip:
+            raise WorkspaceError("专属仓库主分支有未推送的提交,不会覆盖。请先确认原有工作。")
 
     async def _describe_branch(self, repo: Path, branch: str) -> tuple[str, str]:
         """主分支的最后一次提交(日期、作者),以及它是不是太久没动了。
@@ -233,7 +342,12 @@ class WorkspaceManager:
                 "这个项目没有名为 origin 的远端,FixMate 不知道要把修复推到哪里。"
                 "请先在项目里添加:git remote add origin <远端地址>。"
             )
-        return Path(top.out.strip()), origin.out.strip()
+        root = Path(top.out.strip())
+        url = origin.out.strip()
+        # 本地远端的相对路径是相对源仓库的,不能照搬给专属克隆。
+        if ":" not in url and not Path(url).is_absolute():
+            url = str((root / url).resolve())
+        return root, url
 
     # ------------------------------------------------------------ 第 2 步:克隆
 

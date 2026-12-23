@@ -545,6 +545,97 @@ class TestResume:
         assert kinds(world, "TST-0933") == ["resumed"]
 
 
+class TestManualStart:
+    async def test_enabling_keeps_the_same_run_if_it_is_first(self, empty_world):
+        w = empty_world
+        w.settings.auto_process = False
+        await arrive(w, "a", "b")
+        await w.commands.start_manually("a")
+        run = w.scheduler._current
+        assert w.defect("a").state == "analyzing" and w.pins() == []
+        w.settings.auto_process = True
+        async with w.scheduler.lock:
+            await w.scheduler.auto_processing_enabled()
+        assert w.scheduler._current == run
+        assert w.scheduler.recorder.auto_today() == 0
+
+    async def test_enabling_yields_to_the_earlier_defect_and_later_resumes(self, empty_world):
+        w = empty_world
+        w.settings.auto_process = False
+        await arrive(w, "a", "b", "c")
+        await w.commands.start_manually("c")
+        await w.advance(1)
+        assert w.defect("c").step == 1
+        w.settings.auto_process = True
+        async with w.scheduler.lock:
+            await w.scheduler.auto_processing_enabled()
+        d = w.defect("c")
+        assert d.state == "paused" and d.pause.yielded and d.step == 1
+        assert w.defect("a").state == "analyzing"
+        await w.advance(3)
+        assert w.defect("b").state == "analyzing"
+        await w.advance(3)
+        assert w.defect("c").state == "analyzing" and w.defect("c").step == 1
+        assert w.scheduler.recorder.auto_today() == 2
+
+    @pytest.mark.parametrize("blocked_by", ["额度", "工作区"])
+    async def test_non_runnable_candidate_does_not_cause_a_pause(self, empty_world, blocked_by):
+        w = empty_world
+        w.settings.auto_process = False
+        first = make_defect("a", priority="Blocker", skip_reason="没有配置项目" if blocked_by == "工作区" else None)
+        await w.commands.add_defects([first, make_defect("b")])
+        if blocked_by == "额度":
+            w.settings.auto_daily_limit = 1
+            w.scheduler.recorder.auto_started("past")
+        await w.commands.start_manually("b")
+        run = w.scheduler._current
+        w.settings.auto_process = True
+        async with w.scheduler.lock:
+            await w.scheduler.auto_processing_enabled()
+        assert w.scheduler._current == run and w.defect("b").state == "analyzing"
+        await w.scheduler.tick()
+        assert w.scheduler._current == run  # 日常调度也不为不可运行的 Blocker 让位
+
+    async def test_manual_blocker_waits_but_immediate_processing_still_preempts(self, empty_world):
+        w = empty_world
+        w.settings.auto_process = False
+        await w.commands.add_defects([make_defect("a"), make_defect("b", priority="Blocker")])
+        await w.commands.start_manually("a")
+        await w.commands.start_manually("b")
+        assert w.defect("a").state == "analyzing" and w.defect("b").state == "queued"
+        assert w.pins() == []
+        await w.commands.process_now("b")
+        assert w.defect("a").state == "paused" and w.defect("b").state == "analyzing"
+        assert w.pins() == ["b"]
+
+    async def test_a_forced_reprocess_is_not_a_manual_start(self, empty_world):
+        w = empty_world
+        w.settings.auto_process = False
+        await arrive(w, "a", "b")
+        await w.commands.reprocess("b")
+        run = w.scheduler._current
+        w.settings.auto_process = True
+        async with w.scheduler.lock:
+            await w.scheduler.auto_processing_enabled()
+        assert w.scheduler._current == run and w.defect("b").state == "analyzing"
+
+    async def test_reprocess_replaces_the_pending_manual_start(self, empty_world):
+        w = empty_world
+        w.settings.auto_process = False
+        await arrive(w, "a", "b", "c")
+        await w.commands.start_manually("a")
+        await w.commands.start_manually("c")
+        await w.commands.reprocess("c")
+        assert "c" not in w.repo.manual_start_ids()
+        await w.advance(3)
+        run = w.scheduler._current
+        assert w.defect("c").state == "analyzing"
+        w.settings.auto_process = True
+        async with w.scheduler.lock:
+            await w.scheduler.auto_processing_enabled()
+        assert w.scheduler._current == run and w.defect("b").state == "queued"
+
+
 class TestAutoProcessing:
     async def test_a_new_defect_does_not_interrupt_the_running_one(self, world):
         await world.commands.simulate_new_defect()
@@ -1183,6 +1274,14 @@ class TestAcceptFailure:
         d = world.defect("BUG-2481")
         assert d.accept_error is None and d.outcome.ota == "3.8.0.9999"
         assert accepter.forgotten == ["BUG-2481"]  # 成功后清掉了接受进度
+
+    async def test_restart_preserves_a_saved_accept_failure(self, world):
+        self.failing_accepter(world, fail_times=1)
+        await world.commands.accept("BUG-2481")
+        await world.wait_until(lambda: world.defect("BUG-2481").accept_error is not None)
+        original = world.defect("BUG-2481").accept_error
+        await world.commands.recover_accepts()
+        assert world.defect("BUG-2481").accept_error == original
 
     async def test_unfinished_accepts_are_flagged_after_a_restart(self, world):
         self.failing_accepter(world, fail_times=0)

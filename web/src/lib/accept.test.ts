@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { ACCEPT_STEP_NAMES, ACCEPT_STEP_SHORT, acceptBadgeText, acceptStepText, acceptSteps, cleanPrefix, commitMessage } from './accept'
+import { ACCEPT_STEP_NAMES, ACCEPT_STEP_SHORT, acceptBadgeText, acceptStepText, acceptSteps, cleanPrefix, commitMessage, isReleaseLocked, releaseTarget } from './accept'
 
 describe('接受流程文案', () => {
   it('共 7 步', () => expect(acceptSteps('fixmate/BUG-1')).toHaveLength(7))
+  it('将修复合入并推送到这个项目的主分支,不是固定的 main', () => {
+    expect(acceptSteps('fixmate/BUG-1', 'release/weekly')[0]).toEqual(['切换到主分支 ', { code: 'release/weekly' }])
+    expect(acceptStepText('b', 3, 3, undefined, 'release/weekly')).toEqual(['push 到 ', { code: 'origin/release/weekly' }])
+    expect(acceptSteps('b', '')[3]).toEqual(['push 到远端主分支'])
+  })
   it('第 5 步完成前不显示版本号', () => {
     expect(acceptStepText('b', 4, 4, '3.8.0.2417')).toEqual(['Jenkins 打 OTA 包(预计约 1 分钟)'])
   })
@@ -42,5 +47,22 @@ describe('acceptBadgeText', () => {
   })
   it('步骤超出范围时只显示序号', () => {
     expect(acceptBadgeText(9)).toBe('10/7')
+  })
+})
+
+describe('发布目标和已开始发布的记录', () => {
+  it('请求使用后端目标和修复提交,不混用临时分支或全局主分支', () => {
+    const fix = { confidence: 100, branch: 'fixmate/a', commit: 'abc123', judge: '', summary: [], conclusion: [], files: [], conflicts: [], checks: [] }
+    expect(releaseTarget({ targetProject: 'TP1', targetBranch: 'release/weekly', targetJob: 'app/ota', fix })).toEqual({
+      targetProject: 'TP1', targetBranch: 'release/weekly', targetJob: 'app/ota', fixCommit: 'abc123',
+    })
+    expect(JSON.stringify(releaseTarget({}))).toBe('{}')
+  })
+  it('优先用后端的锁定状态,兼容演示数据的步骤判定', () => {
+    const earlyError = { step: 1, message: '', files: [] }
+    const lateError = { ...earlyError, step: 4 }
+    expect(isReleaseLocked({ acceptError: earlyError, releaseLocked: true })).toBe(true)
+    expect(isReleaseLocked({ acceptError: lateError, releaseLocked: false })).toBe(false)
+    expect(isReleaseLocked({ acceptError: lateError })).toBe(true)
   })
 })

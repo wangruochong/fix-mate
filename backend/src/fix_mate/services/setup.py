@@ -11,18 +11,27 @@
 import json
 import re
 from collections.abc import Callable
+from hashlib import sha256
 from pathlib import Path
 
 from fix_mate import __version__
 from fix_mate.adapters.claude_cli import find_claude_cli
 from fix_mate.adapters.feishu import FeishuProject
-from fix_mate.adapters.jenkins import check_jenkins
+from fix_mate.adapters.jenkins import JenkinsError, check_jenkins, normalize_jenkins_url
 from fix_mate.adapters.sandbox import ensure_sandbox
 from fix_mate.adapters.secrets import JENKINS_TOKEN, SecretStore
 from fix_mate.adapters.shell import CommandNotFound, CommandTimeout, run
 from fix_mate.config import Settings
 from fix_mate.domain.claude_catalog import reject_reason
-from fix_mate.domain.settings import AppSettings, CheckResult, Checks, SetupState, SyncStatus, WorkspaceState
+from fix_mate.domain.settings import (
+    AppSettings,
+    CheckResult,
+    Checks,
+    ProjectWorkspaceState,
+    SetupState,
+    SyncStatus,
+    WorkspaceState,
+)
 from fix_mate.services.errors import DomainError
 from fix_mate.services.recorder import Recorder
 from fix_mate.services.workspace import WorkspaceManager
@@ -132,6 +141,14 @@ def validate_settings(s: AppSettings, *, check_app_paths: bool = True, previous:
     previous:上一次保存的设置,用来放过没改动的旧值(见 `_validate_claude_choices`)。"""
     if not _BRANCH.fullmatch(s.main_branch):
         raise DomainError("主分支名不合法")
+    names = [p.name for p in s.projects]
+    if any(not p.name or not p.project_dir for p in s.projects):
+        raise DomainError("每个项目都要填写项目名、项目目录和主分支名。")
+    if len(set(names)) != len(names):
+        raise DomainError("项目名不能重复。")
+    for project in s.projects:
+        if not _BRANCH.fullmatch(project.main_branch):
+            raise DomainError(f"项目「{project.name}」的主分支名不合法。")
     if s.claude_assess_budget <= 0 or s.claude_fix_budget <= 0:
         raise DomainError("费用上限必须大于 0")
     if s.claude_timeout < 60:
@@ -169,6 +186,7 @@ class SetupService:
         engine_running: Callable[[], bool],
         feishu: FeishuProject | None = None,
         recorder: Recorder | None = None,
+        project_states: Callable[[], list[ProjectWorkspaceState]] = list,
     ):
         #: 事件日志。今天自动处理了几个、花了多少钱都从它算(引擎没运行时也要能显示)
         self._recorder = recorder
@@ -176,6 +194,7 @@ class SetupService:
         self._secrets = secrets
         self._startup = startup
         self._workspace = workspace
+        self._project_states = project_states
         self._sync_status = sync_status
         self._engine_running = engine_running
         self._feishu = feishu or FeishuProject(space=lambda: self.settings().feishu_space)
@@ -199,11 +218,31 @@ class SetupService:
 
     def uses_sandbox(self) -> bool:
         """现在用的是不是开发沙盒(没有配置项目根目录,开发模式,并且没有关掉沙盒)。"""
-        return not self.settings().project_dir and self._startup.dev and self._startup.sandbox
+        return (
+            not self.settings().project_dir
+            and self._startup.dev
+            and self._startup.sandbox
+            and not self.settings().projects
+        )
+
+    def _token_key(self, settings: AppSettings) -> str | None:
+        if not (self._startup.multi_project_only or settings.projects):
+            return JENKINS_TOKEN
+        try:
+            url = normalize_jenkins_url(settings.jenkins_url)
+        except JenkinsError:
+            return None
+        # 新版按服务器分别保存认证;切换地址不继承、不删除原服务器的凭据。
+        return f"projects_jenkins_{sha256(url.encode()).hexdigest()}"
+
+    def jenkins_token(self, settings: AppSettings | None = None) -> str | None:
+        key = self._token_key(settings if settings is not None else self.settings())
+        return self._secrets.get(key) if key else None
 
     def has_jenkins_token(self) -> bool:
         if self._has_token is None:
-            self._has_token = self._secrets.has(JENKINS_TOKEN)
+            key = self._token_key(self.settings())
+            self._has_token = bool(key and self._secrets.has(key))
         return self._has_token
 
     async def checks(self) -> Checks:
@@ -213,13 +252,15 @@ class SetupService:
     async def state(self) -> SetupState:
         checks = await self.checks()
         settings = self.settings()
-        project = self.project_dir()
-        workspace = self._workspace.state()
+        project = None if settings.projects else self.project_dir()
+        workspaces = self._project_states()
+        workspace = next((p.workspace for p in workspaces if p.workspace.status == "ready"), self._workspace.state())
         return SetupState(
             ready=self.is_ready(checks, settings, workspace),
             mode="dev" if self._startup.dev else "prod",
             checks=checks,
             workspace=workspace,
+            workspaces=workspaces,
             settings=settings,
             has_jenkins_token=self.has_jenkins_token(),
             sync=self._sync_status(),
@@ -257,7 +298,8 @@ class SetupService:
     async def _check_jenkins(self) -> CheckResult:
         if self._startup.dev:  # 开发模式用假的 Jenkins,不连真实的
             return NOT_CONNECTED
-        return await check_jenkins(self.settings(), self._secrets.get(JENKINS_TOKEN))
+        settings = self.settings()
+        return await check_jenkins(settings, self.jenkins_token(settings))
 
     async def check(self, name: str) -> CheckResult:
         """重新检查某一项,返回结果并更新缓存。"""
@@ -279,7 +321,12 @@ class SetupService:
     # ------------------------------------------------------------ 写
 
     async def save(
-        self, new: AppSettings, *, jenkins_token: str | None = None, clear_jenkins_token: bool = False
+        self,
+        new: AppSettings,
+        *,
+        jenkins_token: str | None = None,
+        clear_jenkins_token: bool = False,
+        refresh: bool = True,
     ) -> AppSettings:
         """校验并保存设置。Jenkins Token 写入系统钥匙串(不进业务库)。保存后重新检查环境。"""
         new = new.model_copy(update={k: v.strip() for k, v in new.model_dump().items() if isinstance(v, str)})
@@ -290,12 +337,15 @@ class SetupService:
             for p in new.jenkins_projects
         ]
         validate_settings(new, check_app_paths=not self._startup.dev, previous=self.settings())
+        key = self._token_key(new)
+        if key is None and jenkins_token and not clear_jenkins_token:
+            raise DomainError("先填写合法的 Jenkins 地址,再保存此地址的 Token。")
+        if key is not None and clear_jenkins_token:
+            self._secrets.delete(key)  # 仅响应用户明确清除请求
+        elif key is not None and jenkins_token:
+            self._secrets.set(key, jenkins_token)
         self._repo.save_app_settings(new)
-        if clear_jenkins_token:
-            self._secrets.delete(JENKINS_TOKEN)
-            self._has_token = False
-        elif jenkins_token:
-            self._secrets.set(JENKINS_TOKEN, jenkins_token)
-            self._has_token = True
-        await self.refresh()
+        self._has_token = None
+        if refresh:
+            await self.refresh()
         return new

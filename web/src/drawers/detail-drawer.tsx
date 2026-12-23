@@ -1,20 +1,24 @@
 import { AlertTriangle, ExternalLink, MessageSquare, X } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import { useAppData, useSetup } from '@/api/queries'
-import { Card, CardTitle } from '@/components/common/feedback'
-import { PinTag, PriorityDot, StateBadge } from '@/components/common/defect-bits'
+import { Card, CardTitle, Note } from '@/components/common/feedback'
+import { ACCEPT_STEP_NAMES } from '@/lib/accept'
+import type { Defect } from '@/types/defect'
+import { PinTag, PriorityDot, ProjectTag, StateBadge } from '@/components/common/defect-bits'
 import { Tag } from '@/components/common/tag'
 import { Drawer } from '@/components/drawer'
 import { Button } from '@/components/ui/button'
 import { ProcessNowButton } from '@/components/process-now-button'
 import { feishuDefectUrl, formatCost, sourceMediaText, timeAgo } from '@/lib/format'
 import { acceptingOf } from '@/lib/accepting'
+import { matchesProject } from '@/lib/defect'
 import { useUi } from '@/store/ui'
 import { ActionBar } from './detail/action-bar'
 import { ReviewNav } from './detail/review-nav'
 import { useReviewShortcuts } from './detail/use-review-shortcuts'
 import { ListBox } from './detail/list-box'
 import { CommentsCard } from './detail/comments-card'
+import { DefectDescription } from './detail/defect-description'
 import { NotesSection } from './detail/notes-section'
 import { StateBody } from './detail/state-body'
 
@@ -23,6 +27,7 @@ export function DetailDrawer() {
   const drawer = useUi((s) => s.drawer)
   const closeDrawer = useUi((s) => s.closeDrawer)
   const { lists, defects, defectMap } = useAppData()
+  const viewProject = useUi((s) => s.viewProject)
   const open = drawer?.kind === 'detail'
   const [helpOpen, setHelpOpen] = useState(false)
   const defect = open ? defectMap.get(drawer.defectId) : undefined
@@ -32,7 +37,10 @@ export function DetailDrawer() {
   const feishuUrl = useSetup().data?.feishuUrl ?? ''
   const openUrl = defect ? feishuDefectUrl(feishuUrl, defect.id) : null
   const toggleHelp = useCallback(() => setHelpOpen((v) => !v), [])
-  useReviewShortcuts(defect, defects, toggleHelp)
+  const reviewScope = defect && matchesProject(defect, viewProject) && viewProject !== null
+    ? defects.filter((d) => matchesProject(d, viewProject))
+    : defects
+  useReviewShortcuts(defect, reviewScope, toggleHelp)
 
   return (
     <Drawer open={open && !!defect} onClose={closeDrawer}>
@@ -45,7 +53,7 @@ export function DetailDrawer() {
             <PriorityDot priority={defect.priority} />
             <PinTag defect={defect} />
             <span className="flex-1" />
-            <ReviewNav defect={defect} defects={defects} helpOpen={helpOpen} onHelpOpenChange={setHelpOpen} />
+            <ReviewNav defect={defect} defects={reviewScope} helpOpen={helpOpen} onHelpOpenChange={setHelpOpen} />
             <ProcessNowButton defect={defect} />
             {openUrl && (
               <Button
@@ -72,6 +80,7 @@ export function DetailDrawer() {
                 </h1>
                 <div className="mt-2.5 flex flex-wrap gap-1.5">
                   <Tag>{defect.type}</Tag>
+                  <ProjectTag defect={defect} />
                   {defect.creatorName ? <Tag>创建人 {defect.creatorName}</Tag> : defect.reporter && <Tag>报告人 {defect.reporter}</Tag>}
                   <Tag>{timeAgo(defect.createdAt)}</Tag>
                   {defect.cost !== undefined && <Tag title="到目前为止花在 Claude 上的费用(判断和修复累计)">花费 {formatCost(defect.cost)}</Tag>}
@@ -84,6 +93,13 @@ export function DetailDrawer() {
                 <MetaRow label="规划版本" value={defect.version} />
               </div>
 
+              {defect.projectIssue && (
+                <Card tone="warn">
+                  <CardTitle icon={AlertTriangle}>项目配置提示</CardTitle>
+                  <p className="opacity-90">{defect.projectIssue}</p>
+                </Card>
+              )}
+
               {defect.sourceChanged && (
                 <Card tone="warn">
                   <CardTitle icon={AlertTriangle}>飞书上的内容有更新</CardTitle>
@@ -95,7 +111,7 @@ export function DetailDrawer() {
                 <CardTitle icon={MessageSquare} sub="来自飞书">
                   缺陷描述
                 </CardTitle>
-                <p className="opacity-90">{defect.description}</p>
+                <DefectDescription description={defect.description} />
                 {sourceMediaText(defect.sourceMedia) && (
                   <p className="mt-2 text-xs text-faint" data-testid="source-media">
                     {sourceMediaText(defect.sourceMedia)}
@@ -115,15 +131,38 @@ export function DetailDrawer() {
 
               <StateBody defect={defect} defects={defects} />
 
-              {/* 所属清单对审核没有帮助,放在最后 */}
               <ListBox defect={defect} lists={lists} />
+              {!accepting && <AcceptFailure defect={defect} />}
             </div>
           </div>
 
-          <ActionBar defect={defect} lists={lists} defects={defects} />
+          <ActionBar defect={defect} lists={lists} defects={reviewScope} />
         </>
       )}
     </Drawer>
+  )
+}
+
+function AcceptFailure({ defect }: { defect: Defect }) {
+  const error = defect.acceptError
+  if (defect.state !== 'review' || !error || error.kind) return null
+  const { step, message } = error
+  return (
+    <Card tone="warn" data-testid="accept-failure-detail">
+      <CardTitle icon={AlertTriangle}>
+        {step < 0 ? '接受前的检查没通过' : `接受卡在了第 ${step + 1} 步「${ACCEPT_STEP_NAMES[step]}」`}
+      </CardTitle>
+      <p className="whitespace-pre-line break-words opacity-90">{message}</p>
+      <Note>
+        {step < 0
+          ? '没有推送或打包。按上面的提示处理好后，再点「重试接受」。'
+          : step === 4
+            ? '修复已推送，飞书尚未回写。请先在 Jenkins 核对 OTA 是否已经发布，再决定是否重试。'
+            : step === 6
+              ? '请先去飞书核对版本号评论是否已发出，再决定是否重试。'
+              : '前面已完成的步骤不会重做。按上面的提示处理后，可从这一步继续。'}
+      </Note>
+    </Card>
   )
 }
 

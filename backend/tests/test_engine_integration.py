@@ -109,6 +109,35 @@ async def test_queued_defects_are_processed_for_real_one_by_one_in_arrival_order
     assert real.defect("BUG-3").fix.branch == "fixmate/BUG-3"
 
 
+async def test_reprocessing_drops_an_empty_test_script_from_the_previous_review(real):
+    class LeavesOldScript(FakeCodeFixer):
+        async def fix(self, defect, workdir, **kwargs):
+            if defect.id == "BUG-2":
+                script = workdir / "client/test/ZimMiniMerge4ClearLog.coffee"
+                if script.exists():
+                    assert script.read_text() == "temporary checks\n"
+                    script.write_text("")
+                else:
+                    script.parent.mkdir(parents=True)
+                    script.write_text("temporary checks\n")
+            return await super().fix(defect, workdir, **kwargs)
+
+    real.runner._fixer = LeavesOldScript(delay=0.01)
+    await real.start_auto()
+    await real.wait_state("BUG-2", "review")
+    old = real.defect("BUG-2").fix
+    test_path = "client/test/ZimMiniMerge4ClearLog.coffee"
+    assert test_path in {f.name for f in old.files}
+
+    await real.commands.reprocess("BUG-2")
+    await real.wait_state("BUG-2", "review")
+    current = real.defect("BUG-2").fix
+    assert current.commit != old.commit and test_path not in {f.name for f in current.files}
+    assert run(real.repos.clone, "ls-tree", "-r", "--name-only", current.commit, "--", test_path) == ""
+    assert run(real.repos.clone, "show", f"{old.commit}:{test_path}") == "temporary checks"
+    assert real.repos.origin_file("a.txt") == "line1\nline2\nline3"
+
+
 async def test_a_pinned_defect_pauses_the_running_one_for_real_and_it_resumes_afterwards(real):
     await real.start_auto()
     for _ in range(500):  # 等 BUG-2 真的写出了第一段修改
