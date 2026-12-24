@@ -19,6 +19,7 @@ from fix_mate.dev_data import FAKE_CREATORS, make_incoming_defect
 from fix_mate.domain.models import Defect, DefectComment, Repro
 from fix_mate.engine.external import (
     Assessment,
+    AssessmentHandoff,
     CodeFixerError,
     FeishuStatus,
     FixReport,
@@ -97,6 +98,7 @@ class FakeCodeFixer:
         interrupt: asyncio.Event | None = None,
         session_id: str | None = None,
         on_session: Callable[[str], None] | None = None,
+        materials_complete: bool = True,
     ) -> Assessment:
         self._raise_if_failing(defect.id)
         session_id = session_id or f"fake-assess-{uuid.uuid4().hex[:8]}"
@@ -139,6 +141,8 @@ class FakeCodeFixer:
         assessment: str = "",
         problems: str = "",
         recheck: str = "",
+        handoff: AssessmentHandoff | None = None,
+        materials_complete: bool = True,
     ) -> FixReport:
         session_id = session_id or f"fake-{uuid.uuid4().hex[:8]}"
         on_session(session_id)

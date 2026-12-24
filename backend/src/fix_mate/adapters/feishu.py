@@ -544,11 +544,13 @@ class FeishuProject:
                     others.append(name)
 
         # 评论里的截图,排在描述图后面;评论读不到不影响描述和附件里的图片(评论本身由 fetch_comments 读,失败时它会提示)
+        incomplete = False
         try:
             _, comment_images = _render_comment_images(_useful_comments_by_time(await self._raw_comments(defect_id)))
         except Exception as e:
             log.warning("读取 %s 评论里的截图失败:%s", defect_id, e)
             comment_images = []
+            incomplete = True
         for label, url, kind in comment_images:
             if all(url != u for _, u, _ in candidates):
                 candidates.append((label, url, kind))
@@ -571,7 +573,7 @@ class FeishuProject:
                 failed += 1
             else:
                 images.append(MediaImage(label, path))
-        return SourceMedia(tuple(images), tuple(videos), tuple(others), failed, skipped)
+        return SourceMedia(tuple(images), tuple(videos), tuple(others), failed, skipped, incomplete=incomplete)
 
     async def description_image_scope(self) -> tuple[str, str, str]:
         """预览绑定当前空间和真实登录身份,不使用轮询缓存的用户。"""

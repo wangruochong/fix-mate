@@ -600,6 +600,7 @@ class Runtime:
             return FakeCodeFixer(speed=self._startup.stub_speed)
         return ClaudeCodeFixer(
             choices=self._claude_choices,
+            sessions=RepositorySessions(self._repo),
             assess_budget_usd=settings.claude_assess_budget,
             fix_budget_usd=settings.claude_fix_budget,
             timeout_seconds=settings.claude_timeout,

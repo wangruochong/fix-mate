@@ -583,7 +583,7 @@ class TestSourceMediaInPrompts:
         for prompt in prompts:
             assert "<飞书里的图片>" in prompt and "</飞书里的图片>" in prompt
             assert (
-                "请用 Read 工具逐张查看" in prompt
+                "需要观察画面时用 Read" in prompt
                 and f"描述图 1:{self.PATH}" in prompt
                 and f"a.png:{self.PATH}" in prompt
             )
@@ -612,10 +612,10 @@ class TestSourceMediaInPrompts:
         prompt = assess_prompt(self.DEFECT_, (), (), a_media(videos=[f"v{i}.mp4" for i in range(30)]))
         assert "v9.mp4" in prompt and "v10.mp4" not in prompt and "还有 20 个视频" in prompt
 
-    def test_the_rules_tell_it_to_look_at_the_images_first(self):
-        assert "先看图再下结论" in assess_prompt(self.DEFECT_, (), (), self.MEDIA)
-        assert "先看图再下结论" in fix_prompt(self.DEFECT_, (), (), self.MEDIA)
-        assert "先看图再下结论" not in assess_prompt(self.DEFECT_)
+    def test_the_rules_tell_it_to_read_relevant_images_not_every_image(self):
+        assert "优先读相关图" in assess_prompt(self.DEFECT_, (), (), self.MEDIA)
+        assert "逐张查看" not in fix_prompt(self.DEFECT_, (), (), self.MEDIA)
+        assert "优先读相关图" not in assess_prompt(self.DEFECT_)
 
 
 class TestSourceMediaReadRoots:

@@ -108,6 +108,29 @@ async def test_a_fixable_defect_runs_through_all_steps_and_ends_with_a_single_co
     assert run(repos.clone, "branch", "--list", "fixmate/BUG-1")
 
 
+async def test_assessment_handoff_reaches_the_repair_stage(repos):
+    from dataclasses import replace
+
+    from fix_mate.engine.external import AssessmentHandoff
+
+    handoff: AssessmentHandoff = {
+        "locations": [{"path": "a.txt", "symbol": "", "evidence": "核对到相关内容"}],
+        "image_facts": [{"image_id": "img-local", "observation": "画面显示 A17"}],
+    }
+
+    class WithHandoff(FakeCodeFixer):
+        async def assess(self, *args, **kwargs):
+            return replace(await super().assess(*args, **kwargs), handoff=handoff)
+
+        async def fix(self, *args, **kwargs):
+            assert kwargs["handoff"] == handoff and kwargs["assessment"]
+            return await super().fix(*args, **kwargs)
+
+    rec = Recorder()
+    make_runner(repos, fixer=WithHandoff(delay=0)).start(RunRef("BUG-1", 1), DEFECTS["BUG-1"], False, rec)
+    assert isinstance(await rec.wait_finished(), Fixed)
+
+
 async def test_an_unfixable_defect_is_skipped_without_creating_a_branch(repos):
     rec, runner = Recorder(), make_runner(repos)
     runner.start(RunRef("SUG-1", 1), DEFECTS["SUG-1"], False, rec)

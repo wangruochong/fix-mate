@@ -51,6 +51,7 @@ from fix_mate.adapters.git import GitError
 from fix_mate.domain.models import Defect, DefectComment, RichSegment, RichText, SourceMediaInfo
 from fix_mate.engine.external import (
     Assessment,
+    AssessmentHandoff,
     CheckItem,
     CodeChecker,
     CodeFixer,
@@ -104,6 +105,7 @@ class FixState(TypedDict, total=False):
     #: 信息不足时要问的问题;复现路径(Repro 的 JSON,没有就是 None)
     questions: list
     repro: dict | None
+    handoff: AssessmentHandoff | None
     # prepare_workspace 的产出
     workdir: str
     branch: str
@@ -251,6 +253,7 @@ class FixNodes:
         notes = self._notes(defect)
         comments, warning = await self._comments(defect.id)
         media, media_warning = await self._media(defect)
+        materials_complete = warning is None and media_warning is None
         if media_warning:
             warning = f"{warning};{media_warning}" if warning else media_warning
         repo_dir = self._repo_dir
@@ -273,6 +276,7 @@ class FixNodes:
                     interrupt=self._pause,
                     session_id=session_id,
                     on_session=lambda new_id: self._sessions.save(key, new_id),
+                    materials_complete=materials_complete,
                 ),
                 key,
                 session_id is not None,
@@ -289,6 +293,7 @@ class FixNodes:
             "reason": verdict.reason,
             "questions": list(verdict.questions),
             "repro": verdict.repro.model_dump(mode="json") if verdict.repro else None,
+            "handoff": verdict.handoff,
         }
 
     async def prepare_workspace(self, state: FixState) -> FixState:
@@ -311,8 +316,8 @@ class FixNodes:
         self._stop_if_pause_requested()
         defect = self._load_defect(state["defect_id"])
         notes = self._notes(defect)
-        comments, _ = await self._comments(defect.id)  # 失败时的提示已经在判断那一步写进判断说明了
-        media, _ = await self._media(defect)  # 同上;图片已缓存,这次不会重复下载
+        comments, comment_warning = await self._comments(defect.id)
+        media, media_warning = await self._media(defect)  # 图片已缓存,这次不会重复下载
         self._stop_if_pause_requested()  # 同上:取评论和图片期间收到的暂停,不要再去启动 AI
         session_id = self._sessions.get(defect.id)
         try:
@@ -327,6 +332,8 @@ class FixNodes:
                     notes=notes,
                     media=media,
                     assessment=state.get("reason", ""),
+                    handoff=state.get("handoff"),
+                    materials_complete=comment_warning is None and media_warning is None,
                 ),
                 defect.id,
                 session_id is not None,

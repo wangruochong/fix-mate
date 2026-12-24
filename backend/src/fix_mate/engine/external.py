@@ -12,7 +12,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal, Protocol, TypedDict
 
 from fix_mate.domain.models import (
     AcceptRecord,
@@ -61,6 +61,8 @@ class SourceMedia:
     failed: int = 0
     #: 超出每个缺陷的图片数量上限、没有读取的张数
     skipped: int = 0
+    #: 来源读取不完整时,不能把没拿到的图片当作已删除
+    incomplete: bool = False
 
     @property
     def empty(self) -> bool:
@@ -82,6 +84,22 @@ def assess_session_key(defect_id: str) -> str:
     return f"assess:{defect_id}"
 
 
+class CodeClue(TypedDict):
+    path: str
+    symbol: str
+    evidence: str
+
+
+class ImageFact(TypedDict):
+    image_id: str
+    observation: str
+
+
+class AssessmentHandoff(TypedDict):
+    locations: list[CodeClue]
+    image_facts: list[ImageFact]
+
+
 @dataclass(frozen=True)
 class Assessment:
     """AI 对「这个缺陷能不能靠改代码解决」的判断。
@@ -101,6 +119,7 @@ class Assessment:
     repro: Repro | None = None
     #: 为真表示被打断了,上面的结论字段没有意义;会话号已保存,恢复时接着判断
     interrupted: bool = False
+    handoff: AssessmentHandoff | None = None
 
     @property
     def fixable(self) -> bool:
@@ -159,6 +178,7 @@ class CodeFixer(Protocol):
         interrupt: asyncio.Event | None = None,
         session_id: str | None = None,
         on_session: Callable[[str], None] | None = None,
+        materials_complete: bool = True,
     ) -> Assessment:
         """只读地看代码,判断缺陷能不能靠改代码解决。不修改任何文件。
 
@@ -183,6 +203,8 @@ class CodeFixer(Protocol):
         assessment: str = "",
         problems: str = "",
         recheck: str = "",
+        handoff: AssessmentHandoff | None = None,
+        materials_complete: bool = True,
     ) -> FixReport:
         """在 workdir 里修改代码。comments、notes、media 同 assess。assessment 是判断阶段对这个缺陷的分析(理由),
         problems 不为空表示这是**修检查发现的问题**:接着上次的会话,只修这些问题,不要动别的。
