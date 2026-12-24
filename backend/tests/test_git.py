@@ -278,6 +278,21 @@ class TestFixPhase:
         await repos.workspace.discard("BUG-1")
         assert await repos.workspace.has_branch("BUG-1") is False
 
+    async def test_archive_does_not_force_remove_a_dirty_worktree(self, repos):
+        prep = await repos.workspace.prepare("BUG-1")
+        (prep.path / "a.txt").write_text("人工未提交改动")
+        with pytest.raises(GitError, match="未提交"):
+            await repos.workspace.discard("BUG-1", safe=True)
+        assert (prep.path / "a.txt").read_text() == "人工未提交改动"
+        assert await repos.workspace.has_branch("BUG-1")
+
+    async def test_saved_rejection_keeps_a_backup_when_reopened(self, repos):
+        fix = await finished_fix(repos)
+        await repos.workspace.preserve_rejected_branch("BUG-1", 42)
+        await repos.workspace.discard("BUG-1", safe=True)
+        assert await repos.workspace.has_branch("BUG-1") is False
+        assert run(repos.clone, "rev-parse", "refs/fixmate/archived/BUG-1/42") == fix.commit
+
     async def test_discard_removes_branch_and_directory(self, repos):
         p = await repos.workspace.prepare("BUG-1")
         (p.path / "a.txt").write_text("changed\n")

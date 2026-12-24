@@ -194,9 +194,12 @@ class Scheduler:
             if d.state == "analyzing":
                 self._mark_paused(d, "preempted")
 
-    async def discard_progress(self, defect_id: str) -> None:
+    async def discard_progress(self, defect_id: str, *, safe: bool = False) -> None:
         """丢弃一个缺陷的一切处理进度(检查点、分支、AI 会话)。调用者必须持有 `self.lock`,并保证它此刻没有在处理。"""
-        await self._runner.discard(defect_id)
+        if safe:
+            await self._runner.discard(defect_id, safe=True)
+        else:
+            await self._runner.discard(defect_id)
         self._repo.delete_session_id(defect_id)
         self._repo.delete_session_id(assess_session_key(defect_id))
 

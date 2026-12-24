@@ -152,13 +152,18 @@ def fold_events(events: Iterable[DefectEvent]) -> list[StatRecord]:
     只看 `arrived` 记过类型和版本的缺陷:没有到达事件的(演示数据、日志之前的老缺陷)信息不全,不统计。
     """
     folds: dict[str, _Fold] = {}
+    historical: list[StatRecord] = []
     for event in sorted(events, key=lambda e: (e.at, e.id)):
         if event.kind == ev.ARRIVED:
             if event.defect_id not in folds and "type" in event.data and "version" in event.data:
                 folds[event.defect_id] = _Fold(event.defect_id, event.data, event.at)
+        elif event.kind == ev.REOPENED and event.data.get("archived"):
+            if (fold := folds.get(event.defect_id)) is not None:
+                historical.append(fold.record())
+            folds[event.defect_id] = _Fold(event.defect_id, event.data, event.at)
         elif (fold := folds.get(event.defect_id)) is not None:
             fold.apply(event)
-    return [f.record() for f in folds.values()]
+    return [*historical, *(f.record() for f in folds.values())]
 
 
 # ---------------------------------------------------------------- 记录 → 统计

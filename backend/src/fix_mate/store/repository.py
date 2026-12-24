@@ -45,6 +45,75 @@ class Repository:
         rows = self._conn.execute("SELECT data FROM defects ORDER BY created_at DESC, id").fetchall()
         return [Defect.model_validate_json(r["data"]) for r in rows]
 
+    def visible_defects(self) -> list[Defect]:
+        rows = self._conn.execute(
+            "SELECT data FROM defects WHERE NOT EXISTS "
+            "(SELECT 1 FROM closed_archives WHERE defect_id = defects.id AND active = 1) "
+            "ORDER BY created_at DESC, id"
+        )
+        return [Defect.model_validate_json(r["data"]) for r in rows]
+
+    def archived_ids(self) -> set[str]:
+        rows = self._conn.execute("SELECT defect_id FROM closed_archives WHERE active = 1")
+        return {row["defect_id"] for row in rows}
+
+    def active_archive(self, defect_id: str) -> tuple[int, str, bool] | None:
+        row = self._conn.execute(
+            "SELECT completion_id, space, pending FROM closed_archives WHERE defect_id = ? AND active = 1", (defect_id,)
+        ).fetchone()
+        return (row["completion_id"], row["space"], bool(row["pending"])) if row else None
+
+    def archive_candidates(self, cutoff: datetime, after: str, limit: int) -> list[tuple[str, int]]:
+        rows = self._conn.execute(
+            """
+            SELECT d.id, e.id AS completion_id FROM defects d
+            JOIN defect_events e ON e.id = (
+                SELECT id FROM defect_events WHERE defect_id = d.id AND kind IN ('resolved', 'reopened', 'reprocessed')
+                ORDER BY id DESC LIMIT 1
+            )
+            WHERE d.id > ? AND d.state IN ('accepted', 'rejected', 'passed')
+            AND e.kind = 'resolved' AND e.at < ? AND json_extract(e.data, '$.outcome') = d.state
+            AND NOT EXISTS (SELECT 1 FROM closed_archives WHERE defect_id = d.id AND active = 1)
+            ORDER BY d.id LIMIT ?
+            """,
+            (after, _event_time(cutoff), limit),
+        )
+        return [(row["id"], row["completion_id"]) for row in rows]
+
+    def current_completion(self, defect_id: str) -> DefectEvent | None:
+        row = self._conn.execute(
+            "SELECT * FROM defect_events WHERE defect_id = ? AND kind IN ('resolved', 'reopened', 'reprocessed') "
+            "ORDER BY id DESC LIMIT 1",
+            (defect_id,),
+        ).fetchone()
+        return _event_from_row(row) if row and row["kind"] == "resolved" else None
+
+    def archive_defect(self, defect: Defect, completion_id: int, space: str) -> None:
+        assert defect.outcome is not None
+        self._conn.execute(
+            "INSERT INTO closed_archives (completion_id, defect_id, space, outcome) VALUES (?, ?, ?, ?)",
+            (completion_id, defect.id, space, defect.outcome.model_dump_json()),
+        )
+
+    def pending_archives(self, after: int, limit: int) -> list[tuple[str, int]]:
+        rows = self._conn.execute(
+            "SELECT defect_id, completion_id FROM closed_archives WHERE active = 1 AND pending = 1 "
+            "AND completion_id > ? ORDER BY completion_id LIMIT ?",
+            (after, limit),
+        )
+        return [(row["defect_id"], row["completion_id"]) for row in rows]
+
+    def finish_archive_cleanup(self, completion_id: int) -> None:
+        self._conn.execute("UPDATE closed_archives SET pending = 0 WHERE completion_id = ?", (completion_id,))
+
+    def restore_archive(self, completion_id: int) -> None:
+        self._conn.execute(
+            "UPDATE closed_archives SET active = 0, pending = 0 WHERE completion_id = ?", (completion_id,)
+        )
+
+    def known_defect_ids(self) -> set[str]:
+        return {row["id"] for row in self._conn.execute("SELECT id FROM defects")}
+
     def get_defect(self, defect_id: str) -> Defect | None:
         row = self._conn.execute("SELECT data FROM defects WHERE id = ?", (defect_id,)).fetchone()
         return Defect.model_validate_json(row["data"]) if row else None
@@ -260,6 +329,11 @@ class Repository:
     def delete_accept_record(self, defect_id: str) -> None:
         self._conn.execute("DELETE FROM accept_progress WHERE defect_id = ?", (defect_id,))
 
+    def has_accept_record(self, defect_id: str) -> bool:
+        return (
+            self._conn.execute("SELECT 1 FROM accept_progress WHERE defect_id = ?", (defect_id,)).fetchone() is not None
+        )
+
     def unfinished_accepts(self) -> dict[str, AcceptRecord]:
         """做了一半的接受流程:defect_id -> 进度。"""
         rows = self._conn.execute("SELECT defect_id, data FROM accept_progress").fetchall()
@@ -301,7 +375,7 @@ class Repository:
     def clear_all(self) -> None:
         for table in (
             "defects", "lists", "notifications", "meta", "fix_sessions", "accept_progress", "pins", "defect_events",
-            "fix_bases", "work_targets",
+            "fix_bases", "work_targets", "closed_archives",
         ):  # fmt: skip
             self._conn.execute(f"DELETE FROM {table}")
 

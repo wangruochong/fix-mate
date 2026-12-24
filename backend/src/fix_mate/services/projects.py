@@ -183,9 +183,13 @@ class ProjectRunner:
         if current and current[0] == run:
             await current[1].pause(run)
 
-    async def discard(self, defect_id: str) -> None:
+    async def discard(self, defect_id: str, *, safe: bool = False) -> None:
         if self._projects.repo.get_work_target(defect_id):
-            await self._projects.for_defect(defect_id).runner.discard(defect_id)
+            runner = self._projects.for_defect(defect_id).runner
+            if safe:
+                await runner.discard(defect_id, safe=True)
+            else:
+                await runner.discard(defect_id)
             self._projects.repo.delete_work_target(defect_id)
 
     async def reset(self, defect_id: str) -> bool:

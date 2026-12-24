@@ -110,7 +110,7 @@ class Runner(Protocol):
         如果这次处理其实已经结束,它的结果已经通过 `observer.finished` 汇报过了,调用方要自己处理这种情况。
         """
 
-    async def discard(self, defect_id: str) -> None:
+    async def discard(self, defect_id: str, *, safe: bool = False) -> None:
         """忘掉这个缺陷的一切进度(检查点、分支、工作目录)。用于拒绝并丢弃、重置数据。没有则忽略。"""
 
     async def reset(self, defect_id: str) -> bool:

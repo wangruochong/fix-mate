@@ -76,7 +76,7 @@ class StubExecutor:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
 
-    async def discard(self, defect_id: str) -> None:
+    async def discard(self, defect_id: str, *, safe: bool = False) -> None:
         self._paused_at_rev.pop(defect_id, None)
 
     async def reset(self, defect_id: str) -> bool:

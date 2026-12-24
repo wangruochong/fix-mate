@@ -19,6 +19,31 @@ def test_writes_outside_a_transaction_survive_reopening(tmp_path):
     assert [r.id for r in other.all_lists()] == ["L1"]
 
 
+def test_archive_migration_keeps_old_records_and_queue_survives_reopen(tmp_path):
+    from fix_mate.domain.models import Accepted
+
+    path = tmp_path / "fixmate.db"
+    with sqlite3.connect(path) as conn:
+        for script in MIGRATIONS[:7]:
+            conn.executescript(script)
+        conn.execute("PRAGMA user_version = 7")
+        conn.row_factory = sqlite3.Row
+        old = Repository(conn)
+        defect = make_defect("BUG-1", "accepted", outcome=Accepted(ota="42", commit="fix"))
+        old.save_defect(defect)
+        old.add_event(defect.id, NOW, "resolved", {"outcome": "accepted"})
+
+    repo = Repository(open_database(path))
+    assert repo.visible_defects() == [defect]
+    event = repo.current_completion(defect.id)
+    assert event is not None
+    repo.archive_defect(defect, event.id, "测试空间")
+    fresh = Repository(open_database(path))
+    assert fresh.visible_defects() == [] and fresh.get_defect(defect.id) == defect
+    assert fresh.pending_archives(0, 10) == [(defect.id, event.id)]
+    assert fresh.all_events() == [event]
+
+
 def test_transaction_rolls_back_on_error(tmp_path):
     repo = Repository(open_database(tmp_path / "fixmate.db"))
     try:

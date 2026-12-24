@@ -2,7 +2,8 @@
 
 import asyncio
 import re
-from collections import OrderedDict
+from collections import Counter, OrderedDict
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
@@ -72,6 +73,24 @@ class DescriptionImages:
         self._source = source
         self._tickets: OrderedDict[str, _Ticket] = OrderedDict()
         self._requests = asyncio.Semaphore(4)
+        self._active: Counter[str] = Counter()
+
+    @contextmanager
+    def accessing(self, defect_id: str):
+        self._active[defect_id] += 1
+        try:
+            yield
+        finally:
+            self._active[defect_id] -= 1
+            if not self._active[defect_id]:
+                del self._active[defect_id]
+
+    def busy(self, defect_id: str) -> bool:
+        return bool(self._active[defect_id])
+
+    def forget(self, defect_id: str) -> None:
+        for key in [key for key, ticket in self._tickets.items() if ticket.defect_id == defect_id]:
+            del self._tickets[key]
 
     async def manifest(self, defect_id: str, description: str, *, space: str | None = None) -> dict:
         if self._source is None or not re.fullmatch(r"BUG-[0-9]+", defect_id):

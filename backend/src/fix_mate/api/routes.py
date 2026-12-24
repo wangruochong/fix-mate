@@ -155,7 +155,8 @@ class DevReplyInput(DevTargetInput):
 
 
 @router.get("/defects")
-async def list_defects(commands: CommandsDep):
+async def list_defects(commands: CommandsDep, runtime: RuntimeDep):
+    runtime.request_closed_archive_scan()
     return [d.to_json() for d in commands.defects()]
 
 
@@ -183,14 +184,15 @@ def _check_description_image_request(request: Request) -> None:
 @router.get("/defects/{defect_id}/description-images")
 async def description_images(defect_id: str, request: Request, runtime: RuntimeDep, commands: CommandsDep):
     _check_description_image_request(request)
-    defect = commands.defect(defect_id)
-    try:
-        data = await runtime.description_images.manifest(
-            defect_id, defect.description, space=runtime.description_image_space(defect_id)
-        )
-    except FeishuError:
-        return JSONResponse({"images": [], "unavailable": True}, headers=_DESCRIPTION_IMAGE_HEADERS)
-    return JSONResponse(data, headers=_DESCRIPTION_IMAGE_HEADERS)
+    with runtime.description_images.accessing(defect_id):
+        defect = commands.defect(defect_id)
+        try:
+            data = await runtime.description_images.manifest(
+                defect_id, defect.description, space=runtime.description_image_space(defect_id)
+            )
+        except FeishuError:
+            return JSONResponse({"images": [], "unavailable": True}, headers=_DESCRIPTION_IMAGE_HEADERS)
+        return JSONResponse(data, headers=_DESCRIPTION_IMAGE_HEADERS)
 
 
 @router.get("/defects/{defect_id}/description-images/{image_id}")
@@ -198,18 +200,20 @@ async def description_image(
     defect_id: str, image_id: str, request: Request, runtime: RuntimeDep, commands: CommandsDep
 ):
     _check_description_image_request(request)
-    commands.defect(defect_id)
-    try:
-        path = await runtime.description_images.image(
-            defect_id, image_id, space=runtime.description_image_space(defect_id)
+    with runtime.description_images.accessing(defect_id):
+        commands.defect(defect_id)
+        try:
+            path = await runtime.description_images.image(
+                defect_id, image_id, space=runtime.description_image_space(defect_id)
+            )
+            content = await asyncio.to_thread(path.read_bytes)
+        except (FeishuError, OSError) as e:
+            raise NotFound("截图暂时无法读取,可在飞书查看。") from e
+        return Response(
+            content,
+            media_type=media_type_of(path.name),
+            headers={**_DESCRIPTION_IMAGE_HEADERS, "X-Content-Type-Options": "nosniff"},
         )
-    except FeishuError as e:
-        raise NotFound("截图暂时无法读取,可在飞书查看。") from e
-    return FileResponse(
-        path,
-        media_type=media_type_of(path.name),
-        headers={**_DESCRIPTION_IMAGE_HEADERS, "X-Content-Type-Options": "nosniff"},
-    )
 
 
 @router.get("/lists")

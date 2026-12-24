@@ -21,9 +21,10 @@
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
-from fix_mate.domain.models import Defect, Passed
+from fix_mate.domain import events_log as ev
+from fix_mate.domain.models import Defect, Passed, Rejected
 from fix_mate.engine.external import Feishu, FeishuStatus
 from fix_mate.services.events import EventBus
 from fix_mate.services.notifier import Notifier
@@ -51,6 +52,9 @@ class FeishuSync:
         notifier: Notifier,
         bus: EventBus,
         accepting: Callable[[], set[str]],
+        *,
+        space: Callable[[], str] = lambda: "",
+        preserve_rejected: Callable[[str, int], Awaitable[None]] | None = None,
     ):
         self._repo = repo
         self._scheduler = scheduler
@@ -59,15 +63,22 @@ class FeishuSync:
         self._bus = bus
         #: 正在接受中的缺陷(命令层管着):接受流程在 push、打包、回写飞书,期间飞书上的状态会变,一概不碰
         self._accepting = accepting
+        self._space = space
+        self._preserve_rejected = preserve_rejected
 
     async def apply(self, incoming: list[Defect]) -> None:
         """把这一轮完整的「我的待处理」和本地对一遍。新缺陷不在这里处理(见 `Commands.import_defects`)。"""
         listed = {d.id: d for d in incoming}
         busy = set(self._accepting())
-        local = self._repo.all_defects()
+        local = self._repo.visible_defects()
+        space = self._space().strip()
+        archived = {i: a for i in listed if (a := self._repo.active_archive(i)) is not None and a[1] == space}
         reopened = [d.id for d in local if d.state == "accepted" and d.id in listed]
+        reopened.extend(archived)
         missing = [d.id for d in local if d.state in _GONE_STATES and d.id not in listed and d.id not in busy]
-        statuses = {i: s for i in [*reopened, *missing] if (s := await self._status(i)) is not None}
+        statuses = {
+            i: s for i in [*reopened, *missing] if (s := await self._status(i, archived=i in archived)) is not None
+        }
 
         async with self._scheduler.lock:
             changed = False
@@ -75,7 +86,23 @@ class FeishuSync:
                 defect = self._repo.get_defect(defect_id)
                 if defect is None or defect_id in self._accepting():
                     continue
-                if defect.state == "accepted":
+                archive = self._repo.active_archive(defect_id)
+                if archive is not None:
+                    status = statuses.get(defect_id)
+                    if (
+                        defect_id in archived
+                        and archive[:2] == archived[defect_id][:2]
+                        and self._space().strip() == space
+                        and status is not None
+                        and status.active
+                        and status.mine
+                        and not status.closed
+                    ):
+                        try:
+                            changed |= await self._reopen(defect, latest, archived_completion=archive[0])
+                        except Exception:
+                            log.exception("已归档缺陷 %s 暂不能恢复,下次同步再试", defect_id)
+                elif defect.state == "accepted":
                     status = statuses.get(defect_id)
                     if defect_id in reopened and status is not None and status.active:
                         changed |= await self._reopen(defect, latest)
@@ -88,9 +115,12 @@ class FeishuSync:
             if changed:
                 await self._scheduler.reconcile()
 
-    async def _status(self, defect_id: str) -> FeishuStatus | None:
+    async def _status(self, defect_id: str, *, archived: bool = False) -> FeishuStatus | None:
         try:
-            return await self._feishu.fetch_status(defect_id)
+            status = self._feishu.fetch_status
+            if archived:
+                status = getattr(self._feishu, "fetch_archive_status", status)
+            return await status(defect_id)
         except Exception as e:  # 读不到就当作不知道:这一轮什么都不做,下一轮再看
             log.warning("读取 %s 在飞书上的状态失败,这一轮不处理它:%s", defect_id, e)
             return None
@@ -121,12 +151,21 @@ class FeishuSync:
 
     # ---------------------------------------------------------------- 已接受的被重新打开(持锁)
 
-    async def _reopen(self, defect: Defect, latest: Defect) -> bool:
+    async def _reopen(self, defect: Defect, latest: Defect, *, archived_completion: int | None = None) -> bool:
         """已接受的缺陷被重新打开:自动开新的一轮。保留补充信息、费用、到达时间;分支、会话、检查点、
         接受进度、方案基线都不要了(接受之后代码已经变了),结果和方案清掉,按新的内容重新排队。"""
         if defect.id in self._accepting():  # 这几步之间它不可能在接受,保险
             return False
-        await self._scheduler.discard_progress(defect.id)
+        if archived_completion is not None:
+            if self._repo.has_accept_record(defect.id):
+                return False
+            if isinstance(defect.outcome, Rejected) and defect.outcome.keep_changes:
+                if self._preserve_rejected is None:
+                    return False
+                await self._preserve_rejected(defect.id, archived_completion)
+            await self._scheduler.discard_progress(defect.id, safe=True)
+        else:
+            await self._scheduler.discard_progress(defect.id)
         update: dict = {
             "state": "queued",
             "outcome": None,
@@ -145,7 +184,13 @@ class FeishuSync:
             self._repo.save_defect(defect.model_copy(update=update))
             self._repo.delete_accept_record(defect.id)
             self._repo.delete_fix_base(defect.id)
-        self._scheduler.recorder.reopened(defect.id)
+            if archived_completion is not None:
+                self._repo.restore_archive(archived_completion)
+                self._scheduler.recorder.record(
+                    defect.id, ev.REOPENED, archived=True, type=latest.type, version=latest.version
+                )
+            else:
+                self._scheduler.recorder.reopened(defect.id)
         log.info("已接受的 %s 在飞书上被重新打开,已重新排队", defect.id)
         self._notifier.notify(f"已接受的 {defect.id} 被重新打开", "已重新排队", "new", defect.id)
         return True

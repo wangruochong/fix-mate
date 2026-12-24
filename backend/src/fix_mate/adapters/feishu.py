@@ -310,7 +310,15 @@ class FeishuProject:
         """
         work_item = _feishu_id(defect_id)
         project = await self._resolve_space()
-        me = await self._current_user()
+        return await self._fetch_status(project, work_item, await self._current_user())
+
+    async def fetch_archive_status(self, defect_id: str) -> FeishuStatus:
+        # 清理比普通同步严格,不能沿用换登录账号前缓存的用户 ID。
+        work_item = _feishu_id(defect_id)
+        _, project, account = await self.description_image_scope()
+        return await self._fetch_status(project, work_item, account)
+
+    async def _fetch_status(self, project: str, work_item: str, me: str) -> FeishuStatus:
         detail = await self._call(["workitem", "get", "--work-item-id", work_item, "--project-key", project])
         attribute = detail.get("work_item_attribute") if isinstance(detail, dict) else None
         if not isinstance(attribute, dict):
@@ -325,7 +333,9 @@ class FeishuProject:
         mine = any(str(m.get("key")) == me for m in members)
         active = mine and bool(names & set(ACTIVE_STATUSES))
         assignees = tuple(str(m.get("name") or m.get("key")) for m in members if m.get("name") or m.get("key"))
-        return FeishuStatus(active=active, status=label, assignees=assignees, mine=mine)
+        return FeishuStatus(
+            active=active, status=label, assignees=assignees, mine=mine, key=str(status.get("key") or "")
+        )
 
     async def _to_defects(self, project: str, meta: _Meta, rows: list[dict[str, Any]]) -> list[Defect]:
         known = self._projects()

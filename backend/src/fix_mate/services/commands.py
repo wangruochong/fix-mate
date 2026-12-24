@@ -101,6 +101,8 @@ class Commands:
         preaccept: PreAccept | None = None,
         projects: Projects | None = None,
         require_jenkins_job: bool = False,
+        archive_space: Callable[[], str] = lambda: "",
+        preserve_rejected: Callable[[str, int], Awaitable[None]] | None = None,
     ):
         #: 接受前阶段(拉最新 main、冲突转人工、AI 在最新代码上核对)。没有(早期演示、部分测试)就直接开始七步
         self._preaccept = preaccept
@@ -132,14 +134,25 @@ class Commands:
         self.after_seed: Callable[[], Awaitable[object]] | None = None
         #: 飞书上的变化(被改了、被拿走、被重新打开)。没接飞书时没有,同步就只导入新缺陷
         self._sync = (
-            FeishuSync(repo, scheduler, feishu, notifier, bus, lambda: self._accepting) if feishu is not None else None
+            FeishuSync(
+                repo,
+                scheduler,
+                feishu,
+                notifier,
+                bus,
+                lambda: self._accepting,
+                space=archive_space,
+                preserve_rejected=preserve_rejected,
+            )
+            if feishu is not None
+            else None
         )
 
     # ---------------------------------------------------------------- 查询
 
     def defects(self) -> list[Defect]:
         """没处理完的缺陷按处理顺序排在前面(正在处理的、置顶的、其余按到达顺序),已处理的在后面。"""
-        defects = self._repo.all_defects()
+        defects = self._repo.visible_defects()
         pins = self._repo.pin_ids()
         queue = queue_order({d.id: d for d in defects}, pins)
         queued = {d.id for d in queue}
@@ -150,8 +163,11 @@ class Commands:
         return self._decorate(self._get_defect(defect_id), self._repo.pin_ids())
 
     def lists(self) -> list[DefectList]:
+        archived = self._repo.archived_ids()
         return [
-            DefectList(id=r.id, name=r.name, created_at=r.created_at, defect_ids=list(r.defect_ids))
+            DefectList(
+                id=r.id, name=r.name, created_at=r.created_at, defect_ids=[i for i in r.defect_ids if i not in archived]
+            )
             for r in self._repo.all_lists()
         ]
 
@@ -412,10 +428,13 @@ class Commands:
         async with self._scheduler.lock:
             record = self._get_list(list_id)
             record.name = name
-            record.defect_ids = list(dict.fromkeys(defect_ids))
+            archived = self._repo.archived_ids()
+            visible_ids = list(dict.fromkeys(i for i in defect_ids if i not in archived))
+            # 归档项不会出现在编辑表单里,保存时继续保留其清单关系。
+            record.defect_ids = [*visible_ids, *(i for i in record.defect_ids if i in archived)]
             self._repo.save_list(record)
             self._bus.changed()
-            self._notifier.notify(f"已保存「{name}」", f"{len(record.defect_ids)} 个缺陷", "ok", quiet=True)
+            self._notifier.notify(f"已保存「{name}」", f"{len(visible_ids)} 个缺陷", "ok", quiet=True)
 
     async def delete_list(self, list_id: str) -> None:
         """删除清单。里面缺陷的置顶、处理都不受影响。"""
@@ -574,6 +593,9 @@ class Commands:
                 await reviewer.open_in_editor(defect_id)
             else:
                 await reviewer.open(defect_id)
+
+    def is_accepting(self, defect_id: str) -> bool:
+        return defect_id in self._accepting
 
     def has_active_accepts(self) -> bool:
         return bool(self._accepting)
@@ -952,7 +974,7 @@ class Commands:
     async def import_defects(self, incoming: list[Defect]) -> int:
         """导入从飞书拉取到的缺陷。已存在的不覆盖(处理状态以本地为准),返回新增的数量。"""
         async with self._scheduler.lock:
-            known = {d.id for d in self._repo.all_defects()}
+            known = self._repo.known_defect_ids()
             new = [d for d in incoming if d.id not in known]
             if not new:
                 return 0
@@ -1100,7 +1122,7 @@ class Commands:
 
     def _get_defect(self, defect_id: str) -> Defect:
         defect = self._repo.get_defect(defect_id)
-        if defect is None:
+        if defect is None or self._repo.active_archive(defect_id) is not None:
             raise NotFound("缺陷不存在")
         return defect
 

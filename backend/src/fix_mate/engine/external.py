@@ -259,7 +259,7 @@ class Workspace(Protocol):
     async def diff(self, base_commit: str, commit: str) -> list[FixFile]:
         """两个提交之间的改动内容。只读,不需要工作目录。"""
 
-    async def discard(self, defect_id: str) -> None:
+    async def discard(self, defect_id: str, *, safe: bool = False) -> None:
         """丢弃一个缺陷的分支和目录(没有则忽略)。"""
 
     async def has_branch(self, defect_id: str) -> bool:
@@ -381,6 +381,12 @@ class FeishuStatus:
     #: 直接指定原因的文字(假飞书里手动模拟时用);没有就按状态和经办人推出来
     note: str | None = None
 
+    key: str = ""
+
+    @property
+    def closed(self) -> bool:
+        return self.key.upper() == "CLOSED" or self.status.upper() in {"CLOSED", "已关闭"}
+
     def reason(self) -> str:
         """给用户看的原因:它为什么不在我的待处理里。"""
         if self.note:
@@ -388,7 +394,7 @@ class FeishuStatus:
         who = "、".join(self.assignees)
         if self.status == "RESOLVED":
             return f"已被 {who} 解决(状态 RESOLVED)" if who and not self.mine else "已被解决(状态 RESOLVED)"
-        if self.status == "CLOSED":
+        if self.closed:
             return "已关闭"
         if not self.mine:  # 状态还是待处理,但经办人里已经没有我
             return f"已改派给 {who}" if who else "已不再分配给你"

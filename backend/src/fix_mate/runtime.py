@@ -44,6 +44,7 @@ from fix_mate.engine.stub import StubExecutor
 from fix_mate.seed import seed_creators
 from fix_mate.services.asker import Asker
 from fix_mate.services.attachments import AttachmentStore
+from fix_mate.services.closed_archive import ClosedArchive
 from fix_mate.services.commands import Commands
 from fix_mate.services.description_images import DescriptionImages
 from fix_mate.services.devtools import DevTools
@@ -130,7 +131,11 @@ class Engine:
     dev: DevTools | None = None
     project_factory: Callable[[GitProject, WorkspaceManager], ProjectRuntime] | None = None
 
+    closed_archive: ClosedArchive | None = None
+
     async def stop(self) -> None:
+        if self.closed_archive:
+            await self.closed_archive.stop()
         if self.poller:
             await self.poller.stop()
         await self.commands.shutdown()
@@ -440,6 +445,13 @@ class Runtime:
         # 信息不足时 @ 创建人要用飞书。开发模式没有真实飞书时用假的,这样调试面板的「信息不足」「对方回复」也能用
         ask_feishu = feishu or (self._dev_feishu if self._startup.dev else None)
         asker = Asker(self._repo, scheduler, ask_feishu, notifier, self._bus, self._clock) if ask_feishu else None
+
+        async def preserve_rejected(defect_id: str, completion_id: int) -> None:
+            target = self._repo.get_work_target(defect_id)
+            git = self.projects.bound(target).workspace if target is not None else workspace
+            if git is not None:
+                await git.preserve_rejected_branch(defect_id, completion_id)
+
         commands = Commands(
             self._repo,
             scheduler,
@@ -455,6 +467,8 @@ class Runtime:
             preaccept=self._preaccept,
             projects=scheduler.projects,
             require_jenkins_job=not (self._startup.dev or self._startup.fake_jenkins),
+            archive_space=lambda: self.setup.settings().feishu_space,
+            preserve_rejected=preserve_rejected,
         )
         await scheduler.start()
         await commands.recover_accepts()
@@ -481,7 +495,16 @@ class Runtime:
             dev = DevTools(self._repo, scheduler, asker, self._dev_feishu, self._clock, self._fake_fixer, workspace)
             await dev.materialize_demo_fixes()  # 演示数据里编造的修复提交,补成沙盒仓库里真实存在的
             commands.after_seed = dev.materialize_demo_fixes  # 重置演示数据后也要补
-        return Engine(scheduler, commands, poller, stack, asker, dev, project_factory)
+        archive = None
+        if feishu is not None and multi:  # 多项目数据目录禁止有记录后切换飞书空间
+            archive = ClosedArchive(
+                self._repo, scheduler, feishu, self._bus, self._clock,
+                lambda: self.setup.settings().feishu_space, commands.is_accepting,
+                self._startup.data_dir / "feishu-media", preview_busy=self.description_images.busy,
+                forget_preview=self.description_images.forget,
+            )  # fmt: skip
+            archive.start()
+        return Engine(scheduler, commands, poller, stack, asker, dev, project_factory, archive)
 
     async def _build_graph_engine(
         self, settings: AppSettings, stack: AsyncExitStack
@@ -612,6 +635,10 @@ class Runtime:
         if self.engine is None:
             raise ServiceNotReady("请先完成首次设置(或者设置正在应用中,请稍后重试)。")
         return self.engine.commands
+
+    def request_closed_archive_scan(self) -> None:
+        if self.engine and self.engine.closed_archive:
+            self.engine.closed_archive.request_scan()
 
     def description_image_space(self, defect_id: str) -> str | None:
         target = self._repo.get_work_target(defect_id)

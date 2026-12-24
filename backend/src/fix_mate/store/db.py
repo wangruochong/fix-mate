@@ -108,6 +108,19 @@ MIGRATIONS = [
         data TEXT NOT NULL
     );
     """,
+    # 关闭归档与历史轮次:独立于缺陷、补充和统计事件,不改旧数据。
+    """
+    CREATE TABLE closed_archives (
+        completion_id INTEGER PRIMARY KEY,
+        defect_id TEXT NOT NULL,
+        space TEXT NOT NULL,
+        outcome TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1,
+        pending INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE UNIQUE INDEX active_closed_archive ON closed_archives(defect_id) WHERE active = 1;
+    CREATE INDEX defect_events_by_round ON defect_events(defect_id, kind, id);
+    """,
 ]
 
 

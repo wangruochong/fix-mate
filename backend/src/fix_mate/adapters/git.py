@@ -262,14 +262,39 @@ class GitWorkspace:
     async def diff(self, base_commit: str, commit: str) -> list[FixFile]:
         return parse_diff(await self._git("diff", f"{base_commit}..{commit}"))
 
-    async def discard(self, defect_id: str) -> None:
+    async def discard(self, defect_id: str, *, safe: bool = False) -> None:
         branch, path = self._names(defect_id)
         async with self._lock:
+            if safe:
+                self._check_replay_path(path)
             if path.exists():
-                await self._git("worktree", "remove", "--force", str(path))
-            await self._git("worktree", "prune")
+                if safe:
+                    ref = f"refs/heads/{branch}"
+                    await self._replay_marker(path, ref)
+                    await self._require_idle(path, clean=True)
+                    if await self._head_ref(path) != ref:
+                        raise GitError("工作树不在本缺陷的分支上,不会清理。")
+                    await self._git("worktree", "remove", str(path))
+                else:
+                    await self._git("worktree", "remove", "--force", str(path))
+            if not safe:
+                await self._git("worktree", "prune")
             if await self._branch_exists(branch):
                 await self._git("branch", "-D", branch)
+
+    async def preserve_rejected_branch(self, defect_id: str, completion_id: int) -> None:
+        """重开前备份用户明确保留的分支;未提交改动不擅自丢弃。"""
+        branch, path = self._names(defect_id)
+        ref = f"refs/heads/{branch}"
+        async with self._lock:
+            self._check_replay_path(path)
+            if path.exists():
+                await self._replay_marker(path, ref)
+                await self._require_idle(path, clean=True)
+                if await self._head_ref(path) != ref:
+                    raise GitError("工作树不在本缺陷的分支上,不会清理。")
+            if oid := await self._ref_oid(ref):
+                await self._preserve_ref(f"refs/fixmate/archived/{defect_id}/{completion_id}", oid)
 
     async def has_branch(self, defect_id: str) -> bool:
         branch, _ = self._names(defect_id)

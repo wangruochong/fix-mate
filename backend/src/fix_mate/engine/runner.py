@@ -105,9 +105,13 @@ class GraphRunner:
             with contextlib.suppress(asyncio.CancelledError):
                 await active.task
 
-    async def discard(self, defect_id: str) -> None:
-        await self._checkpointer.adelete_thread(defect_id)
-        await self._workspace.discard(defect_id)
+    async def discard(self, defect_id: str, *, safe: bool = False) -> None:
+        if safe:
+            await self._workspace.discard(defect_id, safe=True)
+            await self._checkpointer.adelete_thread(defect_id)
+        else:
+            await self._checkpointer.adelete_thread(defect_id)
+            await self._workspace.discard(defect_id)
 
     async def reset(self, defect_id: str) -> bool:
         await self._checkpointer.adelete_thread(defect_id)
