@@ -1124,7 +1124,10 @@ class GitWorkspace:
                 and file.suffix in _TEST_SCRIPT_SUFFIXES
                 and file.name not in _TEST_MARKERS
                 and not file.name.startswith(".")
-                and _TEST_DIRS.intersection(file.parts[:-1])
+                and (
+                    _TEST_DIRS.intersection(file.parts[:-1])
+                    or (file.parts[0] == "tools" and len(file.parts) > 1 and file.stem.startswith("test_"))
+                )
                 and await self._git("--no-replace-objects", "cat-file", "-s", oid.decode("ascii"), cwd=path) == "0\n"
             ):
                 drops.append(file)

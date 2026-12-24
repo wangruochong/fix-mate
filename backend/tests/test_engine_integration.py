@@ -109,11 +109,12 @@ async def test_queued_defects_are_processed_for_real_one_by_one_in_arrival_order
     assert real.defect("BUG-3").fix.branch == "fixmate/BUG-3"
 
 
-async def test_reprocessing_drops_an_empty_test_script_from_the_previous_review(real):
+@pytest.mark.parametrize("test_path", ["client/test/ZimMiniMerge4ClearLog.coffee", "tools/test_map_task_progress.js"])
+async def test_reprocessing_drops_an_empty_test_script_from_the_previous_review(real, test_path):
     class LeavesOldScript(FakeCodeFixer):
         async def fix(self, defect, workdir, **kwargs):
             if defect.id == "BUG-2":
-                script = workdir / "client/test/ZimMiniMerge4ClearLog.coffee"
+                script = workdir / test_path
                 if script.exists():
                     assert script.read_text() == "temporary checks\n"
                     script.write_text("")
@@ -126,7 +127,6 @@ async def test_reprocessing_drops_an_empty_test_script_from_the_previous_review(
     await real.start_auto()
     await real.wait_state("BUG-2", "review")
     old = real.defect("BUG-2").fix
-    test_path = "client/test/ZimMiniMerge4ClearLog.coffee"
     assert test_path in {f.name for f in old.files}
 
     await real.commands.reprocess("BUG-2")

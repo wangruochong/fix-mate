@@ -162,6 +162,11 @@ class TestFixPhase:
         (tests / "link.coffee").symlink_to("existing.coffee")
         (tests / "executable.js").touch(mode=0o755)
         (p.path / "outside.coffee").touch()
+        tools = p.path / "tools"
+        tools.mkdir()
+        (tools / "test_map_task_progress.js").touch()
+        (tools / "test_regression.js").write_text("assert(true)\n")
+        (tools / "empty_tool.js").touch()
 
         new = await ws.finish("BUG-1", "new fix", drop_empty_tests=True)
         files = run(repos.clone, "diff", "--name-status", new.base_commit, new.commit).splitlines()
@@ -174,6 +179,8 @@ class TestFixPhase:
             "A\tclient/test/link.coffee",
             "A\tclient/test/executable.js",
             "A\toutside.coffee",
+            "A\ttools/empty_tool.js",
+            "A\ttools/test_regression.js",
         }
 
     async def test_empty_test_rename_is_not_changed_into_a_deletion(self, repos):
