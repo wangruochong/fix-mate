@@ -52,7 +52,6 @@ class Settings:
         """界面里还没保存过设置时的默认值:来自环境变量,没有就用内置的默认。"""
         return AppSettings(
             project_dir=str(self.project_dir) if self.project_dir else "",
-            auto_process=not self.multi_project_only,  # 正式版首次配置完先核对导入结果,不立刻跑 AI
             fixer=self.fixer if self.fixer in ("claude", "fake") else ("fake" if self.dev else "claude"),  # type: ignore[arg-type]
             claude_assess_model=self.claude_model or "",  # 环境变量里的模型是判断和改代码共用的初始值
             claude_fix_model=self.claude_model or "",

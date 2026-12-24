@@ -81,7 +81,7 @@ def test_default_modes_use_separate_directories(monkeypatch):
     monkeypatch.setenv("FIXMATE_ENV", "prod")
     settings = Settings.from_env()
     assert settings.data_dir.name == ".fixmate-projects"
-    assert not settings.initial_app_settings().auto_process
+    assert settings.initial_app_settings().auto_process is True
     monkeypatch.setenv("FIXMATE_ENV", "dev")
     assert Settings.from_env().data_dir.name == ".fixmate-demo"
 
