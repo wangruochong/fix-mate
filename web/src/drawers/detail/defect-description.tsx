@@ -62,7 +62,7 @@ function partsOf(description: string): Part[] {
 }
 
 const IMAGE_MARKER = /\[\[fixmate-image:([a-f0-9]{32})\]\]/g
-const DOWNLOAD_LINK = /https:\/\/project\.feishu\.cn(?::443)?\/goapi\/v5\/platform\/file\/stream\/download\/[^\s<>"')]+/g
+const DOWNLOAD_LINK = /https:\/\/project\.feishu\.cn(?::443)?\/goapi\/(?:v5\/platform\/file\/stream\/download|v1\/tos\/file\/meego-business\/checklist)\/[^\s<>"')]+/gi
 
 /** 飞书描述是外部输入:只输出固定的表格、文字和服务端确认的本机图片。 */
 export function DefectDescription({ defectId, description, openUrl }: {

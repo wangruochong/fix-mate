@@ -30,8 +30,15 @@ VIDEO_EXTS = frozenset({"mp4", "mov", "avi", "mkv", "webm", "m4v"})
 #: markdown 里的图片:`![说明](链接)`,链接后面常跟着 `<!-- image:{...} -->` 注释(不影响匹配)
 _MD_IMAGE = re.compile(r"!\[[^\]]*\]\(\s*(https?://[^)\s]+)\s*\)")
 _CACHE_EXTS = ("png", "jpg", "gif", "webp")
-_DOWNLOAD_PATH = re.compile(r"/goapi/v5/platform/file/stream/download/[A-Za-z0-9_~+=.-]+")
-_IMAGE_COMMENT = re.compile(r"[ \t]*<!--[ \t]*image:[^\r\n]*?-->")
+_DOWNLOAD_PATH = re.compile(
+    r"/goapi/(?:v5/platform/file/stream/download/[A-Za-z0-9_~+=.-]+"
+    r"|v1/tos/file/meego-business/checklist/[A-Za-z0-9_-]+\.(?:png|jpe?g|gif|webp))",
+    re.IGNORECASE,
+)
+_IMAGE_COMMENT = re.compile(
+    r"[ \t]*<!--[ \t]*(?:image:[^\r\n]*?|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})[ \t]*-->",
+    re.IGNORECASE,
+)
 _LITERAL_TAGS = {"script", "style", "iframe", "object", "embed", "template", "noscript", "svg", "math", "pre", "code"}
 _FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 _INLINE_CODE = re.compile(r"(`+)[^\n]*?\1")

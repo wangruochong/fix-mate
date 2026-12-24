@@ -54,6 +54,29 @@ async def test_manifest_places_only_exact_matches_and_has_no_downloads(tmp_path)
     assert fake.downloads() == [first]
 
 
+async def test_checklist_description_image_reuses_ai_cache_and_removes_markdown_marker(tmp_path):
+    prefix = "https://project.feishu.cn/goapi/v1/tos/file/meego-business/checklist/"
+    url = prefix + "fixture-123.jpg?isSaas=true"
+    jpeg = b"\xff\xd8\xff" + b"fixture"
+    markdown = f"正文\n![]({url})<!-- 12345678-abcd-1234-abcd-123456789abc -->\n后文"
+    fake = MediaMeegle(markdown=markdown, contents={url: jpeg})
+    source = media_feishu(fake, tmp_path)
+    [cached] = (await source.fetch_media("BUG-2481")).images
+    service = DescriptionImages(source)
+    manifest = await service.manifest("BUG-2481", markdown)
+    [image] = manifest["images"]
+    assert manifest["text"] == f"正文\n[[fixmate-image:{image['id']}]]\n后文"
+    path = await service.image("BUG-2481", image["id"])
+    assert path == cached.path and path.read_bytes() == jpeg and fake.downloads() == [url]
+    for invalid in (
+        prefix + "../../picture.jpg",
+        prefix + "x%2Fy.jpg",
+        prefix + "x.svg",
+        url.replace(".cn", ".cn.invalid"),
+    ):
+        assert not media.description_download_url(invalid)
+
+
 async def test_old_identifiers_are_not_used_for_a_different_defect_identity_or_space(tmp_path, monkeypatch):
     class Source:
         scope = ("space", "key", "alice")

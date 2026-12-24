@@ -14,7 +14,11 @@ from fix_mate.services.errors import NotFound
 
 _TTL = 600
 _MAX_TICKETS = 256
-_DOWNLOAD_LINK = re.compile(r"https://project\.feishu\.cn(?::443)?/goapi/v5/platform/file/stream/download/[^\s<>\"')]+")
+_DOWNLOAD_LINK = re.compile(
+    r"https://project\.feishu\.cn(?::443)?/goapi/"
+    r"(?:v5/platform/file/stream/download|v1/tos/file/meego-business/checklist)/[^\s<>\"')]+",
+    re.IGNORECASE,
+)
 Scope = tuple[str, str, str]  # 设置的空间、实际 project_key、当前用户
 
 

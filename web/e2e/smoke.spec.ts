@@ -1065,6 +1065,11 @@ test('补充信息:图片能加载,放大时有遮罩和关闭按钮', async ({ 
   const close = preview.getByRole('button', { name: '关闭预览' })
   await expect(close).toBeVisible()
   await expect(close).toHaveText('')
+  const photo = preview.getByRole('img')
+  const imageBox = (await photo.boundingBox())!
+  const closeBox = (await close.boundingBox())!
+  expect(closeBox.y).toBeLessThan(imageBox.y)
+  expect(closeBox.x + closeBox.width).toBeGreaterThan(imageBox.x + imageBox.width)
   await close.click()
   await expect(preview).toHaveCount(0)
 
